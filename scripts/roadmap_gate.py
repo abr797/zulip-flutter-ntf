@@ -92,10 +92,22 @@ def cycle(root, ref="HEAD"):
     current = rows_at(root, tip)
     history = git(root, "rev-list", "--first-parent", "--reverse", tip).splitlines()
     baseline, count, parent = history[0], 0, None
+    previous_rows = None
     for sha in history:
         paths = changed(root, sha, parent)
         subject = git(root, "show", "-s", "--format=%s", sha).strip()
-        if valid_review(root, sha, parent, paths, subject):
+        completed = valid_review(root, sha, parent, paths, subject)
+        if ROADMAP in paths:
+            next_rows = rows_at(root, sha)
+            if previous_rows is not None:
+                cleared = {k for k, v in previous_rows.items() if v[2] == MARKER
+                           and v[0] != "DEFERRED" and
+                           (k not in next_rows or next_rows[k][2] != MARKER
+                            or next_rows[k][0] == "DEFERRED")}
+                if cleared and (not completed or cleared != {subject[len(REVIEW):].strip()}):
+                    raise ValueError(f"Unreviewed marker removal at {sha}: {sorted(cleared)}")
+            previous_rows = next_rows
+        if completed:
             baseline, count = sha, 0
         elif paths and not docs_only(paths):
             count += 1

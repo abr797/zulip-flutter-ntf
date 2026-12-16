@@ -64,9 +64,14 @@ class GateTests(unittest.TestCase):
         self.write(ROADMAP, roadmap("YES", "KISS REVIEW: simpler plan"))
         self.write("tools/a.py", "a = 2")
         self.commit("KISS REVIEW COMPLETE: T-01")
-        self.assertEqual(cycle(self.root)[2], 2)
-        self.write(ROADMAP, roadmap(MARKER, "KISS STOP: again"))
-        self.commit("stop again")
+        with self.assertRaisesRegex(ValueError, "Unreviewed marker removal"):
+            cycle(self.root)
+
+    def test_docs_only_review_restores_admission(self):
+        self.write("tools/a.py", "a = 1")
+        self.commit("implementation")
+        self.write(ROADMAP, roadmap(MARKER, "KISS STOP: complexity"))
+        self.commit("stop")
         self.write(ROADMAP, roadmap("YES", "KISS REVIEW: complete"))
         review_sha = self.commit("KISS REVIEW COMPLETE: T-01")
         self.assertEqual(cycle(self.root)[1:], (review_sha, 0, []))
