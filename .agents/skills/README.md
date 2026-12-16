@@ -1,0 +1,3 @@
+# NTF agent skills
+
+14 оригинальных skills Matt Pocock перенесены из abr797/asu на exact commit 044a3245993a4943995c8f09587cb94172a26225, pinned original upstream abeeaf95660ba9e8b7c753eb38f441ca707a8823 (2026-11-21). Сохранены оригинальные файлы, support files и LICENSE.mattpocock; без установщиков и автоматических обновлений. NTF-specific adapters: ntf-development-workflow, ntf-kiss-planning, ntf-design-review, ntf-outcome-review. AGENTS.md имеет приоритет; при отсутствии native Skill tool читать локальные SKILL.md и выполнять доступные шаги. Не объявлять subagent/runtime checks без факта. Обновлять оригиналы только review/pin.

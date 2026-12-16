@@ -1,0 +1,4 @@
+# GOV — инженерный процесс
+
+Outcome: новая сессия Developer или Codex Ops может прочитать private main, выбрать разрешённую работу и продолжить без пересылки технических инструкций Owner. Заимствовать действующий ASU main-first/development-first/batch QA, не исторические mailbox JSON/ASU product rules. Оригинальные skills и MIT license сохраняются; четыре адаптера NTF, persistent prompts, roadmap, role/review/evidence rules. Gate 25:1 рассчитывает actual first-parent implementation commits, docs-only исключения; проверяет markers, не позволяет сброс по одному subject. Тестовые fixtures: docs/code/test commits, marker на DONE, invalid reset, valid review. Не считать runtime проверенным до фактического исполнения.
+Следующий эпик PRODUCT — owner-directed docs-only discovery до инфраструктуры форка. No implementation admission beyond GOV.

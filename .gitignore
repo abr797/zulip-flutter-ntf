@@ -1,0 +1,13 @@
+.workspace/
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+build/
+.dart_tool/
