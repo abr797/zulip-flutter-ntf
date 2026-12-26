@@ -41,6 +41,13 @@ fi
 test -r /dev/kvm && test -w /dev/kvm
 mkdir -p "$ANDROID_AVD_HOME"
 echo no | avdmanager create avd --name ntf-qa-only --package 'system-images;android-35;default;x86_64' --device pixel_2
+# An ordinary hardware keyboard keeps the actual form visible without Back.
+# Only this freshly created disposable AVD is configured.
+config="$ANDROID_AVD_HOME/ntf-qa-only.avd/config.ini"
+test -f "$config"
+sed -i '/^hw.keyboard=/d' "$config"
+printf '\nhw.keyboard=yes\n' >> "$config"
+grep -Fx 'hw.keyboard=yes' "$config"
 adb devices -l
 test -z "$(adb devices | awk '$1=="emulator-5556" {print}')"
 emulator -avd ntf-qa-only -port 5556 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics > "$run/emulator.log" 2>&1 &
@@ -54,6 +61,9 @@ adb -s "$serial" shell svc power stayon true
 adb -s "$serial" shell settings put system screen_off_timeout 600000
 adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
 adb -s "$serial" shell wm dismiss-keyguard
+adb -s "$serial" shell settings put secure show_ime_with_hard_keyboard 0
+test "$(adb -s "$serial" shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')" = 0
+echo "Hardware keyboard input configured; no IME Back during login"
 adb -s "$serial" shell settings put global window_animation_scale 0
 adb -s "$serial" shell settings put global transition_animation_scale 0
 adb -s "$serial" shell settings put global animator_duration_scale 0

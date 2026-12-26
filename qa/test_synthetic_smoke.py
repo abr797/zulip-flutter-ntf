@@ -5,7 +5,7 @@ import runpy
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import xml.etree.ElementTree as ET
 
 
@@ -18,7 +18,9 @@ class LoginSelectorTest(unittest.TestCase):
                 "email": "qa@example.invalid", "api_key": "test-placeholder"}}))
             script = Path(__file__).with_name("synthetic_smoke.py")
             with patch.object(sys, "argv", [str(script), "test", str(path)]):
-                cls.select = staticmethod(runpy.run_path(str(script))["login_fields"])
+                module = runpy.run_path(str(script))
+                cls.select = staticmethod(module["login_fields"])
+                cls.smoke = staticmethod(module["smoke"])
 
     def form(self, marks=("false", "true")):
         pkg = "com.zulipmobile"
@@ -46,6 +48,23 @@ class LoginSelectorTest(unittest.TestCase):
         form = self.form()
         self.assertIsNone(self.select(form + [form[-1]]))
         self.assertIsNone(self.select(self.form(("true", "false"))))
+
+    def test_no_back_key_before_actual_login_submission(self):
+        globals_ = self.smoke.__globals__
+        adb = Mock(return_value="")
+        tap = Mock()
+        class StopAfterSubmit(Exception):
+            pass
+        def visible(label, *_):
+            if label == "Inbox":
+                raise StopAfterSubmit()
+        with patch.dict(globals_, {"adb": adb, "tap": tap,
+                "visible": visible, "button": lambda label: label,
+                "wait_for": lambda *args: "realm URL", "field": Mock()}):
+            with self.assertRaises(StopAfterSubmit):
+                self.smoke()
+        self.assertEqual(tap.call_args.args, ("Log in",))
+        self.assertFalse(any("keyevent" in c.args for c in adb.call_args_list))
 
     def test_wrong_package(self):
         form = self.form()

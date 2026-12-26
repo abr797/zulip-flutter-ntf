@@ -233,12 +233,6 @@ def button(value, seconds=60):
                     value + " button", seconds)
 
 
-def hide_ime():
-    status = adb("shell", "dumpsys", "input_method")
-    if re.search(r"m(?:IsInputViewShown|InputShown)=true", status):
-        adb("shell", "input", "keyevent", "KEYCODE_BACK")
-
-
 def tap(node):
     bounds = [int(x) for x in re.findall(r"\d+", node.attrib["bounds"])]
     if len(bounds) != 4 or bounds[0] == bounds[2] or bounds[1] == bounds[3]:
@@ -295,7 +289,6 @@ def field(index, name, value):
             # Pass only the fixed synthetic credentials, quoting remote
             # shell metacharacters. Never print entered values.
             adb("shell", "input", "text", shlex.quote(value))
-            hide_ime()
             return
         time.sleep(1)
     diagnose(last_nodes)
@@ -310,13 +303,12 @@ def smoke():
                    and "EditText" in n.get("class", ""), "realm URL")
     tap(url)
     adb("shell", "input", "text", "http://127.0.0.1:18765")
-    hide_ime()
     tap(button("Continue"))
     field(0, "username", EMAIL)
     field(1, "password", PASSWORD)
-    # Exercise the actual login form submit button rather than trusting
-    # a hardware Enter event to be interpreted as the IME Go action.
-    hide_ime()
+    # The disposable AVD has a hardware keyboard. Never use Android Back
+    # to dismiss the IME: a stale IME state can pop the entire login route.
+    # Require the actual submit button after entering both credentials.
     tap(button("Log in"))
     visible("Inbox", 90)
     visible("qa-channel")
