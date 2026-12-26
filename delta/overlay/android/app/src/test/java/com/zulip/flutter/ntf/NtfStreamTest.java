@@ -34,11 +34,12 @@ import static org.junit.Assert.*;
 public class NtfStreamTest {
     private static final String TOPIC = "synthetic_topic";
     private static final String MESSAGE =
-        "{\"event\":\"message\",\"id\":\"m1\",\"topic\":\"synthetic_topic\","
+        "{\"event\":\"message\",\"id\":\"synthetic001\",\"topic\":\"synthetic_topic\","
         + "\"title\":\"Test channel\",\"message\":\"Hello, мир\",\"priority\":5}";
     private static SSLContext serverTls;
     private static SSLSocketFactory defaultFactory;
     private HttpsServer server;
+    private java.util.concurrent.ExecutorService pool;
     private String baseUrl;
 
     @BeforeClass
@@ -98,6 +99,8 @@ public class NtfStreamTest {
     public void startServer() throws IOException {
         server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setHttpsConfigurator(new HttpsConfigurator(serverTls));
+        pool = java.util.concurrent.Executors.newCachedThreadPool();
+        server.setExecutor(pool);
         server.start();
         baseUrl = "https://localhost:" + server.getAddress().getPort();
     }
@@ -105,6 +108,7 @@ public class NtfStreamTest {
     @After
     public void stopServer() {
         server.stop(0);
+        pool.shutdownNow();
     }
 
     @Test
@@ -126,7 +130,7 @@ public class NtfStreamTest {
         assertEquals("GET /synthetic_topic/json?since=none", request.get());
         assertEquals(1, messages.size());
         NtfStream.Message message = messages.get(0);
-        assertEquals("m1", message.id);
+        assertEquals("synthetic001", message.id);
         assertEquals("Test channel", message.title);
         assertEquals("Hello, мир", message.body);
         assertEquals(5, message.priority);
@@ -141,6 +145,8 @@ public class NtfStreamTest {
                     + "not JSON\n"
                     + "{event:'message',id:'bad',topic:'synthetic_topic',message:'not strict JSON'}\n"
                     + MESSAGE.replace("synthetic_topic", "wrong_topic") + "\n"
+                    + MESSAGE.replace("synthetic001", "all") + "\n"
+                    + MESSAGE.replace("synthetic001", "10m") + "\n"
                     + MESSAGE.replace("\"Hello, мир\"", "123") + "\n"
                     + MESSAGE + " trailing\n"
                     + "x".repeat(70_000) + "\n"
@@ -153,7 +159,212 @@ public class NtfStreamTest {
             stream.receive(messages::add);
         }
         assertEquals(1, messages.size());
-        assertEquals("m1", messages.get(0).id);
+        assertEquals("synthetic001", messages.get(0).id);
+    }
+
+    @Test
+    public void resumesUsingCursorAndDeduplicatesAcrossReconnectAndRestart() throws Exception {
+        List<String> queries = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            queries.add(query);
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write((MESSAGE + "\n").getBytes(StandardCharsets.UTF_8));
+                if (!query.equals("since=none")) {
+                    response.write((MESSAGE.replace("synthetic001", "synthetic002") + "\n").getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        });
+        AtomicReference<String> saved = new AtomicReference<>();
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            public String read() { return saved.get(); }
+            public void write(String value) { saved.set(value); }
+        };
+        List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CountDownLatch first = new CountDownLatch(1);
+        try (NtfDelivery delivery = new NtfDelivery(baseUrl, TOPIC, checkpoint, m -> {
+            seen.add(m.id);
+            if (m.id.equals("synthetic002")) first.countDown();
+        }, () -> {}, new long[]{20, 40})) {
+            delivery.start();
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of("synthetic001", "synthetic002"), seen);
+        assertEquals("since=none", queries.get(0));
+        assertEquals("since=synthetic001", queries.get(1));
+        CountDownLatch replay = new CountDownLatch(1);
+        try (NtfDelivery delivery = new NtfDelivery(baseUrl, TOPIC, checkpoint, m -> {
+            seen.add(m.id);
+        }, () -> { if (queries.contains("since=synthetic002")) replay.countDown(); }, new long[]{20})) {
+            delivery.start();
+            assertTrue(replay.await(5, TimeUnit.SECONDS));
+            // Allow the response to be consumed; subsequent duplicate-only
+            // reconnect proves the cursor was unchanged.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (java.util.Collections.frequency(queries, "since=synthetic002") < 2
+                    && System.nanoTime() < deadline) Thread.sleep(10);
+            assertTrue(java.util.Collections.frequency(queries, "since=synthetic002") >= 2);
+        }
+        assertEquals(List.of("synthetic001", "synthetic002"), seen);
+    }
+
+    @Test
+    public void failedCheckpointDoesNotPostOrAdvanceCursor() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            if (requests.getAndIncrement() == 0) assertEquals("since=none", query);
+            else assertTrue(query.matches("since=[1-9][0-9]{9}"));
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write((MESSAGE + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        AtomicBoolean failFirstWrite = new AtomicBoolean(true);
+        AtomicReference<String> saved = new AtomicReference<>();
+        CountDownLatch receipt = new CountDownLatch(1);
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            public String read() { return saved.get(); }
+            public void write(String value) throws IOException {
+                if (value.contains("synthetic001") && failFirstWrite.getAndSet(false))
+                    throw new IOException("synthetic write failure");
+                saved.set(value);
+            }
+        };
+        try (NtfDelivery delivery = new NtfDelivery(baseUrl, TOPIC, checkpoint, m -> {
+            assertTrue(saved.get().contains("synthetic001"));
+            receipt.countDown();
+        }, () -> {}, new long[]{20})) {
+            delivery.start();
+            assertTrue(receipt.await(5, TimeUnit.SECONDS));
+            assertTrue(requests.get() >= 2);
+        }
+    }
+
+    @Test
+    public void networkChangeCancelsBlockedStreamAndResumesFromLastEvent() throws Exception {
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> queries = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            queries.add(query);
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write((MESSAGE + "\n").getBytes(StandardCharsets.UTF_8));
+                response.flush();
+                if (query.equals("since=none")) {
+                    try {
+                        release.await(10, TimeUnit.SECONDS);
+                        // If the old connection is still open, a late event must
+                        // not be posted by the cancelled generation.
+                        response.write((MESSAGE.replace("synthetic001", "synthetic003") + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    } catch (InterruptedException ignored) {}
+                } else {
+                    response.write((MESSAGE.replace("synthetic001", "synthetic002") + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        });
+        AtomicReference<String> saved = new AtomicReference<>();
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            public String read() { return saved.get(); }
+            public void write(String value) { saved.set(value); }
+        };
+        List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (NtfDelivery delivery = new NtfDelivery(baseUrl, TOPIC, checkpoint, m -> {
+            seen.add(m.id);
+            if (m.id.equals("synthetic001")) first.countDown();
+            if (m.id.equals("synthetic002")) resume.countDown();
+        }, () -> {}, new long[]{5000})) {
+            delivery.start();
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+            delivery.reconnect();
+            // The platform may not interrupt a blocking read in disconnect().
+            // Release the fake socket, but require no late old-stream delivery
+            // and immediate retry (rather than the configured long backoff).
+            release.countDown();
+            assertTrue(resume.await(3, TimeUnit.SECONDS));
+            assertEquals(List.of("since=none", "since=synthetic001"), queries);
+            assertEquals(List.of("synthetic001", "synthetic002"), seen);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    public void recoversCacheAfterDisconnectBeforeFirstMessage() throws Exception {
+        List<String> queries = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            queries.add(query);
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream response = exchange.getResponseBody()) {
+                // Initial connection establishes a watermark, but has no message.
+                // Fake ntfy replays cached publication only for a valid since query.
+                if (query.matches("since=[1-9][0-9]{9}")) {
+                    response.write((MESSAGE + "\n").getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        });
+        AtomicReference<String> saved = new AtomicReference<>();
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            public String read() { return saved.get(); }
+            public void write(String value) { saved.set(value); }
+        };
+        CountDownLatch receipt = new CountDownLatch(1);
+        try (NtfDelivery delivery = new NtfDelivery(baseUrl, TOPIC, checkpoint, m -> {
+            receipt.countDown();
+        }, () -> {}, new long[]{20})) {
+            delivery.start();
+            assertTrue(receipt.await(5, TimeUnit.SECONDS));
+        }
+        assertEquals("since=none", queries.get(0));
+        assertTrue(queries.get(1).matches("since=[1-9][0-9]{9}"));
+    }
+
+    @Test
+    public void cancellationDoesNotWaitForStalledCheckpointAndLogoutDrainsIt() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<String> saved = new AtomicReference<>();
+        AtomicInteger posted = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write((MESSAGE + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            public String read() { return saved.get(); }
+            public void write(String value) throws Exception {
+                if (value.contains("synthetic001")) {
+                    writing.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("test timeout");
+                }
+                saved.set(value);
+            }
+        };
+        NtfDelivery delivery = new NtfDelivery(baseUrl, TOPIC, checkpoint,
+            m -> posted.incrementAndGet(), () -> {}, new long[]{20});
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            delivery.start();
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            executor.submit(delivery::cancel).get(1, TimeUnit.SECONDS);
+            var draining = executor.submit(delivery::close);
+            assertFalse(draining.isDone());
+            release.countDown();
+            draining.get(5, TimeUnit.SECONDS);
+            assertEquals(0, posted.get());
+        } finally {
+            release.countDown();
+            delivery.close();
+            executor.shutdownNow();
+        }
     }
 
     @Test

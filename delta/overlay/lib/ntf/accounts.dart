@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 
 import '../api/core.dart';
 import '../api/model/model.dart';
@@ -46,6 +47,7 @@ class NtfAccounts {
   final Set<int> _removing;
   bool _closed = false;
   bool _initialized = false;
+  StreamSubscription<AppLifecycleState>? _lifecycle;
 
   NtfAccounts(this._store, this._deployment, this._native, {Set<int>? removing})
     : _removing = removing ?? {};
@@ -89,6 +91,15 @@ class NtfAccounts {
     if (_closed) return;
     _initialized = true;
     _store.addListener(_sync);
+    _lifecycle = ZulipBinding.instance.appLifecycleStateChanges.listen((state) {
+      if (state == AppLifecycleState.resumed && !_closed) {
+        // Android may have denied or stopped an earlier foreground start.
+        // Revalidate the stored enrollment; no DM is sent for a valid record.
+        for (final task in _tasks.values) {
+          task.start();
+        }
+      }
+    });
     _sync();
   }
 
@@ -165,6 +176,7 @@ class NtfAccounts {
   void close() {
     _closed = true;
     if (_initialized) _store.removeListener(_sync);
+    unawaited(_lifecycle?.cancel());
     for (final task in _tasks.values) {
       task.cancel();
     }
@@ -185,16 +197,22 @@ class _NtfAccountTask implements NtfEnrollmentPort {
 
   bool _closed = false;
   int _checks = 0;
+  bool _inProgress = false;
   Timer? _timer;
   ApiConnection? _connection;
 
   _NtfAccountTask(this.store, this.account, this.deployment, this.native);
 
-  void start() { unawaited(_try()); }
+  void start() {
+    if (_closed || _inProgress) return;
+    _timer?.cancel();
+    _inProgress = true;
+    unawaited(_try());
+  }
 
   Future<void> _try() async {
-    if (_closed) return;
     final activated = await _enrollment.tryOnce();
+    _inProgress = false;
     if (!_closed && !activated) {
       // Fast initial wait for the bot's three messages, then slow polling.
       final delay = ++_checks <= 6 ? const Duration(seconds: 5)

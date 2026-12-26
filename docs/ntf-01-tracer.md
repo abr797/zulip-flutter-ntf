@@ -1,5 +1,9 @@
 # NTF-01 — HTTPS JSON tracer, evidence and deferred device QA
 
+Historical slice evidence: NTF-03 now owns the production foreground service,
+reconnect, cursor and dedup. See [NTF-03](ntf-03-foreground.md) for the current
+runtime contract and deferred checks; the original slice evidence below is retained.
+
 Scope: [NTF-01 in the implementation plan](specs/implementation-plan.md#ntf-01--tracer-bullet-прямая-подписка-и-уведомление). The application delta is generated using FORK-01; edit the derived workspace, not `delta/`.
 
 ## Implementation choice

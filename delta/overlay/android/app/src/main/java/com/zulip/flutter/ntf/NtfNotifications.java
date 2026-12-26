@@ -17,6 +17,7 @@ import com.zulip.flutter.R;
 
 /** Native notifications owned by the ntfy adapter, not by upstream FCM. */
 public final class NtfNotifications {
+    static final String SERVICE_CHANNEL = "ntf-service";
     private static final String CHANNEL_PREFIX = "ntf-message-";
     private static final int MESSAGE_ID = 0x004E5446;
     private static final String MESSAGE_TAG_PREFIX = "ntf-message:";
@@ -44,7 +45,7 @@ public final class NtfNotifications {
 
     /** Keep upstream's channel cleanup and FCM notification queries in their own namespace. */
     public static boolean ownsChannel(String id) {
-        return id != null && id.startsWith(CHANNEL_PREFIX);
+        return id != null && (id.startsWith(CHANNEL_PREFIX) || id.equals(SERVICE_CHANNEL));
     }
 
     @SuppressLint("MissingPermission") // OS permission is checked immediately before post.

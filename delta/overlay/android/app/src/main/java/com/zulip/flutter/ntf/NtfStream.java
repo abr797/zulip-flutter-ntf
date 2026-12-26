@@ -4,7 +4,7 @@ package com.zulip.flutter.ntf;
 // 294b76b6e76b7d8ed249cb9e328670186af7fa27:
 // JsonConnection, ApiService.subscribe, NotificationParser and Util.topicUrlJson.
 // Modified: one HTTPS topic, platform HTTPS and strict Gson JSON, message events only, no logs,
-// no history/reconnect or persistence in this tracer bullet. See NTF-NOTICE.md.
+// cursor support; reconnect and persistence are owned by NtfDelivery. See NTF-NOTICE.md.
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -23,6 +23,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** One cancellable, blocking ntfy JSON subscription. Call receive on an IO thread. */
 final class NtfStream implements AutoCloseable {
@@ -35,6 +36,10 @@ final class NtfStream implements AutoCloseable {
     private volatile HttpsURLConnection connection;
 
     NtfStream(String baseUrl, String topic) {
+        this(baseUrl, topic, null);
+    }
+
+    NtfStream(String baseUrl, String topic, String cursor) {
         this.topic = topic;
         try {
             URI base = new URI(baseUrl);
@@ -45,20 +50,36 @@ final class NtfStream implements AutoCloseable {
                 || base.getPort() == 0 || base.getPort() > 65535
                 || !path.matches("(/[-A-Za-z0-9_~.]+)*/?")
                 || !path.equals(base.normalize().getRawPath())
-                || topic == null || !topic.matches(TOKEN_PATTERN)) {
+                || topic == null || !topic.matches(TOKEN_PATTERN)
+                || (cursor != null && !validId(cursor) && !validWatermark(cursor))) {
                 throw new IllegalArgumentException();
             }
             String prefix = path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
             endpoint = new URI("https", null, base.getHost(), base.getPort(),
-                prefix + "/" + topic + "/json", "since=none", null).toURL();
+                prefix + "/" + topic + "/json", "since=" + (cursor == null ? "none" : cursor), null).toURL();
         } catch (Exception e) {
             // An invalid URL or exception's original message may contain the secret.
             throw new IllegalArgumentException("Invalid ntfy subscription");
         }
     }
 
-    /** Reads one live stream to EOF, cancellation or failure, without replaying cache. */
+    static boolean validId(String id) {
+        // ntfy IDs are 12 alphanumeric characters. Reject since directives
+        // ("all", "latest", durations, timestamps) masquerading as message IDs.
+        return id != null && id.matches("[A-Za-z0-9]{12}");
+    }
+
+    static boolean validWatermark(String value) {
+        // A 10-digit server Unix timestamp, never a duration or special directive.
+        return value != null && value.matches("[1-9][0-9]{9}");
+    }
+
+    /** Reads one live stream to EOF, cancellation or failure. */
     void receive(Consumer<Message> onMessage) throws IOException {
+        receive(ignored -> {}, onMessage);
+    }
+
+    void receive(LongConsumer onConnected, Consumer<Message> onMessage) throws IOException {
         if (closed) return;
         HttpsURLConnection current = null;
         try {
@@ -75,6 +96,7 @@ final class NtfStream implements AutoCloseable {
                 throw new IOException("ntfy subscription rejected");
             }
             if (closed) return;
+            onConnected.accept(current.getDate() / 1000);
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 current.getInputStream(), StandardCharsets.UTF_8.newDecoder()))) {
                 while (!closed) {
@@ -129,7 +151,7 @@ final class NtfStream implements AutoCloseable {
             String id = stringField(event, "id");
             String body = stringField(event, "message");
             String title = stringField(event, "title");
-            if (id == null || !id.matches(TOKEN_PATTERN) || body == null
+            if (!validId(id) || body == null
                 || (event.has("title") && !event.get("title").isJsonNull() && title == null)) {
                 return null;
             }
@@ -153,6 +175,14 @@ final class NtfStream implements AutoCloseable {
         JsonElement element = event.get(key);
         return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()
             ? element.getAsString() : null;
+    }
+
+    /** Mark cancelled synchronously, but never block the caller on platform IO. */
+    synchronized void cancelAsync() {
+        if (closed) return;
+        closed = true;
+        HttpsURLConnection current = connection;
+        if (current != null) new Thread(current::disconnect, "ntf-disconnect").start();
     }
 
     /** Call on an IO thread: disconnect may need to interrupt a blocking read. */

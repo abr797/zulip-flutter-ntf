@@ -20,10 +20,11 @@ class NtfHostIsolationTest {
         val host = AndroidNotificationHost(context)
         val ordinary = "ntf-test-upstream"
         val ntf = "ntf-message-test-isolation"
+        val service = "ntf-service"
         val id = 42
 
         try {
-            for (channel in listOf(ordinary, ntf)) {
+            for (channel in listOf(ordinary, ntf, service)) {
                 manager.createNotificationChannel(AndroidNotificationChannel(
                     channel, "Synthetic QA", NotificationManager.IMPORTANCE_LOW))
                 manager.notify(channel, id, AndroidNotification.Builder(context, channel)
@@ -35,22 +36,24 @@ class NtfHostIsolationTest {
             val deadline = SystemClock.elapsedRealtime() + 10_000
             while (SystemClock.elapsedRealtime() < deadline) {
                 val tags = manager.activeNotifications.map { it.tag }
-                if (ordinary in tags && ntf in tags) break
+                if (ordinary in tags && ntf in tags && service in tags) break
                 SystemClock.sleep(100)
             }
             val systemTags = manager.activeNotifications.map { it.tag }
-            assertTrue(ordinary in systemTags && ntf in systemTags)
+            assertTrue(ordinary in systemTags && ntf in systemTags && service in systemTags)
 
             // This channel list drives upstream's obsolete-channel deletion.
             val channels = host.getNotificationChannels().map { it.id }
             assertTrue(ordinary in channels)
             assertFalse(ntf in channels)
+            assertFalse(service in channels)
 
             val tags = host.getActiveNotifications(emptyList(), emptyList(), false).map { it.tag }
             assertTrue(ordinary in tags)
             assertFalse(ntf in tags)
+            assertFalse(service in tags)
         } finally {
-            for (channel in listOf(ordinary, ntf)) {
+            for (channel in listOf(ordinary, ntf, service)) {
                 manager.cancel(channel, id)
                 manager.deleteNotificationChannel(channel)
             }

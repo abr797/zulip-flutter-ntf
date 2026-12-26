@@ -9,30 +9,37 @@ import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.StandardMethodCodec;
 
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /** Small Android-only Flutter host seam. Storage and receiver changes are serial. */
 public final class NtfHost implements AutoCloseable {
+    // Multiple Flutter engines may overlap during detach/reattach.
+    private static final Object OPERATIONS = new Object();
     private final Context context;
     private final NtfSecureStore store;
     private final MethodChannel channel;
-    private final Map<String, NtfReceiver> receivers = new HashMap<>();
-    private boolean closed;
+    private final NtfSecureStore deliveryStore;
+    private volatile boolean closed;
 
     public NtfHost(Context context, BinaryMessenger messenger) {
         this.context = context.getApplicationContext();
         store = new NtfSecureStore(this.context);
+        deliveryStore = new NtfSecureStore(this.context, true);
         // Keystore and disk work must not block Flutter's Android main thread.
         channel = new MethodChannel(messenger, "com.zulip.flutter/ntf",
             StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue());
         channel.setMethodCallHandler(this::handle);
     }
 
-    private synchronized void handle(MethodCall call, MethodChannel.Result result) {
+    private void handle(MethodCall call, MethodChannel.Result result) {
+        synchronized (OPERATIONS) {
+            handleSerial(call, result);
+        }
+    }
+
+    private void handleSerial(MethodCall call, MethodChannel.Result result) {
         try {
             if (closed) throw new IllegalStateException("NTF host closed");
             if (call.method.equals("prune")) {
@@ -45,16 +52,23 @@ public final class NtfHost implements AutoCloseable {
                     }
                     keep.add((String) value);
                 }
-                Set<String> stale = store.accountKeys();
-                stale.addAll(receivers.keySet());
+                Set<String> stale = NtfSubscriberService.accountKeys();
                 stale.removeAll(keep);
                 boolean failed = false;
+                // Stop stale live subscriptions even if Keystore enumeration fails.
                 for (String key : stale) {
-                    try {
-                        remove(key);
-                    } catch (Exception e) {
-                        failed = true;
-                    }
+                    try { remove(key); }
+                    catch (Exception e) { failed = true; }
+                }
+                stale.clear();
+                try { stale.addAll(store.accountKeys()); }
+                catch (Exception e) { failed = true; }
+                try { stale.addAll(deliveryStore.accountKeys()); }
+                catch (Exception e) { failed = true; }
+                stale.removeAll(keep);
+                for (String key : stale) {
+                    try { remove(key); }
+                    catch (Exception e) { failed = true; }
                 }
                 if (failed) throw new IllegalStateException("NTF cleanup incomplete");
                 result.success(null);
@@ -72,14 +86,12 @@ public final class NtfHost implements AutoCloseable {
                     store.write(account, record);
                     break;
                 case "activate":
-                    if (!receivers.containsKey(account)) {
-                        String saved = store.read(account);
-                        if (saved == null) throw new IllegalStateException();
-                        JsonObject recordJson = JsonParser.parseString(saved).getAsJsonObject();
-                        String base = recordJson.get("baseUrl").getAsString();
-                        String topic = recordJson.get("topic").getAsString();
-                        receivers.put(account, NtfReceiver.start(context, base, topic, account));
-                    }
+                    String saved = store.read(account);
+                    if (saved == null) throw new IllegalStateException();
+                    JsonObject recordJson = JsonParser.parseString(saved).getAsJsonObject();
+                    String base = recordJson.get("baseUrl").getAsString();
+                    String topic = recordJson.get("topic").getAsString();
+                    NtfSubscriberService.activate(context, account, base, topic);
                     break;
                 case "remove":
                     remove(account);
@@ -96,21 +108,20 @@ public final class NtfHost implements AutoCloseable {
     }
 
     private void remove(String account) throws Exception {
-        NtfReceiver receiver = receivers.remove(account);
-        if (receiver != null) receiver.close();
+        NtfSubscriberService.remove(account);
         try {
             NtfNotifications.removeAccount(context, account);
         } finally {
-            store.remove(account);
+            try { deliveryStore.remove(account); }
+            finally { store.remove(account); }
         }
     }
 
     @Override
-    public synchronized void close() {
+    public void close() {
         if (closed) return;
         closed = true;
         channel.setMethodCallHandler(null);
-        for (NtfReceiver receiver : receivers.values()) receiver.close();
-        receivers.clear();
+        // The foreground service outlives the Flutter engine.
     }
 }

@@ -1,6 +1,6 @@
 # План реализации MVP Custom Zulip — исполнительные контракты
 
-Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01, UPD-01, FLT-01 и функциональные срезы NTF-01, NTF-02 получили YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. По решению Owner от 2026-12-26 оставшиеся Android build/lint/device smoke и интеграционные проверки выполняются пакетно после NTF-04: сначала exact baseline FLT-01/PARK-FORK, затем final delta PARK-NTF. До этого NTF source и доступные focused tests не блокируются незавершённой Android baseline; runtime acceptance остаётся обязательной, release по-прежнему закрыт до PASS и отдельного допуска. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
+Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01, UPD-01, FLT-01 и функциональные срезы NTF-01, NTF-02, NTF-03 получили YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. По решению Owner от 2026-12-26 оставшиеся Android build/lint/device smoke и интеграционные проверки выполняются пакетно после NTF-04: сначала exact baseline FLT-01/PARK-FORK, затем final delta PARK-NTF. До этого NTF source и доступные focused tests не блокируются незавершённой Android baseline; runtime acceptance остаётся обязательной, release по-прежнему закрыт до PASS и отдельного допуска. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
 
 ## FORK-01 — воспроизводимая дельта
 
@@ -41,6 +41,8 @@
 - Acceptance: pre-existing valid reply → zero outgoing DM + subscription; no history → one DM → three valid replies → subscription; repeated launch → same settings, no new DM; incomplete/invalid/spoofed reply/no public URL → not connected, no unsafe request or flooding. Отдельные аккаунты, logout/relogin, failed storage, no secrets logs/backup, unrelated realm untouched. Сквозной тест synthetic Zulip API + ntfy.
 
 ## NTF-03 — Android foreground и устойчивость delivery
+
+Решение и focused/deferred QA: [NTF-03 foreground](../ntf-03-foreground.md).
 
 - Минимально адаптировать ntfy SubscriberService/Manager, требуемые manifest/lifecycle hooks и OS permission. Постоянное тихое служебное foreground уведомление (отдельно от сообщений), system constraints соблюдены; без скрытых обходов, навязчивых battery settings или обязательной FCM зависимости.
 - Свёрнутое приложение/экран заблокирован, сеть меняется, reconnect с bounded backoff; ntfy event ID/cursor и ограниченная дедупликация для availability cache. Не удваивать сообщения после reconnect/restart; не создавать отдельную persistent message queue и не обещать catch-up за пределами ntfy. Проверить работу при обычном перезапуске приложения, процесс lifecycle в пределах разрешений ОС.

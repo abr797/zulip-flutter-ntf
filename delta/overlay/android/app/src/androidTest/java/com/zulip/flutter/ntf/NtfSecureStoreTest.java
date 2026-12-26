@@ -53,6 +53,36 @@ public class NtfSecureStoreTest {
     }
 
     @Test
+    public void encryptedDeliveryCheckpointDoesNotOverwriteEnrollment() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NtfSecureStore enrollment = new NtfSecureStore(context);
+        NtfSecureStore delivery = new NtfSecureStore(context, true);
+        String first = account();
+        String second = account();
+        String cursor = "synthetic_cursor";
+        File file = new File(new File(context.getNoBackupFilesDir(), "ntf-delivery"), first);
+        try {
+            enrollment.write(first, "{\"topic\":\"synthetic_one\"}");
+            delivery.write(first, cursor);
+            delivery.write(second, "synthetic_two");
+            assertEquals(cursor, new NtfSecureStore(context, true).read(first));
+            assertEquals("{\"topic\":\"synthetic_one\"}", enrollment.read(first));
+            assertFalse(new String(Files.readAllBytes(file.toPath()),
+                StandardCharsets.ISO_8859_1).contains(cursor));
+            assertTrue(delivery.accountKeys().contains(first));
+            delivery.remove(first);
+            assertNull(delivery.read(first));
+            assertFalse(delivery.accountKeys().contains(first));
+            assertEquals("synthetic_two", delivery.read(second));
+            assertNotNull(enrollment.read(first));
+        } finally {
+            delivery.remove(first);
+            delivery.remove(second);
+            enrollment.remove(first);
+        }
+    }
+
+    @Test
     public void sameEventIdAndLogoutRemainAccountScoped() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         NotificationManager manager = context.getSystemService(NotificationManager.class);

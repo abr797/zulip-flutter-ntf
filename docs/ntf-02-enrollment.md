@@ -1,5 +1,9 @@
 # NTF-02 — автоматическое подключение
 
+Historical slice evidence: NTF-03 now owns the production foreground service,
+reconnect, cursor and dedup. See [NTF-03](ntf-03-foreground.md) for the current
+runtime contract and deferred checks; the original slice evidence below is retained.
+
 Контракт: [NTF-02](specs/implementation-plan.md#ntf-02--zero-config-enrollment-и-жизненный-цикл-аккаунта), [PRODUCT-01](specs/product-discovery.md). NTF-01 уже предоставляет нативный HTTPS JSON receiver; эта итерация подключает его к существующему аккаунту Zulip. Не переносим приложение/Room/настройки ntfy Android. Foreground service, reconnect/status/dedup — NTF-03; click — NTF-BRIDGE-01/NTF-04.
 
 ## Deployment config (Android-only)

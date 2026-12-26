@@ -21,13 +21,20 @@ import java.util.Set;
 
 /** Per-account AES-GCM records, with a non-exportable Android Keystore key. */
 final class NtfSecureStore {
-    private static final String KEY_PREFIX = "ntf.account.";
     private static final int NONCE_LENGTH = 12;
-    private static final int MAX_RECORD = 4096;
+    private final int maxRecord;
+    private final String keyPrefix;
     private final File directory;
 
     NtfSecureStore(Context context) {
-        directory = new File(context.getNoBackupFilesDir(), "ntf");
+        this(context, false);
+    }
+
+    /** Separate encrypted cursor-only namespace; never overwrites enrollment. */
+    NtfSecureStore(Context context, boolean delivery) {
+        directory = new File(context.getNoBackupFilesDir(), delivery ? "ntf-delivery" : "ntf");
+        keyPrefix = delivery ? "ntf.delivery." : "ntf.account.";
+        maxRecord = delivery ? 16 * 1024 : 4096;
     }
 
     static boolean validKey(String key) {
@@ -46,7 +53,7 @@ final class NtfSecureStore {
     }
 
     private SecretKey key(String account, boolean create) throws Exception {
-        String alias = KEY_PREFIX + account;
+        String alias = keyPrefix + account;
         KeyStore keys = keys();
         if (keys.containsAlias(alias)) {
             return (SecretKey) keys.getKey(alias, null);
@@ -75,7 +82,7 @@ final class NtfSecureStore {
             return null;
         }
         if (ciphertext.length <= NONCE_LENGTH + 16
-            || ciphertext.length > MAX_RECORD + NONCE_LENGTH + 16) {
+            || ciphertext.length > maxRecord + NONCE_LENGTH + 16) {
             throw new IOException("Invalid NTF record");
         }
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -90,14 +97,14 @@ final class NtfSecureStore {
     synchronized void write(String account, String record) throws Exception {
         AtomicFile file = file(account);
         byte[] plain = record.getBytes(StandardCharsets.UTF_8);
-        if (plain.length == 0 || plain.length > MAX_RECORD) throw new IOException("Invalid NTF record");
+        if (plain.length == 0 || plain.length > maxRecord) throw new IOException("Invalid NTF record");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key(account, true));
         cipher.updateAAD(account.getBytes(StandardCharsets.US_ASCII));
         byte[] ciphertext = cipher.doFinal(plain);
         byte[] nonce = cipher.getIV();
         if (nonce.length != NONCE_LENGTH) throw new IOException("Invalid NTF nonce");
-        if (!directory.exists() && !directory.mkdirs()) throw new IOException("NTF storage unavailable");
+        if (!directory.exists() && !directory.mkdirs() && !directory.isDirectory()) throw new IOException("NTF storage unavailable");
 
         FileOutputStream output = file.startWrite();
         try {
@@ -119,8 +126,8 @@ final class NtfSecureStore {
         try {
             // Destroy the key even if disk cleanup later fails.
             KeyStore keys = keys();
-            keys.deleteEntry(KEY_PREFIX + account);
-            if (keys.containsAlias(KEY_PREFIX + account)) throw new IOException("NTF key not removed");
+            keys.deleteEntry(keyPrefix + account);
+            if (keys.containsAlias(keyPrefix + account)) throw new IOException("NTF key not removed");
         } finally {
             file.delete();
         }
@@ -137,8 +144,8 @@ final class NtfSecureStore {
         var aliases = keys().aliases();
         while (aliases.hasMoreElements()) {
             String alias = aliases.nextElement();
-            if (alias.startsWith(KEY_PREFIX)) {
-                String account = alias.substring(KEY_PREFIX.length());
+            if (alias.startsWith(keyPrefix)) {
+                String account = alias.substring(keyPrefix.length());
                 if (validKey(account)) accounts.add(account);
             }
         }

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:checks/checks.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:http/http.dart' as http;
 import 'package:zulip/api/route/messages.dart';
 import 'package:zulip/model/narrow.dart';
@@ -154,6 +156,14 @@ void main() {
     expect(native.records, hasLength(2));
     expect(unrelatedConnection.client.requestHistory, isEmpty);
     expect(native.records.values.map(NtfRecord.decode).every((r) => r.topic == topic), isTrue);
+
+    // Simulate Android stopping the service while the Flutter engine survives.
+    // Coming back to the app restores the valid saved records without bot traffic.
+    await Future<void>.delayed(Duration.zero);
+    native.active.clear();
+    testBinding.notifyAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await native.waitForActive(2);
+    check(native.records.values.map(NtfRecord.decode).every((r) => r.topic == topic)).isTrue();
     final firstKey = native.retained.first;
     final secondKey = native.retained.last;
 

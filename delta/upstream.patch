@@ -12,17 +12,35 @@ index 25f81589bcf608b6bfca118934d57267901132e8..2b4ca352604b948991da6402564b30e7
      androidTestUtil("androidx.test:orchestrator:1.5.1")
  }
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..97cca54df45df2526255290cb810158017944ff3 100644
+index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..e0a565a9f10df81720a71a106b03451cc1e07ada 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,10 @@
         https://developer.android.com/build/manage-manifests#inspect_the_merged_manifest_and_find_conflicts -->
  <manifest xmlns:android="http://schemas.android.com/apk/res/android">
      <uses-permission android:name="android.permission.INTERNET"/>
 +    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
++    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
      <application
          android:label="Zulip"
          android:name="${applicationName}"
+@@ -51,6 +55,14 @@
+                 <data android:mimeType="*/*" />
+             </intent-filter>
+         </activity>
++        <service
++            android:name=".ntf.NtfSubscriberService"
++            android:exported="false"
++            android:foregroundServiceType="specialUse">
++            <property
++                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
++                android:value="Direct self-hosted messaging notifications and connection status"/>
++        </service>
+         <!-- Don't delete the meta-data below.
+              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+         <meta-data
 diff --git a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt b/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
 index 51405f7403b096701c90531abe42c04d38f80e06..ee06a500099ec2a49825c6c883584c791a616ef7 100644
 --- a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt

@@ -2,50 +2,46 @@ package com.zulip.flutter.ntf;
 
 import android.content.Context;
 
-import java.io.IOException;
-
-/**
- * Owns one live subscription and its account-scoped native notification adapter.
- * NTF-02 starts it from trusted enrollment; NTF-03 adds foreground/reconnect.
- */
+/** Android adapter for one account's reconnecting delivery worker. */
 public final class NtfReceiver implements AutoCloseable {
-    private final NtfStream stream;
-    private final NtfNotifications notifications;
-    private boolean closed;
+    private final NtfDelivery delivery;
 
-    private NtfReceiver(Context context, String baseUrl, String topic, String account) {
-        stream = new NtfStream(baseUrl, topic);
-        notifications = new NtfNotifications(context, account);
+    private NtfReceiver(Context context, String baseUrl, String topic, String account,
+                        NtfDelivery.Checkpoint checkpoint, Runnable statusChanged) {
+        NtfNotifications notifications = new NtfNotifications(context, account);
+        delivery = new NtfDelivery(baseUrl, topic, checkpoint, notifications::show, statusChanged);
     }
 
-    /** Start an asynchronous subscription; returning does not mean it is connected. */
+    /** Instrumentation-only synthetic start; no durable synthetic account. */
     public static NtfReceiver start(Context context, String baseUrl, String topic) {
-        return start(context, baseUrl, topic, "synthetic");
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            private String value;
+            public String read() { return value; }
+            public void write(String next) { value = next; }
+        };
+        return start(context, baseUrl, topic, "synthetic", checkpoint, () -> {});
     }
 
-    static NtfReceiver start(Context context, String baseUrl, String topic, String account) {
-        NtfReceiver receiver = new NtfReceiver(context, baseUrl, topic, account);
-        new Thread(receiver::receive, "ntf-subscription").start();
+    static NtfReceiver start(Context context, String baseUrl, String topic, String account,
+                             Runnable statusChanged) {
+        NtfSecureStore store = new NtfSecureStore(context, true);
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            public String read() throws Exception { return store.read(account); }
+            public void write(String value) throws Exception { store.write(account, value); }
+        };
+        return start(context, baseUrl, topic, account, checkpoint, statusChanged);
+    }
+
+    private static NtfReceiver start(Context context, String baseUrl, String topic, String account,
+                                     NtfDelivery.Checkpoint checkpoint, Runnable statusChanged) {
+        NtfReceiver receiver = new NtfReceiver(context, baseUrl, topic, account, checkpoint, statusChanged);
+        receiver.delivery.start();
         return receiver;
     }
 
-    private void receive() {
-        try {
-            stream.receive(this::show);
-        } catch (IOException ignored) {
-            // NTF-03 will implement reconnect/status. No URL or payload logging.
-        }
-    }
+    boolean connected() { return delivery.connected(); }
+    void reconnect() { delivery.reconnect(); }
+    void cancel() { delivery.cancel(); }
 
-    private synchronized void show(NtfStream.Message message) {
-        if (!closed) notifications.show(message);
-    }
-
-    @Override
-    public synchronized void close() {
-        if (closed) return;
-        closed = true; // Immediately stop posting, including any in-flight callback.
-        // Do not disconnect a network stream on Android's main thread.
-        new Thread(stream::close, "ntf-disconnect").start();
-    }
+    @Override public void close() { delivery.close(); }
 }
