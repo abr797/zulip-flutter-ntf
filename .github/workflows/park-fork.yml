@@ -1,0 +1,101 @@
+name: PARK-FORK isolated Android QA
+on:
+  push:
+    branches: ['qa/park-fork-20261226']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: park-fork-isolated
+  cancel-in-progress: false
+
+jobs:
+  baseline:
+    if: github.ref == 'refs/heads/qa/park-fork-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CI: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DART_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - name: Exact source and QA harness
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git --version
+          python3 --version
+          df -h
+          git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
+          git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 5132bbb4b45c5f23ffeadbcc176d4f759762a0eb "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" diff --name-only 5132bbb4b45c5f23ffeadbcc176d4f759762a0eb HEAD
+          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" 5132bbb4b45c5f23ffeadbcc176d4f759762a0eb
+          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/baseline-exact" cdc08e1cd406708b4f414be88b8a85bf9bde3b45
+          cd "$RUNNER_TEMP/main-exact"
+          python3 scripts/roadmap_gate.py --kiss-cycle
+          python3 -m unittest discover -s tests -v
+          cmp upstream.lock.json "$RUNNER_TEMP/baseline-exact/upstream.lock.json"
+          python3 -c 'import json; d=json.load(open("../baseline-exact/delta/manifest.json")); assert d["tree"] == "19fe80ac5611bce5d62cf4cf499c81128d1a0e3a"'
+          git init "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" remote add origin https://github.com/zulip/zulip-flutter.git
+          git -C "$RUNNER_TEMP/upstream" fetch --no-tags --depth=1 origin 92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1
+          git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD^{tree})" = 19fe80ac5611bce5d62cf4cf499c81128d1a0e3a
+          python3 scripts/fork.py verify --source "$RUNNER_TEMP/upstream"
+      - name: Provision exact locked SDKs
+        id: setup
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euxo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$JAVA_HOME/bin/java" -version
+          git clone --filter=blob:none --single-branch -b main https://github.com/flutter/flutter "$RUNNER_TEMP/flutter"
+          git -C "$RUNNER_TEMP/flutter" fetch --filter=blob:none --tags origin
+          git -C "$RUNNER_TEMP/flutter" update-ref refs/remotes/origin/master refs/remotes/origin/main
+          git -C "$RUNNER_TEMP/flutter" checkout --detach a29b620b741a1f1a5a0e371c87a59d06f4984865
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = a29b620b741a1f1a5a0e371c87a59d06f4984865
+          # The Owner previously authorized Android SDK licences. Runner is disposable.
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1' 'emulator' 'system-images;android-35;default;x86_64'
+          df -h
+      - name: Project Android baseline runner (analyze, tests, APK, lint)
+        id: build
+        shell: bash
+        timeout-minutes: 60
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/baseline-exact"
+          python3 scripts/android_baseline.py --run-dir "$PWD/.workspace/runner-qa" --flutter-sdk "$RUNNER_TEMP/flutter" --java-home "$JAVA_HOME" --android-sdk "$ANDROID_HOME" --source "$RUNNER_TEMP/upstream"
+      - name: Exact APK integrity and isolated synthetic device smoke
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euxo pipefail
+          run="$RUNNER_TEMP/baseline-exact/.workspace/runner-qa"
+          apk="$run/zulip/build/app/outputs/flutter-apk/app-debug.apk"
+          if ! test -s "$apk"; then
+            echo "APK missing: device smoke NOT RUN"
+            exit 1
+          fi
+          test "$(git -C "$run/zulip" rev-parse HEAD^{tree})" = 19fe80ac5611bce5d62cf4cf499c81128d1a0e3a
+          test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
+          sha256sum "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$run/apk-badging.txt"
+          sed -n '1,15p' "$run/apk-badging.txt"
+          bash "$RUNNER_TEMP/ntf/qa/park-fork-smoke.sh" "$run" "$RUNNER_TEMP/flutter" "$RUNNER_TEMP/ntf/qa"
+          test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
+      - name: QA boundary (no release, no artifacts)
+        if: always()
+        shell: bash
+        run: |
+          df -h
+          echo "Only standard debug build and synthetic smoke. No release, deploy, artifact upload or signing credentials."
