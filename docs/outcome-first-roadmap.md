@@ -1,6 +1,6 @@
 # NTF — единая outcome-first дорожная карта
 
-OWNER: GOV утверждён к исполнению. PRODUCT-01: 2026-12-26 согласованы Android-only MVP, автоматическое подключение через доверенного бота, прямые ntfy-уведомления и переход в чат/сообщение, минимальный click patch ntfy4zulip, разрешение foreground-service уведомления и внутренний APK без Google Play. Продуктовая постановка опубликована. OWNER 2026-12-26: FORK-01 допущен и интегрирован. Остальные последующие slices без admission; решения о scope не означают YES на реализацию или release. [Контракты плана](specs/implementation-plan.md).
+OWNER: GOV утверждён к исполнению. PRODUCT-01: 2026-12-26 согласованы Android-only MVP, автоматическое подключение через доверенного бота, прямые ntfy-уведомления и переход в чат/сообщение, минимальный click patch ntfy4zulip, разрешение foreground-service уведомления и внутренний APK без Google Play. Продуктовая постановка опубликована. OWNER 2026-12-26: FORK-01 допущен и интегрирован. OWNER 2026-12-26: UPD-01 допущен к реализации. Остальные последующие slices без admission; решения о scope не означают YES на реализацию или release. [Контракты плана](specs/implementation-plan.md).
 
 ## Активная очередь исполнения
 
@@ -13,7 +13,7 @@ OWNER: GOV утверждён к исполнению. PRODUCT-01: 2026-12-26 с
 | PARK-GOV | Пакетное QA governance | PLANNED | GOV-01…04 | [QA](ops-local-qa-runbook.md) | NOT RUN; Ops chooses exact SHA, independent of docs-only PRODUCT | — |
 | PRODUCT-01 | Продуктовая постановка: цель, пользователи, проблемы, изменения, MVP | DONE | GOV-01…04 | [PRODUCT](specs/product-discovery.md) | OWNER: scope accepted 2026-12-26; docs-only, no product source; static self-review | YES |
 | FORK-01 | Минимальная инфраструктура delta load/save/verify, exact pin | DONE | PRODUCT-01 | [FORK-01](specs/implementation-plan.md#fork-01--воспроизводимая-дельта) | OWNER: допуск 2026-12-26; pin v30.0.275 92ebd6d…; DEV 22 tests PASS (16 FORK + 6 GOV), real pinned round-trip expected=actual e9a5d528a9dc9681ae609277c8d1cbbccfd939a9, independent Standards/Spec findings fixed; PARK-FORK pending, Android build NOT RUN | YES |
-| UPD-01 | Lossless перенос дельты на новый upstream | PLANNED | FORK-01 | [UPD-01](specs/implementation-plan.md#upd-01--обновление-pinned-upstream) | Pending admission; isolated fixtures/real dry-run, no production update | — |
+| UPD-01 | Lossless перенос дельты на новый upstream | IN_PROGRESS | FORK-01 | [UPD-01](specs/implementation-plan.md#upd-01--обновление-pinned-upstream) | OWNER: явный допуск 2026-12-26; isolated fixtures/real dry-run, no production update | YES |
 | FLT-01 | Проверяемая Android baseline-сборка | PLANNED | FORK-01 | [FLT-01](specs/implementation-plan.md#flt-01--baseline-android-build) | Android only; toolchain/build NOT RUN | — |
 | PARK-FORK | Пакетная QA delta/update/Android baseline | PLANNED | FORK-01, UPD-01, FLT-01 | [QA](specs/implementation-plan.md#park-fork--park-ntf--фактические-доказательства-ops) | NOT RUN; pinned workspace/toolchain evidence | — |
 | NTF-01 | Прямая подписка и локальное уведомление (tracer bullet) | PLANNED | PRODUCT-01, FORK-01, FLT-01 | [NTF-01](specs/implementation-plan.md#ntf-01--tracer-bullet-прямая-подписка-и-уведомление) | Reference ntfy-android; synthetic provisioning only; pending admission | — |
