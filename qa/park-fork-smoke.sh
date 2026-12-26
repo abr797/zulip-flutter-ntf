@@ -49,11 +49,26 @@ timeout 240 adb -s "$serial" wait-for-device
 timeout 240 bash -c 'until [[ "$(adb -s emulator-5556 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
 adb -s "$serial" shell getprop ro.build.version.sdk
 adb -s "$serial" shell getprop ro.product.cpu.abi
-adb -s "$serial" shell input keyevent 82
+# Only this freshly created disposable emulator is configured.
+adb -s "$serial" shell svc power stayon true
+adb -s "$serial" shell settings put system screen_off_timeout 600000
+adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
+adb -s "$serial" shell wm dismiss-keyguard
+adb -s "$serial" shell settings put global window_animation_scale 0
+adb -s "$serial" shell settings put global transition_animation_scale 0
+adb -s "$serial" shell settings put global animator_duration_scale 0
+echo "Disposable screen awake; keyguard dismissed"
 packages="$(adb -s "$serial" shell pm list packages com.zulipmobile)"
 test -z "$packages"
 adb -s "$serial" install "$run/zulip/build/app/outputs/flutter-apk/app-debug.apk"
+# Upstream requests notification permission before account login. Baseline
+# smoke does not test this permission; grant only this one, not install -g.
+# PARK-NTF separately exercises grant/deny through the real permission flow.
+adb -s "$serial" shell pm grant com.zulipmobile android.permission.POST_NOTIFICATIONS
+echo "Baseline-only POST_NOTIFICATIONS grant on disposable device"
 python3 "$qa/synthetic_smoke.py" serve "$QA_FIXTURE_PATH" &
 server_pid=$!
 adb -s "$serial" reverse tcp:18765 tcp:18765
+timeout 15 bash -c 'until curl --noproxy "*" -fsS http://127.0.0.1:18765/api/v1/server_settings >/dev/null 2>&1; do sleep 1; done'
+echo "Synthetic realm listening on loopback"
 python3 "$qa/synthetic_smoke.py" smoke "$QA_FIXTURE_PATH"

@@ -143,34 +143,99 @@ def adb(*args, timeout=30):
                                    stderr=subprocess.STDOUT, timeout=timeout)
 
 
+# Never emit raw UI trees or logcat: Flutter debug logs may contain FCM
+# tokens. Only sanitized UI labels and known diagnostic metadata are printed.
+last_dump_status = "not attempted"
+
+
 def nodes():
+    global last_dump_status
     try:
         # Flutter accessibility semantics are exposed through UIAutomator.
-        adb("shell", "rm", "-f", "/sdcard/ntf-qa.xml")
-        adb("shell", "uiautomator", "dump", "/sdcard/ntf-qa.xml", timeout=15)
+        adb("shell", "rm", "-f", "/sdcard/ntf-qa.xml", timeout=5)
+        result = adb("shell", "uiautomator", "dump", "/sdcard/ntf-qa.xml", timeout=20)
+        if "ERROR" in result:
+            last_dump_status = ("no idle state" if "idle" in result.lower()
+                                else "UIAutomator error")
+            return []
         xml = adb("exec-out", "cat", "/sdcard/ntf-qa.xml", timeout=10)
-        return list(ET.fromstring(xml).iter("node"))
-    except (subprocess.SubprocessError, ET.ParseError):
+        result = list(ET.fromstring(xml).iter("node"))
+        last_dump_status = f"{len(result)} nodes"
+        return result
+    except (subprocess.SubprocessError, ET.ParseError) as error:
+        last_dump_status = type(error).__name__
         return []
 
 
 def label(node):
-    return " ".join((node.get("text", ""), node.get("content-desc", ""))).strip()
+    return " ".join((node.get("text", ""), node.get("content-desc", ""),
+                     node.get("hint", ""))).strip()
+
+
+def safe_label(node):
+    if "EditText" in node.get("class", "") or node.get("password") == "true":
+        return "[input redacted]"
+    result = label(node)
+    for secret in (EMAIL, PASSWORD, data["login"]["api_key"]):
+        if secret:
+            result = result.replace(secret, "[redacted]")
+    result = re.sub(r"https?://[^\s]+", "[url]", result)
+    result = re.sub(r"[A-Za-z0-9_+/=-]{24,}", "[redacted]", result)
+    return result[:120]
+
+
+def diagnose(last_nodes):
+    print("Final UI dump status:", last_dump_status, flush=True)
+    for node in last_nodes[:50]:
+        print("UI:", node.get("package", ""), node.get("class", ""),
+              node.get("resource-id", ""), repr(safe_label(node)), flush=True)
+    for args, allow in [
+        (("shell", "dumpsys", "activity", "activities"), ("mResumedActivity", "topResumedActivity")),
+        (("shell", "dumpsys", "window"), ("mCurrentFocus", "mFocusedApp")),
+    ]:
+        try:
+            for line in adb(*args, timeout=10).splitlines():
+                if any(marker in line for marker in allow):
+                    # Only component names, not intent extras or logcat.
+                    match = re.search(r"[\w.]+/[\w.$]+", line)
+                    if match:
+                        print("Foreground:", match.group(), flush=True)
+        except subprocess.SubprocessError:
+            print("Foreground probe unavailable", flush=True)
 
 
 def wait_for(predicate, name, seconds=60):
     deadline = time.monotonic() + seconds
+    last_nodes = []
     while time.monotonic() < deadline:
-        for node in nodes():
+        current = nodes()
+        if current:
+            last_nodes = current
+        for node in current:
             if predicate(node):
                 print("Observed:", name, flush=True)
                 return node
         time.sleep(1)
+    diagnose(last_nodes)
     raise RuntimeError("Not observed: " + name)
 
 
 def visible(value, seconds=60):
-    return wait_for(lambda node: value.casefold() in label(node).casefold(), value, seconds)
+    return wait_for(lambda node: node.get("package") == "com.zulipmobile"
+                    and value.casefold() in label(node).casefold(), value, seconds)
+
+
+def button(value, seconds=60):
+    return wait_for(lambda node: node.get("package") == "com.zulipmobile"
+                    and node.get("clickable") == "true"
+                    and value.casefold() in label(node).casefold(),
+                    value + " button", seconds)
+
+
+def hide_ime():
+    status = adb("shell", "dumpsys", "input_method")
+    if re.search(r"m(?:IsInputViewShown|InputShown)=true", status):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
 
 def tap(node):
@@ -189,18 +254,21 @@ def field(name, value):
 
 
 def smoke():
-    print(adb("shell", "am", "start", "-W", "-n", APP))
-    visible("Choose account")
-    tap(visible("Add an account"))
-    url = wait_for(lambda n: "EditText" in n.get("class", ""), "realm URL")
+    print(adb("shell", "am", "start", "-W", "-n", APP), flush=True)
+    visible("Choose account", 90)
+    tap(button("Add an account"))
+    url = wait_for(lambda n: n.get("package") == "com.zulipmobile"
+                   and "EditText" in n.get("class", ""), "realm URL")
     tap(url)
     adb("shell", "input", "text", "http://127.0.0.1:18765")
-    adb("shell", "input", "keyevent", "4")
-    tap(visible("Continue"))
+    hide_ime()
+    tap(button("Continue"))
     field("Email address", EMAIL)
     field("Password", PASSWORD)
-    # IME Go invokes the actual password form submission.
-    adb("shell", "input", "keyevent", "66")
+    # Exercise the actual login form submit button rather than trusting
+    # a hardware Enter event to be interpreted as the IME Go action.
+    hide_ime()
+    tap(button("Log in"))
     visible("Inbox", 90)
     visible("qa-channel")
     tap(visible("qa-topic"))
@@ -212,11 +280,11 @@ def smoke():
     adb("shell", "input", "keyevent", "4")
     visible("Inbox")
     adb("shell", "am", "force-stop", "com.zulipmobile")
-    print(adb("shell", "am", "start", "-W", "-n", APP))
+    print(adb("shell", "am", "start", "-W", "-n", APP), flush=True)
     # A single persisted account should go directly into the app. If the
     # account chooser appears instead, verify that the same realm is present.
     node = wait_for(lambda n: any(s in label(n).casefold()
-                    for s in ("inbox", "qa only")), "persisted Inbox or QA account", 90)
+                    for s in ("inbox", "http://127.0.0.1:18765")), "persisted Inbox or QA account", 90)
     if "inbox" not in label(node).casefold():
         tap(node)
     visible("Inbox")
