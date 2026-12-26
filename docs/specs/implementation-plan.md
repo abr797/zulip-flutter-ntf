@@ -1,6 +1,6 @@
 # План реализации MVP Custom Zulip — исполнительные контракты
 
-Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01, UPD-01 и FLT-01 получили отдельные YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
+Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01, UPD-01, FLT-01 и следующий функциональный срез NTF-01 получили YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. По решению Owner от 2026-12-26 оставшиеся Android build/lint/device smoke и интеграционные проверки выполняются пакетно после NTF-04: сначала exact baseline FLT-01/PARK-FORK, затем final delta PARK-NTF. До этого NTF source и доступные focused tests не блокируются незавершённой Android baseline; runtime acceptance остаётся обязательной, release по-прежнему закрыт до PASS и отдельного допуска. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
 
 ## FORK-01 — воспроизводимая дельта
 
@@ -21,14 +21,14 @@
 
 - В pinned workspace подтвердить exact Flutter/Dart, JDK, Android SDK/Gradle (upstream toolchain), получить зависимости, выполнить применимые upstream checks; собрать Android test/debug APK и запустить smoke в изолированной среде. Не вводить iOS toolchain и не подписывать/публиковать release.
 - Минимальный внутренний build identity вне official app-store namespace при необходимости, без копирования proprietary credentials. Для upstream baseline, который устанавливается только на disposable device без рабочего Zulip, application ID не патчится; debug APK не является внутренним release. Реальный релизный application ID/signing scheme проверяются в REL-01. [FLT runner и device runbook](../android-baseline.md): exact pin/toolchain, fresh FORK workspace, upstream analyze/test, debug APK/lint, no release/signing/deploy; отдельный обязательный test-device smoke.
-- Acceptance: exact SHA/tree/toolchain/команды/exit codes и APK установлен в синтетической тестовой среде, стандартный login/message navigation smoke. Artifact хранится вне Git. Если окружение недоступно — NOT RUN/BLOCKED, не PASS.
+- Acceptance: exact SHA/tree/toolchain/команды/exit codes и APK установлен в синтетической тестовой среде, стандартный login/message navigation smoke. Artifact хранится вне Git. Если окружение недоступно — NOT RUN/BLOCKED, не PASS. Оставшиеся проверки отложены по решению Owner, без снятия критериев приёмки.
 
 ## NTF-01 — tracer bullet: прямая подписка и уведомление
 
 - Реализовать узкий Android-only ntfy adapter на основе [reference commit](https://github.com/binwiederhier/ntfy-android/tree/294b76b6e76b7d8ed249cb9e328670186af7fa27). Изолировать lifecycle/native code и transport; минимальная интеграция с приложением через действующие Dart/host seams. Для первого slice только synthetic test provisioning, не пользовательская ручная конфигурация.
 - Выбрать минимальный streaming JSON (официальный ntfy /{topic}/json с cursor) либо эквивалентный один транспорт после сравнения; не писать одновременно WS и JSON без потребности. Переиспользовать JsonConnection/ApiService/NotificationParser паттерны, не копировать plaintext logs/полный repository/settings/UI. Сохранять copyright/Apache-2.0/NOTICE если применимо, пометить модификации и источник. У Zulip также Apache-2.0.
 - Системное уведомление от Custom Zulip: отображение title/body/priority, legacy test без click; штатная OS notification permission, native notification display/host где это минимальнее. Не форжировать штатный Zulip cryptographic push payload ради реюза.
-- Acceptance: локальный fake ntfy или изолированный ntfy публикует тестовое JSON-сообщение, Custom Zulip получает и показывает уведомление под собственной app identity; malformed/keepalive не создают уведомление; не нужен сторонний ntfy/платный Zulip push. Обычный Zulip работает. TDD external behavior, fixture payload.
+- Acceptance: локальный fake ntfy или изолированный ntfy публикует тестовое JSON-сообщение, Custom Zulip получает и показывает уведомление под собственной app identity; malformed/keepalive не создают уведомление; не нужен сторонний ntfy/платный Zulip push. Обычный Zulip работает. TDD external behavior, fixture payload. До пакетного Android QA Dev DONE требует интегрированных source/regressions и доступных focused checks; реальный device acceptance переносится в PARK-NTF, со статусом NOT RUN до выполнения.
 
 ## NTF-02 — zero-config enrollment и жизненный цикл аккаунта
 
