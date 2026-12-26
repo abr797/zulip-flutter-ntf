@@ -8,9 +8,14 @@ import 'package:zulip/api/model/model.dart';
 import 'package:zulip/api/route/events.dart';
 import 'api/fake_api.dart';
 import 'package:zulip/api/route/account.dart';
+import 'package:zulip/widgets/home.dart';
+import 'package:zulip/widgets/inbox.dart';
+import 'model/binding.dart';
+import 'widgets/test_app.dart';
 import 'example_data.dart' as eg;
 
 void main() {
+  TestZulipBinding.ensureInitialized();
   test('export and validate loopback-only synthetic API wire format', () async {
     final realm = Uri.parse('http://127.0.0.1:18765');
     final channel = eg.stream(streamId: 42, name: 'qa-channel', firstMessageId: 201);
@@ -26,6 +31,10 @@ void main() {
       realmPresenceDisabled: true,
       realmUsers: [eg.selfUser, eg.otherUser], streams: [channel],
       subscriptions: [eg.subscription(channel)],
+      // Inbox lists unread DMs by iterating the recent-conversations model,
+      // not unread_msgs alone. Populate both as a real register response does.
+      recentPrivateConversations: [RecentDmConversation(
+        userIds: [eg.otherUser.userId], maxMessageId: dm.id)],
       unreadMsgs: eg.unreadMsgs(count: 2,
         channels: [eg.unreadChannelMsgs(topic: 'qa-topic', streamId: 42,
           unreadMessageIds: [201])],
@@ -42,6 +51,8 @@ void main() {
     final parsed = InitialSnapshot.fromJson(register);
     expect(parsed.subscriptions.single.color, snapshot.subscriptions.single.color);
     expect(parsed.unreadMsgs.count, 2);
+    expect(parsed.recentPrivateConversations.single.userIds, [eg.otherUser.userId]);
+    expect(parsed.recentPrivateConversations.single.maxMessageId, dm.id);
     expect(parsed.realmUsers.map((u) => u.userId), contains(eg.selfUser.userId));
     // Exercise the real pinned API response parser before any APK build.
     await FakeApiConnection.with_((connection) async {
@@ -64,5 +75,21 @@ void main() {
       'dm': dmWire,
       'emoji': eg.serverEmojiDataPopular.toJson(),
     }));
+  });
+
+  testWidgets('raw register payload exposes channel and recent DM in Inbox', (tester) async {
+    addTearDown(testBinding.reset);
+    final account = eg.selfAccount;
+    final fixture = jsonDecode(File(Platform.environment['QA_FIXTURE_PATH']!).readAsStringSync())
+      as Map<String, dynamic>;
+    final parsed = InitialSnapshot.fromJson(fixture['register'] as Map<String, dynamic>);
+    // Regression for run 7: require the actual pinned Inbox to expose both
+    // rows from the exact parsed register payload, before building the APK.
+    await testBinding.globalStore.add(account, parsed);
+    await tester.pumpWidget(TestZulipApp(accountId: account.id, child: const HomePage()));
+    await tester.pumpAndSettle();
+    expect(find.text('qa-topic'), findsOneWidget);
+    expect(find.ancestor(of: find.textContaining(eg.otherUser.fullName),
+      matching: find.byType(InboxDmItem)), findsOneWidget);
   });
 }

@@ -43,6 +43,11 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), module['Handler']) as ser
         assert register['result'] == 'success'
         assert register['subscriptions'][0]['color'] == '#ff0000'
         assert register['unread_msgs']['count'] == 2
+        recent = register['recent_private_conversations']
+        unread_dms = register['unread_msgs']['pms']
+        assert len(recent) == len(unread_dms) == 1
+        assert recent[0]['user_ids'] == [unread_dms[0]['other_user_id']]
+        assert recent[0]['max_message_id'] == raw['dm']['id'] == unread_dms[0]['unread_message_ids'][0]
         for op, marker in [('channel', 'QA channel marker'), ('dm', 'QA DM marker')]:
             query = urllib.parse.urlencode({'narrow':json.dumps([{'operator':op,'operand':42}]),'anchor':'newest'})
             result = request('GET', '/api/v1/messages?' + query, auth=auth)
