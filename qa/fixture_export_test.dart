@@ -4,11 +4,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zulip/api/model/initial_snapshot.dart';
+import 'package:zulip/api/model/model.dart';
+import 'package:zulip/api/route/events.dart';
+import 'api/fake_api.dart';
 import 'package:zulip/api/route/account.dart';
 import 'example_data.dart' as eg;
 
 void main() {
-  test('export loopback-only synthetic realm', () {
+  test('export and validate loopback-only synthetic API wire format', () async {
     final realm = Uri.parse('http://127.0.0.1:18765');
     final channel = eg.stream(streamId: 42, name: 'qa-channel', firstMessageId: 201);
     final channelMessage = eg.streamMessage(id: 201, sender: eg.otherUser,
@@ -27,14 +30,38 @@ void main() {
         channels: [eg.unreadChannelMsgs(topic: 'qa-topic', streamId: 42,
           unreadMessageIds: [201])],
         dms: [UnreadDmSnapshot(otherUserId: eg.otherUser.userId, unreadMessageIds: [202])]));
+    // toJson() is a model serializer, not a fully symmetric server fixture.
+    // Subscription.fromJson._readColor expects the Zulip API's #rrggbb string,
+    // while Subscription.toJson writes the internal ARGB integer.
+    final register = jsonDecode(jsonEncode(snapshot.toJson())) as Map<String, dynamic>;
+    for (final item in register['subscriptions'] as List<dynamic>) {
+      final sub = item as Map<String, dynamic>;
+      final color = sub['color'] as int;
+      sub['color'] = '#${(color & 0xffffff).toRadixString(16).padLeft(6, '0')}';
+    }
+    final parsed = InitialSnapshot.fromJson(register);
+    expect(parsed.subscriptions.single.color, snapshot.subscriptions.single.color);
+    expect(parsed.unreadMsgs.count, 2);
+    expect(parsed.realmUsers.map((u) => u.userId), contains(eg.selfUser.userId));
+    // Exercise the real pinned API response parser before any APK build.
+    await FakeApiConnection.with_((connection) async {
+      connection.prepare(json: {'result': 'success', 'msg': '', ...register});
+      final response = await registerQueue(connection, idleQueueTimeout: .mobile);
+      expect(response.subscriptions.single.color, snapshot.subscriptions.single.color);
+      expect(response.unreadMsgs.count, 2);
+    });
+    final channelWire = jsonDecode(jsonEncode(channelMessage.toJson())) as Map<String, dynamic>;
+    final dmWire = jsonDecode(jsonEncode(dm.toJson())) as Map<String, dynamic>;
+    expect(Message.fromJson(channelWire).id, 201);
+    expect(Message.fromJson(dmWire).id, 202);
     final account = eg.selfAccount;
     File(Platform.environment['QA_FIXTURE_PATH']!).writeAsStringSync(jsonEncode({
       'settings': settings.toJson(),
-      'register': snapshot.toJson(),
+      'register': register,
       'login': FetchApiKeyResult(apiKey: account.apiKey, email: account.email,
         userId: account.userId).toJson(),
-      'channel': channelMessage.toJson(),
-      'dm': dm.toJson(),
+      'channel': channelWire,
+      'dm': dmWire,
       'emoji': eg.serverEmojiDataPopular.toJson(),
     }));
   });

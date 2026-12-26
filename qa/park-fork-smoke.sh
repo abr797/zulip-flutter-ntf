@@ -29,10 +29,8 @@ cleanup() {
 }
 trap cleanup EXIT
 test ! -e "$fixture"
-cp "$qa/fixture_export_test.dart" "$fixture"
-(cd "$run/zulip" && flutter test --no-pub test/qa_fixture_export_test.dart)
 test -s "$QA_FIXTURE_PATH"
-rm -- "$fixture"
+echo "Using the raw API fixture checked before exact APK build"
 test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
 test -e /dev/kvm
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then

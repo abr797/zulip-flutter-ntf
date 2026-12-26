@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import time
 
@@ -31,6 +32,23 @@ def main():
     original = android_baseline.run
 
     def run(argv, cwd, env, capture=False):
+        if list(argv[1:]) == ['pub', 'get', '--enforce-lockfile']:
+            result = original(argv, cwd, env, capture=capture)
+            # Validate the exact synthetic API response before building an APK.
+            qa = Path(__file__).resolve().parent
+            temp_test = cwd / 'test/qa_fixture_export_test.dart'
+            fixture_path = cwd.parent / 'synthetic-fixture.json'
+            android_baseline.fork.require(not temp_test.exists() and not fixture_path.exists(),
+                                          'Expected fresh synthetic fixture paths')
+            shutil.copyfile(qa / 'fixture_export_test.dart', temp_test)
+            try:
+                original([argv[0], 'test', '--no-pub', 'test/qa_fixture_export_test.dart'], cwd,
+                         {**env, 'QA_FIXTURE_PATH': str(fixture_path)})
+                original([sys.executable, qa / 'test_fixture_wire.py', fixture_path], cwd, env)
+                print('Exact synthetic raw API fixture preflight PASS before APK build', flush=True)
+            finally:
+                temp_test.unlink()
+            return result
         if list(argv[1:]) != ['-q', ':app:lintDebug']:
             return original(argv, cwd, env, capture=capture)
         try:

@@ -30,6 +30,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send_data(self, body, content_type="application/json", status=200):
         if isinstance(body, dict):
             body = json.dumps(body).encode()
+        print("Synthetic response:", self.command, urllib.parse.urlsplit(self.path).path, status, flush=True)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -56,6 +57,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         expected = "Basic " + base64.b64encode(
             (EMAIL + ":" + data["login"]["api_key"]).encode()).decode()
         if self.headers.get("Authorization") != expected:
+            print("Synthetic authentication rejected", flush=True)
             self.error(401)
             return False
         return True
@@ -110,12 +112,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         form = self.form()
         if path == "/api/v1/fetch_api_key":
             if form.get("username") == [EMAIL] and form.get("password") == [PASSWORD]:
+                print("Synthetic password authentication accepted", flush=True)
                 self.api(**data["login"])
             else:
                 self.error(401)
         elif not self.authenticated():
             return
         elif path == "/api/v1/register":
+            print("Synthetic authenticated register accepted", flush=True)
             self.api(**data["register"])
         elif path == "/api/v1/register_client_device":
             self.api(device_id=1)
@@ -218,6 +222,24 @@ def wait_for(predicate, name, seconds=60):
                 return node
         time.sleep(1)
     diagnose(last_nodes)
+    # Do not publish raw logcat. Report only known exception categories for
+    # the exact baseline register route, if available.
+    if name == "Inbox":
+        try:
+            log = adb("logcat", "-d", "-s", "flutter", timeout=10)
+            matches = set()
+            for line in log.splitlines():
+                if "Error fetching initial snapshot:" not in line:
+                    continue
+                for category in ("MalformedServerResponseException", "NetworkException", "ZulipApiException", "Server5xxException", "TypeError", "FormatException", "AssertionError"):
+                    if category in line:
+                        matches.add(category)
+                mismatch = re.search(r"type '[A-Za-z0-9_<>?, ]+' is not a subtype of type '[A-Za-z0-9_<>?, ]+'", line)
+                if mismatch:
+                    matches.add(mismatch.group(0))
+            print("Initial snapshot diagnostic categories:", sorted(matches), flush=True)
+        except subprocess.SubprocessError:
+            print("Initial snapshot diagnostic unavailable", flush=True)
     raise RuntimeError("Not observed: " + name)
 
 
