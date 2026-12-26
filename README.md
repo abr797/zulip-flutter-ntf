@@ -4,13 +4,13 @@
 
 Первый согласованный Outcome: системные уведомления собственного ntfy прямо в Custom Zulip, автоматическое подключение через ntfy4zulip, переход в нужный чат/сообщение, без отдельного ntfy-приложения или платного push-сервиса Zulip для нашей организации. Android-only, внутренний APK. Цель сопровождаемости — минимальная delta и регулярные upstream updates. Код и инструменты Codkit не используются; только идея отделения upstream и дельты.
 
-[Продуктовая постановка](docs/specs/product-discovery.md), [план реализации](docs/specs/implementation-plan.md). PRODUCT-01 согласован; FORK-01 и UPD-01 допущены и реализованы; дальнейшие slices и release не допущены автоматически. Вся очередь и admission — [roadmap](docs/outcome-first-roadmap.md).
+[Продуктовая постановка](docs/specs/product-discovery.md), [план реализации](docs/specs/implementation-plan.md). PRODUCT-01 согласован; FORK-01 и UPD-01 реализованы; FLT-01 допущен; дальнейшие slices и release не допущены автоматически. Вся очередь и admission — [roadmap](docs/outcome-first-roadmap.md).
 
 Правила команды: [AGENTS.md](AGENTS.md). Входы: [Developer](docs/prompts/continue-development.md), [Codex Ops](docs/prompts/ops-inbox.md).
 
 ## Рабочий цикл форка (FORK-01)
 
-Требуются Python ≥3.9 и Git ≥2.31 в POSIX-среде с сохранением Git executable bits и symlink. Единственный источник истины о версии — [upstream.lock.json](upstream.lock.json): Zulip v30.0.275, точный commit/tree и проверенные по upstream исходным файлам требования к toolchain. Flutter/Android build выполняется отдельно в FLT-01; SDK этим инструментом не устанавливается.
+Требуются Python ≥3.9 и Git ≥2.31 в POSIX-среде с сохранением Git executable bits и symlink. Единственный источник истины о версии — [upstream.lock.json](upstream.lock.json): Zulip v30.0.275, точный commit/tree и проверенные по upstream исходным файлам требования к toolchain. Flutter/Android debug build — [FLT-01](docs/android-baseline.md); SDK этим инструментом не устанавливается.
 
 Из корня приватного NTF:
 
@@ -92,3 +92,7 @@ git merge --ff-only --no-overwrite-ignore "$reviewed"
 ```
 
 При изменении main подготовить новый кандидат от свежего HEAD; никаких force/перезаписи или автоматического push. Upstream read-only. Старый pin и дельта доступны в родительском private commit. DEV dry-run UPD-01 не является обновлением production pin или Android QA.
+
+## Android baseline (FLT-01)
+
+[Изолированный debug build и smoke runbook](docs/android-baseline.md): `scripts/android_baseline.py` использует pinned FORK checkout и штатные Flutter/Gradle checks, сохраняет APK вне Git и не выполняет release/deploy/install. Android runtime smoke требует отдельного disposable device.

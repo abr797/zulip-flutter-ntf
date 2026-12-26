@@ -1,6 +1,6 @@
 # План реализации MVP Custom Zulip — исполнительные контракты
 
-Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01 и UPD-01 получили отдельные YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
+Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01, UPD-01 и FLT-01 получили отдельные YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
 
 ## FORK-01 — воспроизводимая дельта
 
@@ -20,7 +20,7 @@
 ## FLT-01 — baseline Android build
 
 - В pinned workspace подтвердить exact Flutter/Dart, JDK, Android SDK/Gradle (upstream toolchain), получить зависимости, выполнить применимые upstream checks; собрать Android test/debug APK и запустить smoke в изолированной среде. Не вводить iOS toolchain и не подписывать/публиковать release.
-- Минимальный внутренний build identity вне official app-store namespace при необходимости, без копирования proprietary credentials. Реальный релизный application ID/signing scheme проверяются в REL-01.
+- Минимальный внутренний build identity вне official app-store namespace при необходимости, без копирования proprietary credentials. Для upstream baseline, который устанавливается только на disposable device без рабочего Zulip, application ID не патчится; debug APK не является внутренним release. Реальный релизный application ID/signing scheme проверяются в REL-01. [FLT runner и device runbook](../android-baseline.md): exact pin/toolchain, fresh FORK workspace, upstream analyze/test, debug APK/lint, no release/signing/deploy; отдельный обязательный test-device smoke.
 - Acceptance: exact SHA/tree/toolchain/команды/exit codes и APK установлен в синтетической тестовой среде, стандартный login/message navigation smoke. Artifact хранится вне Git. Если окружение недоступно — NOT RUN/BLOCKED, не PASS.
 
 ## NTF-01 — tracer bullet: прямая подписка и уведомление
