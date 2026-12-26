@@ -59,6 +59,16 @@ jobs:
           git -C "$RUNNER_TEMP/flutter" update-ref refs/remotes/origin/master refs/remotes/origin/main
           git -C "$RUNNER_TEMP/flutter" checkout --detach a29b620b741a1f1a5a0e371c87a59d06f4984865
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = a29b620b741a1f1a5a0e371c87a59d06f4984865
+          # Bootstrap the Flutter tool once before the runner parses --version --machine.
+          # SDK tool snapshot/cache are ignored; app pub cache remains isolated by the runner.
+          mkdir -p "$RUNNER_TEMP/flutter-bootstrap-home"
+          export HOME="$RUNNER_TEMP/flutter-bootstrap-home"
+          export PUB_CACHE="$HOME/pub-cache"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          "$RUNNER_TEMP/flutter/bin/flutter" --version --machine > "$RUNNER_TEMP/flutter-version.json"
+          python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["frameworkRevision"]=="a29b620b741a1f1a5a0e371c87a59d06f4984865"; print(v)' "$RUNNER_TEMP/flutter-version.json"
+          test -z "$(git -C "$RUNNER_TEMP/flutter" status --porcelain --untracked-files=all)"
           # GitHub's image may not put the installed command-line tools on PATH.
           sdkbin="$ANDROID_HOME/cmdline-tools/latest/bin"
           if ! test -x "$sdkbin/sdkmanager"; then
