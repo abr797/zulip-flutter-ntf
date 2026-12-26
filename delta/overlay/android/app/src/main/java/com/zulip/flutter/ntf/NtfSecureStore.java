@@ -121,6 +121,45 @@ final class NtfSecureStore {
         if (!record.equals(read(account))) throw new IOException("NTF record not saved");
     }
 
+    // The exported Activity must not trust a caller-supplied click. Reuse the
+    // existing account key (never create a key here), binding its authenticated
+    // ciphertext to this event and a domain distinct from stored records.
+    private static byte[] tapAad(String account, String eventId) {
+        if (!validKey(account) || !NtfStream.validId(eventId)) {
+            throw new IllegalArgumentException("Invalid NTF tap");
+        }
+        return ("ntf.tap:" + account + ":" + eventId).getBytes(StandardCharsets.US_ASCII);
+    }
+
+    synchronized byte[] sealTap(String account, String eventId, String click) throws Exception {
+        byte[] plain = click.getBytes(StandardCharsets.UTF_8);
+        if (plain.length == 0 || plain.length > NtfStream.MAX_CLICK_LENGTH * 4) {
+            throw new IOException("Invalid NTF tap");
+        }
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key(account, false));
+        cipher.updateAAD(tapAad(account, eventId));
+        byte[] encrypted = cipher.doFinal(plain);
+        byte[] nonce = cipher.getIV();
+        if (nonce.length != NONCE_LENGTH) throw new IOException("Invalid NTF nonce");
+        byte[] envelope = Arrays.copyOf(nonce, NONCE_LENGTH + encrypted.length);
+        System.arraycopy(encrypted, 0, envelope, NONCE_LENGTH, encrypted.length);
+        return envelope;
+    }
+
+    synchronized String openTap(String account, String eventId, byte[] envelope) throws Exception {
+        if (envelope == null || envelope.length <= NONCE_LENGTH + 16
+            || envelope.length > NtfStream.MAX_CLICK_LENGTH * 4 + NONCE_LENGTH + 16) {
+            throw new IOException("Invalid NTF tap");
+        }
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key(account, false),
+            new GCMParameterSpec(128, Arrays.copyOf(envelope, NONCE_LENGTH)));
+        cipher.updateAAD(tapAad(account, eventId));
+        return new String(cipher.doFinal(envelope, NONCE_LENGTH,
+            envelope.length - NONCE_LENGTH), StandardCharsets.UTF_8);
+    }
+
     synchronized void remove(String account) throws Exception {
         AtomicFile file = file(account);
         try {

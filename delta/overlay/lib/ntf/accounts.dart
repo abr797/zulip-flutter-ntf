@@ -103,6 +103,18 @@ class NtfAccounts {
     _sync();
   }
 
+  /// Resolve only a currently present, managed account of this exact lifetime.
+  /// A pending tap from before logout must not route to a later re-login.
+  static Account? accountForTap(GlobalStore store, String key) {
+    for (final account in store.accounts) {
+      if (ntfManages(account) && !_earlyRemoving.contains(account.id)
+          && _accountKey(account) == key) {
+        return account;
+      }
+    }
+    return null;
+  }
+
   /// Stop sending and showing before DB removal, even during startup.
   static Future<void> beforeRemove(Account account) async {
     if (!ntfManages(account)) return;

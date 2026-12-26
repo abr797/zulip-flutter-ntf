@@ -41,6 +41,19 @@ index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..e0a565a9f10df81720a71a106b03451c
          <!-- Don't delete the meta-data below.
               This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
          <meta-data
+diff --git a/android/app/src/main/kotlin/com/zulip/flutter/MainActivity.kt b/android/app/src/main/kotlin/com/zulip/flutter/MainActivity.kt
+index 48bf72a8a3014ef0034071fc2dde5a56bc7af33e..95d67ae303c5382f3e33acb189c9b48b7a57b2dc 100644
+--- a/android/app/src/main/kotlin/com/zulip/flutter/MainActivity.kt
++++ b/android/app/src/main/kotlin/com/zulip/flutter/MainActivity.kt
+@@ -17,7 +17,7 @@ class MainActivity : FlutterActivity() {
+     AndroidIntentEventsStreamHandler.register(
+       flutterEngine.dartExecutor.binaryMessenger, androidIntentEventListener!!
+     )
+-    notificationTapEventListener = NotificationTapEventListener()
++    notificationTapEventListener = NotificationTapEventListener(applicationContext)
+     NotificationTapEventsStreamHandler.register(
+       flutterEngine.dartExecutor.binaryMessenger, notificationTapEventListener!!
+     )
 diff --git a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt b/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
 index 51405f7403b096701c90531abe42c04d38f80e06..ee06a500099ec2a49825c6c883584c791a616ef7 100644
 --- a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
@@ -108,6 +121,57 @@ index 51405f7403b096701c90531abe42c04d38f80e06..ee06a500099ec2a49825c6c883584c79
          AndroidNotificationHostApi.setUp(binding.binaryMessenger, null)
          notificationHost = null
      }
+diff --git a/android/app/src/main/kotlin/com/zulip/flutter/notifications/NotificationTapEventListener.kt b/android/app/src/main/kotlin/com/zulip/flutter/notifications/NotificationTapEventListener.kt
+index 0c72abeb198accdd09f800d0c89b6aee37267a58..4b26939296226ff29bc7dbb5c456dba07dcd23eb 100644
+--- a/android/app/src/main/kotlin/com/zulip/flutter/notifications/NotificationTapEventListener.kt
++++ b/android/app/src/main/kotlin/com/zulip/flutter/notifications/NotificationTapEventListener.kt
+@@ -1,9 +1,11 @@
+ package com.zulip.flutter.notifications
+ 
++import android.content.Context
+ import android.content.Intent
+ import android.net.Uri
++import com.zulip.flutter.ntf.NtfTap
+ 
+-class NotificationTapEventListener : NotificationTapEventsStreamHandler() {
++class NotificationTapEventListener(private val context: Context) : NotificationTapEventsStreamHandler() {
+   private var eventSink: PigeonEventSink<NotificationTapEvent>? = null
+   private val buffer = mutableListOf<NotificationTapEvent>()
+ 
+@@ -45,7 +47,11 @@ class NotificationTapEventListener : NotificationTapEventsStreamHandler() {
+ 
+     val url = intent.data
+     if (url?.scheme == "zulip" && url.authority == "notification") {
+-      onNotificationTapEvent(url)
++      if (NtfTap.owns(url)) {
++        NtfTap.eventUrl(context, intent)?.let { onNotificationTapEvent(it) }
++      } else {
++        onNotificationTapEvent(url)
++      }
+       return true
+     }
+ 
+diff --git a/lib/api/core.dart b/lib/api/core.dart
+index e2142f439d293ba7a147844959f97a9f44b0c6fb..9d7df4955c7f82a7f5ec006a5ac699d0d6fdc4c8 100644
+--- a/lib/api/core.dart
++++ b/lib/api/core.dart
+@@ -9,6 +9,7 @@ import 'package:meta/meta.dart';
+ import '../log.dart';
+ import '../model/binding.dart';
+ import '../model/localizations.dart';
++import '../ntf/accounts.dart' show ntfSafeDiagnostic;
+ import 'exception.dart';
+ 
+ /// The Zulip Server version below which we should refuse to connect.
+@@ -155,7 +156,7 @@ class ApiConnection {
+   }) async {
+     assert(_isOpen);
+ 
+-    assert(debugLog("${request.method} ${request.url}"));
++    assert(debugLog("${request.method} ${ntfSafeDiagnostic(request.url, realmUrl)}"));
+ 
+     if (useAuth) {
+       if (request.url.origin != realmUrl.origin) {
 diff --git a/lib/main.dart b/lib/main.dart
 index 1d0ffb84083f498768dd0792ed856d6032347002..0880d75311c69bb66075a296e366af5c5155359f 100644
 --- a/lib/main.dart
@@ -166,6 +230,89 @@ index fd5ac388a008134921495a0dfbceee73a2409d5e..1c75637c55a199d2783ab7ac13fe9720
    @override
    Stopwatch stopwatch() => Stopwatch();
  
+diff --git a/lib/model/message_list.dart b/lib/model/message_list.dart
+index c5c9303897654fab2bd3e18ab4eebd05abd29360..2d6e9644c74937605083662b8bc04989dc62297a 100644
+--- a/lib/model/message_list.dart
++++ b/lib/model/message_list.dart
+@@ -4,9 +4,11 @@ import 'package:collection/collection.dart';
+ import 'package:flutter/foundation.dart';
+ 
+ import '../api/backoff.dart';
++import '../api/exception.dart';
+ import '../api/model/events.dart';
+ import '../api/model/model.dart';
+ import '../api/route/messages.dart';
++import '../ntf/accounts.dart';
+ import 'algorithms.dart';
+ import 'channel.dart';
+ import 'content.dart';
+@@ -91,6 +93,9 @@ enum FetchingStatus {
+   /// The model has made a `fetchInitial` request, which hasn't succeeded.
+   fetchInitial,
+ 
++  /// A managed numeric-anchor request failed; show an explanation.
++  initialFetchFailed,
++
+   /// The model made a successful `fetchInitial` request,
+   /// and has no outstanding requests or backoff.
+   idle,
+@@ -177,7 +182,8 @@ mixin _MessageSequence {
+   /// This allows the UI to distinguish "still working on fetching messages"
+   /// from "there are in fact no messages here".
+   bool get fetched => switch (_status) {
+-    FetchingStatus.unstarted || FetchingStatus.fetchInitial => false,
++    FetchingStatus.unstarted || FetchingStatus.fetchInitial
++      || FetchingStatus.initialFetchFailed => false,
+     _ => true,
+   };
+ 
+@@ -208,6 +214,10 @@ mixin _MessageSequence {
+ 
+   FetchingStatus _status = FetchingStatus.unstarted;
+ 
++  // A managed notification can refer to an inaccessible conversation.
++  // Distinguish that failed fetch from an in-progress request.
++  bool get initialFetchFailed => _status == FetchingStatus.initialFetchFailed;
++
+   BackoffMachine? _fetchBackoffMachine;
+ 
+   /// The parsed message contents, as a list parallel to [messages].
+@@ -918,14 +928,27 @@ class MessageListView with ChangeNotifier, _MessageSequence {
+     _setStatus(FetchingStatus.fetchInitial, was: FetchingStatus.unstarted);
+     // TODO schedule all this in another isolate
+     final generation = this.generation;
+-    // TODO(#2085): handle request failure
+-    final result = await getMessages(store.connection,
+-      narrow: narrow.apiEncode(),
+-      anchor: anchor,
+-      numBefore: kMessageListFetchBatchSize,
+-      numAfter: kMessageListFetchBatchSize,
+-      allowEmptyTopicName: true,
+-    );
++    // Capture before the request: the account may be removed while it is in flight.
++    final managedNumericAnchor = anchor is NumericAnchor
++      && (narrow is TopicNarrow || narrow is DmNarrow)
++      && ntfManages(store.account);
++    // TODO(#2085): handle request failure for other message-list views.
++    final GetMessagesResult result;
++    try {
++      result = await getMessages(store.connection,
++        narrow: narrow.apiEncode(),
++        anchor: anchor,
++        numBefore: kMessageListFetchBatchSize,
++        numAfter: kMessageListFetchBatchSize,
++        allowEmptyTopicName: true,
++      );
++    } on ApiRequestException {
++      if (!managedNumericAnchor) rethrow;
++      if (_disposed || this.generation > generation) return;
++      _setStatus(FetchingStatus.initialFetchFailed, was: FetchingStatus.fetchInitial);
++      notifyListeners();
++      return;
++    }
+     if (_disposed || this.generation > generation) return;
+ 
+     _oldestFetchedMessageId = result.messages.firstOrNull?.id;
 diff --git a/lib/model/push_device.dart b/lib/model/push_device.dart
 index a20ee9de0b5659338e6cad52877346c62bd3898e..2825118b86c8e45072627c763750772c39670002 100644
 --- a/lib/model/push_device.dart
@@ -292,6 +439,61 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
      if (stackTrace != null) {
        details.write('\nStack:\n$stackTrace');
      }
+diff --git a/lib/notifications/open.dart b/lib/notifications/open.dart
+index c346ccc53f7402a7d56e4f755b9dbe122ba3a5f3..2160d7ab7f76d8cbb3feae1ad6e05999cf749bc5 100644
+--- a/lib/notifications/open.dart
++++ b/lib/notifications/open.dart
+@@ -14,6 +14,7 @@ import '../log.dart';
+ import '../model/binding.dart';
+ import '../model/narrow.dart';
+ import '../model/store.dart' show Account;
++import '../ntf/tap.dart';
+ import '../widgets/app.dart';
+ import '../widgets/dialog.dart';
+ import '../widgets/home.dart';
+@@ -78,12 +79,12 @@ class NotificationOpenService {
+ 
+   /// Navigate appropriately for opening the given notification.
+   static void _navigateForNotificationPayload(
+-      NavigatorState navigator, NotificationOpenPayload data) {
++      NavigatorState navigator, NotificationOpenPayload data, {Account? targetAccount}) {
+     assert(navigator.mounted);
+     final context = navigator.context;
+     final navStack = ZulipApp.navigationStack!;
+ 
+-    final account = _accountForNotification(context: context, data: data);
++    final account = targetAccount ?? _accountForNotification(context: context, data: data);
+     if (account == null) return; // TODO(log)
+ 
+     final currentPageRoute = navStack.currentPageRoute;
+@@ -152,6 +153,27 @@ class NotificationOpenService {
+ 
+     final url = Uri.tryParse(event.dataUrl);
+     if (url == null) return; // TODO(log)
++    // NTF click envelopes can contain private conversation details. Never log
++    // them, and do not interpret a failed NTF tap as an upstream notification.
++    if (url.path == '/ntf' || url.path.startsWith('/ntf/')) {
++      final navigator = await ZulipApp.navigator;
++      if (!navigator.mounted) return;
++      final context = navigator.context;
++      if (!context.mounted) return;
++      final destination = parseNtfTap(url, GlobalStoreWidget.of(context));
++      if (destination == null) {
++        final localizations = ZulipLocalizations.of(context);
++        showErrorDialog(context: context, title: localizations.errorNotificationOpenTitle);
++        return;
++      }
++      final account = destination.account;
++      _navigateForNotificationPayload(navigator, NotificationOpenPayload(
++        realmUrl: account.realmUrl, userId: account.userId,
++        narrow: destination.narrow, messageId: destination.messageId),
++        targetAccount: account);
++      return;
++    }
++
+     assert(debugLog('opened notif: url: $url'));
+ 
+     NavigatorState navigator = await ZulipApp.navigator;
 diff --git a/lib/notifications/receive.dart b/lib/notifications/receive.dart
 index 516f4568440a15b851507ef20c60204bc9aef5e6..6c6b2036f74bd52b84fe80bff284c5533fd804e7 100644
 --- a/lib/notifications/receive.dart
@@ -353,6 +555,20 @@ index 516f4568440a15b851507ef20c60204bc9aef5e6..6c6b2036f74bd52b84fe80bff284c553
  
      final plaintext = await PushKeyStore.decryptNotification(
        pushKey.pushKey, encryptedData);
+diff --git a/lib/widgets/message_list.dart b/lib/widgets/message_list.dart
+index a0026699fbc97c63d8afb9aaac2892233fd31c12..796137568d73c50ef17bd17cc9575e9c34f9a3c5 100644
+--- a/lib/widgets/message_list.dart
++++ b/lib/widgets/message_list.dart
+@@ -1121,6 +1121,9 @@ class _MessageListState extends State<MessageList> with PerAccountStoreAwareStat
+ 
+   @override
+   Widget build(BuildContext context) {
++    if (model.initialFetchFailed) {
++      return Center(child: Text(ZulipLocalizations.of(context).errorNetworkRequestFailed));
++    }
+     if (!model.fetched) return const Center(child: CircularProgressIndicator());
+ 
+     if (model.items.isEmpty && model.haveNewest && model.haveOldest) {
 diff --git a/test/model/binding.dart b/test/model/binding.dart
 index a3b7dab37921df0ec3180652b843c3584767105d..65567198387aba98f3243ffd2b30c23576b234b8 100644
 --- a/test/model/binding.dart

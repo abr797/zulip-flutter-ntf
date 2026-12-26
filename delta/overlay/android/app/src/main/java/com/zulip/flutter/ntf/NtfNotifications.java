@@ -2,7 +2,7 @@ package com.zulip.flutter.ntf;
 
 // Priority-channel mapping adapted from ntfy Android NotificationService at
 // 294b76b6e76b7d8ed249cb9e328670186af7fa27 (Apache-2.0).
-// Modified: Zulip icon/identity, text-only, no external click, no DND bypass.
+// Modified: Zulip icon/identity, internal Zulip taps, no external click, no DND bypass.
 
 import android.Manifest;
 import android.annotation.SuppressLint;
@@ -25,10 +25,12 @@ public final class NtfNotifications {
     private final Context context;
     private final NotificationManager manager;
     private final String tagPrefix;
+    private final String account;
 
     NtfNotifications(Context context, String account) {
         this.context = context.getApplicationContext();
         manager = this.context.getSystemService(NotificationManager.class);
+        this.account = account;
         tagPrefix = MESSAGE_TAG_PREFIX + account + ":";
     }
 
@@ -96,6 +98,7 @@ public final class NtfNotifications {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
+            .setContentIntent(NtfTap.contentIntent(context, account, message.id, message.click))
             .build();
         try {
             // Different tag/ID and channel namespace from upstream; no URL/topic in the tag.

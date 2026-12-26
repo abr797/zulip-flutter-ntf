@@ -18,5 +18,7 @@ topic, native Zulip icon and independent message channels, no external click,
 no ntfy database, user interface, FCM, attachment/action downloads, DND override
 or battery exemption. NTF-03 adds one non-exported specialUse foreground service,
 bounded reconnect, account-scoped encrypted cursor/dedup and resume activation;
-no boot receiver, alarm, WorkManager or FCM restart machinery. No upstream ntfy Android source file is copied
+no boot receiver, alarm, WorkManager or FCM restart machinery. NTF-04 carries the optional
+NotificationParser click field through a private, account-scoped notification tap into
+Zulip navigation rather than ntfy's external URL handling. No upstream ntfy Android source file is copied
 whole; the license is retained unchanged. The source reference has no NOTICE file.

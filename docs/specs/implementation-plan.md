@@ -57,6 +57,8 @@
 
 ## NTF-04 — тап открывает правильный чат и сообщение
 
+Решение и focused/deferred QA: [NTF-04 tap](../ntf-04-tap.md).
+
 - Принимать click только с ожидаемым HTTPS origin соответствующего Zulip аккаунта из доверенной подписки; корректно parse narrow data, IDs и near anchor. Не запускать внешний Intent/browser по произвольному URL. Сопоставлять realm + userId с тем аккаунтом, в чей топик пришло уведомление. Использовать штатный notification navigation (NotificationOpenPayload/NotificationOpenService или минимальный существующий seam); действующий Android tap event и cold-start handling upstream вместо второго навигатора.
 - Acceptance: 1:1, group DM, канал/тема (включая Unicode) открываются с позиции message ID, при свёрнутом приложении и cold start, верный аккаунт при нескольких. Без click (test), malformed/чужой origin/неверные IDs, удалённое/недоступное сообщение, logout → безопасное поведение: доступный чат или штатное объяснение, без браузера, неверного аккаунта и непредвиденного внешнего перехода. Проверить обычные Zulip notifications других аккаунтов. Сквозной synthetic bridge → ntfy → app → click. Итоговый review всех hooks: минимальные upstream patches, overlay, лицензии, regressions, updateability.
 

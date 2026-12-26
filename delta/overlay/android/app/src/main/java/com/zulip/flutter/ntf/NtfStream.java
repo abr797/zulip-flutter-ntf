@@ -28,6 +28,7 @@ import java.util.function.LongConsumer;
 /** One cancellable, blocking ntfy JSON subscription. Call receive on an IO thread. */
 final class NtfStream implements AutoCloseable {
     private static final int MAX_LINE_LENGTH = 64 * 1024;
+    static final int MAX_CLICK_LENGTH = 16 * 1024;
     private static final String TOKEN_PATTERN = "[A-Za-z0-9_-]{1,64}";
 
     private final URL endpoint;
@@ -165,7 +166,13 @@ final class NtfStream implements AutoCloseable {
                     p = (int) number;
                 }
             }
-            return new Message(id, title == null ? "" : title, body, p);
+            // ntfy NotificationParser carries message.click as optional metadata.
+            // An invalid click must not suppress the message itself.
+            String click = stringField(event, "click");
+            if (click != null && (click.isEmpty() || click.length() > MAX_CLICK_LENGTH)) {
+                click = null;
+            }
+            return new Message(id, title == null ? "" : title, body, p, click);
         } catch (IOException | JsonParseException | IllegalStateException | NumberFormatException e) {
             return null;
         }
@@ -198,12 +205,18 @@ final class NtfStream implements AutoCloseable {
         final String title;
         final String body;
         final int priority;
+        final String click;
 
         Message(String id, String title, String body, int priority) {
+            this(id, title, body, priority, null);
+        }
+
+        Message(String id, String title, String body, int priority, String click) {
             this.id = id;
             this.title = title;
             this.body = body;
             this.priority = priority;
+            this.click = click;
         }
     }
 }

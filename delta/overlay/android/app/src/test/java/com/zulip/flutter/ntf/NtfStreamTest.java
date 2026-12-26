@@ -136,6 +136,29 @@ public class NtfStreamTest {
         assertEquals(5, message.priority);
     }
     @Test
+    public void carriesOptionalClickWithoutDroppingMalformedClickMessages() throws Exception {
+        String click = "https://zulip.example.invalid/#narrow/channel/3-dev/topic/.C3.BC/near/101";
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream response = exchange.getResponseBody()) {
+                String lines = MESSAGE.substring(0, MESSAGE.length() - 1)
+                    + ",\"click\":\"" + click + "\"}\n"
+                    + MESSAGE.substring(0, MESSAGE.length() - 1) + ",\"click\":123}\n"
+                    + MESSAGE + "\n";
+                response.write(lines.getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        List<NtfStream.Message> messages = new ArrayList<>();
+        try (NtfStream stream = new NtfStream(baseUrl, TOPIC)) {
+            stream.receive(messages::add);
+        }
+        assertEquals(3, messages.size());
+        assertEquals(click, messages.get(0).click);
+        assertNull(messages.get(1).click);
+        assertNull(messages.get(2).click);
+    }
+
+    @Test
     public void ignoresNonMessagesMalformedAndWrongTopicsThenContinues() throws Exception {
         server.createContext("/", exchange -> {
             exchange.sendResponseHeaders(200, 0);
