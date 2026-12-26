@@ -1,0 +1,2 @@
+# Preserve exact Git blob bytes; patch/manifest and overlay are not normalized.
+delta/** -text -filter -ident -working-tree-encoding -eol

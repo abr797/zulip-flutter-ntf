@@ -1,13 +1,13 @@
 # План реализации MVP Custom Zulip — исполнительные контракты
 
-Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. Все описанные slices PLANNED, без YES до отдельного решения Owner; источник и тесты не написаны. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
+Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01 получил отдельный YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
 
 ## FORK-01 — воспроизводимая дельта
 
 Цель: один простой рабочий процесс load → edit → save → verify без полного upstream в private main.
 
-- Проверить stable tag v30.0.275 → SHA 92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1 (кандидат с предварительной проверки; подтвердить tag на момент admission). Зафиксировать точный upstream commit и toolchain, read-only public upstream.
-- Минимальный Git-based tooling (кандидат Python stdlib + Git); overlay для новых файлов, штатный Git patch/diff для существующих, metadata только необходимая для lossless. Команды load/save/verify документировать в README. Не писать универсальный patch engine, не использовать Codkit code.
+- Stable tag v30.0.275 подтверждён: commit 92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1, tree 19fe80ac5611bce5d62cf4cf499c81128d1a0e3a. [Lock](../../upstream.lock.json) фиксирует commit/tree и параметры toolchain из pinned upstream/Flutter source, фактическое исполнение SDK — FLT-01. Public upstream read-only.
+- Реализован Python stdlib + Git: scripts/fork.py load/save/verify; delta/overlay для новых файлов, binary/full-index Git patch для существующих, manifest base/tree SHA. [README](../../README.md#рабочий-цикл-форка-fork-01) задаёт CLI и безопасное использование. Не использовать Codkit code.
 - Load в производный обычный Git checkout, чистый pinned baseline до дельты; save принимает целенаправленно выбранные изменения (committed и uncommitted), не теряет неизвестные файлы и не включает credentials/artifacts. Не перезаписывать или очищать грязное дерево; коллизии/неизвестные файлы/опасные paths явно блокируют операцию или требуют явного отбора. Verify строит/сравнивает итоговый отслеживаемый tree. Без force push/изменения upstream.
 - Acceptance: round-trip равенство Git tree включая новый файл, модификацию, удаление, binary, executable mode; repeated load/save идемпотентен по tree, нечистый workspace и collision fail closed без потерь; реальный pinned Zulip workspace восстанавливается. Тесты синтетическими Git fixtures и реальный Ops smoke.
 
