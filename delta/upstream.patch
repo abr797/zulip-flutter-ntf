@@ -24,18 +24,19 @@ index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..97cca54df45df2526255290cb8101580
          android:label="Zulip"
          android:name="${applicationName}"
 diff --git a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt b/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
-index 51405f7403b096701c90531abe42c04d38f80e06..43a3339f85d659c20ed907e16205e968f7bde079 100644
+index 51405f7403b096701c90531abe42c04d38f80e06..ee06a500099ec2a49825c6c883584c791a616ef7 100644
 --- a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
 +++ b/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
-@@ -20,6 +20,7 @@ import androidx.core.app.NotificationManagerCompat
+@@ -20,6 +20,8 @@ import androidx.core.app.NotificationManagerCompat
  import androidx.core.graphics.drawable.IconCompat
  import io.flutter.embedding.engine.plugins.FlutterPlugin
  import androidx.core.net.toUri
++import com.zulip.flutter.ntf.NtfHost
 +import com.zulip.flutter.ntf.NtfNotifications
  
  private const val TAG = "ZulipPlugin"
  
-@@ -50,7 +51,8 @@ fun toPigeonPerson(person: androidx.core.app.Person): Person {
+@@ -50,7 +52,8 @@ fun toPigeonPerson(person: androidx.core.app.Person): Person {
      )
  }
  
@@ -45,7 +46,7 @@ index 51405f7403b096701c90531abe42c04d38f80e06..43a3339f85d659c20ed907e16205e968
          : AndroidNotificationHostApi {
      // The directory we store our notification sounds into,
      // expressed as a relative path suitable for:
-@@ -76,6 +78,8 @@ private class AndroidNotificationHost(val context: Context)
+@@ -76,6 +79,8 @@ private class AndroidNotificationHost(val context: Context)
      override fun getNotificationChannels(): List<NotificationChannel> {
          return NotificationManagerCompat.from(context)
              .notificationChannelsCompat
@@ -54,7 +55,7 @@ index 51405f7403b096701c90531abe42c04d38f80e06..43a3339f85d659c20ed907e16205e968
              .map { NotificationChannel(
                  id = it.id,
                  importance =  it.importance.toLong(),
-@@ -243,7 +247,10 @@ private class AndroidNotificationHost(val context: Context)
+@@ -243,7 +248,10 @@ private class AndroidNotificationHost(val context: Context)
      }
  
      override fun getActiveNotifications(desiredNotificationExtras: List<String>, desiredMessageExtras: List<String>, includeMessagingStyle: Boolean): List<StatusBarNotification> {
@@ -66,3 +67,303 @@ index 51405f7403b096701c90531abe42c04d38f80e06..43a3339f85d659c20ed907e16205e968
              val notification = statusBarNotification.notification
              val messagingStyle = if (!includeMessagingStyle) null else NotificationCompat.MessagingStyle
                  .extractMessagingStyleFromNotification(notification)
+@@ -293,11 +301,13 @@ private class AndroidNotificationHost(val context: Context)
+ @Keep
+ class ZulipPlugin : FlutterPlugin { // TODO ActivityAware too?
+     private var notificationHost: AndroidNotificationHost? = null
++    private var ntfHost: NtfHost? = null
+ 
+     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+         Log.d(TAG, "Attaching to Flutter engine.")
+         notificationHost = AndroidNotificationHost(binding.applicationContext)
+         AndroidNotificationHostApi.setUp(binding.binaryMessenger, notificationHost)
++        ntfHost = NtfHost(binding.applicationContext, binding.binaryMessenger)
+     }
+ 
+     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+@@ -305,6 +315,8 @@ class ZulipPlugin : FlutterPlugin { // TODO ActivityAware too?
+             Log.wtf(TAG, "Already detached from the engine.")
+             return
+         }
++        ntfHost?.close()
++        ntfHost = null
+         AndroidNotificationHostApi.setUp(binding.binaryMessenger, null)
+         notificationHost = null
+     }
+diff --git a/lib/main.dart b/lib/main.dart
+index 1d0ffb84083f498768dd0792ed856d6032347002..0880d75311c69bb66075a296e366af5c5155359f 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -1,3 +1,5 @@
++import 'dart:async';
++
+ import 'package:flutter/foundation.dart';
+ import 'package:flutter/widgets.dart';
+ 
+@@ -5,6 +7,7 @@ import 'licenses.dart';
+ import 'log.dart';
+ import 'model/binding.dart';
+ import 'notifications/receive.dart';
++import 'ntf/accounts.dart';
+ import 'widgets/app.dart';
+ import 'widgets/share.dart';
+ 
+@@ -30,6 +33,7 @@ void mainInit() {
+   LicenseRegistry.addLicense(additionalLicenses);
+   WidgetsFlutterBinding.ensureInitialized();
+   LiveZulipBinding.ensureInitialized();
++  unawaited(NtfAccounts.start());
+   NotificationService.instance.start();
+   ShareService.start();
+ }
+diff --git a/lib/model/binding.dart b/lib/model/binding.dart
+index fd5ac388a008134921495a0dfbceee73a2409d5e..1c75637c55a199d2783ab7ac13fe9720e87a2ad4 100644
+--- a/lib/model/binding.dart
++++ b/lib/model/binding.dart
+@@ -21,6 +21,7 @@ import '../host/android_notifications.dart';
+ import '../host/ios_notifications.g.dart';
+ import '../host/notifications.dart' as notif_pigeon;
+ import '../log.dart';
++import '../ntf/native.dart';
+ import 'store.dart';
+ 
+ export 'package:connectivity_plus/connectivity_plus.dart' show ConnectivityResult;
+@@ -95,6 +96,9 @@ abstract class ZulipBinding {
+   /// a widget tree may not exist.
+   Future<GlobalStore> getGlobalStore();
+ 
++  /// Android custom notification enrollment host.
++  NtfNative get ntfNative;
++
+   /// Get the app's singleton [GlobalStore] if already loaded, else null.
+   ///
+   /// Where possible, use [GlobalStoreWidget.of] to get access to a [GlobalStore].
+@@ -532,6 +536,9 @@ class LiveZulipBinding extends ZulipBinding {
+   @override
+   DateTime utcNow() => DateTime.timestamp();
+ 
++  @override
++  NtfNative get ntfNative => const MethodChannelNtfNative();
++
+   @override
+   Stopwatch stopwatch() => Stopwatch();
+ 
+diff --git a/lib/model/push_device.dart b/lib/model/push_device.dart
+index a20ee9de0b5659338e6cad52877346c62bd3898e..2825118b86c8e45072627c763750772c39670002 100644
+--- a/lib/model/push_device.dart
++++ b/lib/model/push_device.dart
+@@ -11,6 +11,7 @@ import '../api/route/account.dart';
+ import '../api/route/notifications.dart';
+ import '../log.dart';
+ import '../notifications/receive.dart';
++import '../ntf/accounts.dart';
+ import 'binding.dart';
+ import 'store.dart';
+ 
+@@ -25,6 +26,7 @@ class PushDeviceManager extends PerAccountStoreBase {
+   }
+ 
+   void _init() async {
++    if (ntfManages(account)) return;
+     await _maybeRotatePushKeys();
+     _registerTokenAndSubscribe();
+   }
+@@ -100,6 +102,7 @@ class PushDeviceManager extends PerAccountStoreBase {
+   }
+ 
+   Future<void> _maybeRotatePushKeys() async {
++    if (ntfManages(account)) return;
+     if (!_e2eeAvailable) {
+       // Forget any existing push keys.  (It's unlikely any exist,
+       // but possible if the server has been downgraded.)
+diff --git a/lib/model/store.dart b/lib/model/store.dart
+index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb406226bc43 100644
+--- a/lib/model/store.dart
++++ b/lib/model/store.dart
+@@ -21,6 +21,7 @@ import '../api/route/realm.dart';
+ import '../host/ios_native.g.dart';
+ import '../log.dart';
+ import '../notifications/ios_service.dart';
++import '../ntf/accounts.dart';
+ import 'actions.dart';
+ import 'autocomplete.dart';
+ import 'binding.dart';
+@@ -472,13 +473,21 @@ abstract class GlobalStore extends ChangeNotifier {
+   /// The account for `accountId` must exist.
+   Future<void> removeAccount(int accountId) async {
+     assert(_accounts.containsKey(accountId));
+-    await doRemoveAccount(accountId);
++    final account = getAccount(accountId)!;
++    if (ntfManages(account)) await NtfAccounts.beforeRemove(account);
++    try {
++      await doRemoveAccount(accountId);
++    } catch (_) {
++      NtfAccounts.removalFailed(account);
++      rethrow;
++    }
+     if (!_accounts.containsKey(accountId)) return; // Already removed.
+     _accounts.remove(accountId);
+     _perAccountStores.remove(accountId)?.dispose();
+     unawaited(_perAccountStoresLoading.remove(accountId));
+     pushKeys.removeAccount(accountId);
+     notifyListeners();
++    NtfAccounts.afterRemove(account);
+   }
+ 
+   /// Remove an account from the underlying data store.
+@@ -1030,7 +1039,8 @@ class PerAccountStore extends PerAccountStoreBase with
+         notifyListeners();
+ 
+       case MessageEvent():
+-        assert(debugLog("server event: message ${jsonEncode(event.message.toJson())}"));
++        assert(debugLog(ntfManages(account) ? "server event: message (content omitted)"
++          : "server event: message ${jsonEncode(event.message.toJson())}"));
+         // Assert against malformed events that might be created in test code.
+         assert(event.message.matchContent == null);
+         assert(event.message.matchTopic == null);
+@@ -1530,7 +1540,7 @@ class UpdateMachine {
+             // Leave it to [GlobalStore.loadPerAccount].
+             rethrow;
+           default:
+-            assert(debugLog('Error fetching initial snapshot: $e'));
++            assert(debugLog('Error fetching initial snapshot: ${ntfSafeDiagnostic(e, connection.realmUrl)}'));
+             // Print stack trace in its own log entry; log entries are truncated
+             // at 1 kiB (at least on Android), and stack can be longer than that.
+             assert(debugLog('Stack:\n$stackTrace'));
+@@ -1937,7 +1947,7 @@ class UpdateMachine {
+         Error.throwWithStackTrace(error, stackTrace);
+     }
+ 
+-    assert(debugLog('Transient error polling event queue for $store: $error\n'
++    assert(debugLog('Transient error polling event queue for $store: ${ntfSafeDiagnostic(error, store.realmUrl)}\n'
+         'Backing off, then will retry…'));
+     if (shouldReportToUser) {
+       _maybeReportToUserTransientError(error);
+@@ -1973,13 +1983,13 @@ class UpdateMachine {
+         isUnexpected = false;
+ 
+       case _EventHandlingException(:final cause, :final event):
+-        assert(debugLog('BUG: Error handling an event: $cause\n' // TODO(log)
+-          '  event: $event\n'
++        assert(debugLog('BUG: Error handling an event: ${ntfSafeDiagnostic(cause, store.realmUrl)}\n' // TODO(log)
++          '  event: ${ntfSafeDiagnostic(event, store.realmUrl)}\n'
+           'Replacing event queue…'));
+         reportErrorToUserBriefly(
+           GlobalLocalizations.zulipLocalizations.errorHandlingEventTitle,
+           details: GlobalLocalizations.zulipLocalizations.errorHandlingEventDetails(
+-            store.realmUrl.toString(), cause.toString(), event.toString()));
++            store.realmUrl.toString(), ntfSafeDiagnostic(cause, store.realmUrl), ntfSafeDiagnostic(event, store.realmUrl)));
+         // We can't just continue with the next event, because our state
+         // may be garbled due to failing to apply this one (and worse,
+         // any invariants that were left in a broken state from where
+@@ -1990,7 +2000,7 @@ class UpdateMachine {
+         isUnexpected = true;
+ 
+       default:
+-        assert(debugLog('BUG: Unexpected error in event polling: $error')); // TODO(log)
++        assert(debugLog('BUG: Unexpected error in event polling: ${ntfSafeDiagnostic(error, store.realmUrl)}')); // TODO(log)
+         // Print stack trace in its own log entry; log entries are truncated
+         // at 1 kiB (at least on Android), and stack can be longer than that.
+         assert(debugLog('Stack trace:\n$stackTrace'));
+@@ -2041,7 +2051,7 @@ class UpdateMachine {
+   }) {
+     final zulipLocalizations = GlobalLocalizations.zulipLocalizations;
+ 
+-    final details = StringBuffer()..write(error.toString());
++    final details = StringBuffer()..write(ntfSafeDiagnostic(error, realmUrl));
+     if (stackTrace != null) {
+       details.write('\nStack:\n$stackTrace');
+     }
+diff --git a/lib/notifications/receive.dart b/lib/notifications/receive.dart
+index 516f4568440a15b851507ef20c60204bc9aef5e6..6c6b2036f74bd52b84fe80bff284c5533fd804e7 100644
+--- a/lib/notifications/receive.dart
++++ b/lib/notifications/receive.dart
+@@ -13,6 +13,7 @@ import '../log.dart';
+ import '../model/binding.dart';
+ import '../model/push_key.dart';
+ import '../model/store.dart';
++import '../ntf/accounts.dart';
+ import 'android_display.dart';
+ import 'open.dart';
+ 
+@@ -175,7 +176,7 @@ class NotificationService {
+   }
+ 
+   static void _onForegroundMessage(FirebaseRemoteMessage message) {
+-    assert(debugLog("notif message: ${message.data}"));
++    assert(debugLog(ntfConfigured ? "notif message (content omitted)" : "notif message: ${message.data}"));
+     _onRemoteMessage(message);
+   }
+ 
+@@ -191,7 +192,8 @@ class NotificationService {
+     //   https://firebase.flutter.dev/docs/messaging/usage/#background-messages
+     _initBackgroundIsolate();
+ 
+-    assert(debugLog("notif message in background: ${message.data}"));
++    assert(debugLog(ntfConfigured ? "notif message in background (content omitted)"
++      : "notif message in background: ${message.data}"));
+     _onRemoteMessage(message);
+   }
+ 
+@@ -231,6 +233,8 @@ class NotificationService {
+     if (result == null) return;
+ 
+     final (data, account) = result;
++    if (ntfManages(account)) return;
++    if (ntfConfigured) assert(debugLog("notif message: ${message.data}"));
+     AndroidNotificationDisplayManager.onNotifPayload(data, account);
+   }
+ 
+@@ -249,10 +253,11 @@ class NotificationService {
+     // the unregisterToken request failed previously. It would be annoying
+     // to the user if notifications keep showing up after they've logged out.
+     // (Also alarming: it suggests the logout didn't fully work.)
+-    if (account == null) {
++    if (account == null || ntfManages(account)) {
+       return;
+     }
+ 
++    if (ntfConfigured) assert(debugLog("notif message: $rawData"));
+     assert(defaultTargetPlatform == TargetPlatform.android);
+     if (account.zulipFeatureLevel >= 468) {
+       // The server is new enough for E2EE notifications, but this is a legacy
+@@ -289,6 +294,7 @@ class NotificationService {
+       return null; // TODO(log)
+     }
+     final account = globalStore.getAccount(pushKey.accountId)!;
++    if (ntfManages(account)) return null;
+ 
+     final plaintext = await PushKeyStore.decryptNotification(
+       pushKey.pushKey, encryptedData);
+diff --git a/test/model/binding.dart b/test/model/binding.dart
+index a3b7dab37921df0ec3180652b843c3584767105d..65567198387aba98f3243ffd2b30c23576b234b8 100644
+--- a/test/model/binding.dart
++++ b/test/model/binding.dart
+@@ -18,6 +18,7 @@ import 'package:zulip/host/ios_notifications.g.dart';
+ import 'package:zulip/host/notifications.dart';
+ import 'package:zulip/model/binding.dart';
+ import 'package:zulip/model/store.dart';
++import 'package:zulip/ntf/native.dart';
+ import 'package:zulip/widgets/app.dart';
+ 
+ import '../example_data.dart' as eg;
+@@ -75,6 +76,7 @@ class TestZulipBinding extends ZulipBinding {
+   void reset() {
+     ZulipApp.debugReset();
+     _resetStore();
++    debugNtfNative = null;
+     _resetCanLaunchUrl();
+     _resetLaunchUrl();
+     _resetCloseInAppWebView();
+@@ -256,6 +258,11 @@ class TestZulipBinding extends ZulipBinding {
+   @override
+   DateTime utcNow() => clock.now().toUtc();
+ 
++  NtfNative? debugNtfNative;
++
++  @override
++  NtfNative get ntfNative => debugNtfNative!;
++
+   @override
+   Stopwatch stopwatch() => clock.stopwatch();
+ 

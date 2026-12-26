@@ -1,0 +1,155 @@
+package com.zulip.flutter.ntf;
+
+import android.content.Context;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.AtomicFile;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+/** Per-account AES-GCM records, with a non-exportable Android Keystore key. */
+final class NtfSecureStore {
+    private static final String KEY_PREFIX = "ntf.account.";
+    private static final int NONCE_LENGTH = 12;
+    private static final int MAX_RECORD = 4096;
+    private final File directory;
+
+    NtfSecureStore(Context context) {
+        directory = new File(context.getNoBackupFilesDir(), "ntf");
+    }
+
+    static boolean validKey(String key) {
+        return key != null && key.matches("[0-9a-f]{64}");
+    }
+
+    private AtomicFile file(String key) {
+        if (!validKey(key)) throw new IllegalArgumentException("Invalid NTF account key");
+        return new AtomicFile(new File(directory, key));
+    }
+
+    private static KeyStore keys() throws Exception {
+        KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+        keys.load(null);
+        return keys;
+    }
+
+    private SecretKey key(String account, boolean create) throws Exception {
+        String alias = KEY_PREFIX + account;
+        KeyStore keys = keys();
+        if (keys.containsAlias(alias)) {
+            return (SecretKey) keys.getKey(alias, null);
+        }
+        if (!create) throw new IOException("Missing NTF key");
+        KeyGenerator generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(alias,
+            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build());
+        return generator.generateKey();
+    }
+
+    synchronized String read(String account) throws Exception {
+        AtomicFile file = file(account);
+        byte[] ciphertext;
+        try {
+            ciphertext = file.readFully();
+        } catch (FileNotFoundException e) {
+            // An inaccessible existing file is a storage failure, not empty state.
+            if (file.getBaseFile().exists()
+                || new File(file.getBaseFile().getPath() + ".bak").exists()) throw e;
+            return null;
+        }
+        if (ciphertext.length <= NONCE_LENGTH + 16
+            || ciphertext.length > MAX_RECORD + NONCE_LENGTH + 16) {
+            throw new IOException("Invalid NTF record");
+        }
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key(account, false),
+            new GCMParameterSpec(128, Arrays.copyOf(ciphertext, NONCE_LENGTH)));
+        cipher.updateAAD(account.getBytes(StandardCharsets.US_ASCII));
+        byte[] plain = cipher.doFinal(ciphertext, NONCE_LENGTH,
+            ciphertext.length - NONCE_LENGTH);
+        return new String(plain, StandardCharsets.UTF_8);
+    }
+
+    synchronized void write(String account, String record) throws Exception {
+        AtomicFile file = file(account);
+        byte[] plain = record.getBytes(StandardCharsets.UTF_8);
+        if (plain.length == 0 || plain.length > MAX_RECORD) throw new IOException("Invalid NTF record");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key(account, true));
+        cipher.updateAAD(account.getBytes(StandardCharsets.US_ASCII));
+        byte[] ciphertext = cipher.doFinal(plain);
+        byte[] nonce = cipher.getIV();
+        if (nonce.length != NONCE_LENGTH) throw new IOException("Invalid NTF nonce");
+        if (!directory.exists() && !directory.mkdirs()) throw new IOException("NTF storage unavailable");
+
+        FileOutputStream output = file.startWrite();
+        try {
+            output.write(nonce);
+            output.write(ciphertext);
+            output.getFD().sync();
+            file.finishWrite(output);
+        } catch (Exception e) {
+            file.failWrite(output);
+            throw e;
+        }
+        // AtomicFile.finishWrite can fail a rename without throwing. Require
+        // authenticated readback before the caller sends a DM or activates.
+        if (!record.equals(read(account))) throw new IOException("NTF record not saved");
+    }
+
+    synchronized void remove(String account) throws Exception {
+        AtomicFile file = file(account);
+        try {
+            // Destroy the key even if disk cleanup later fails.
+            KeyStore keys = keys();
+            keys.deleteEntry(KEY_PREFIX + account);
+            if (keys.containsAlias(KEY_PREFIX + account)) throw new IOException("NTF key not removed");
+        } finally {
+            file.delete();
+        }
+        if (file.getBaseFile().exists()
+            || new File(file.getBaseFile().getPath() + ".bak").exists()
+            || new File(file.getBaseFile().getPath() + ".new").exists()) {
+            throw new IOException("NTF ciphertext not removed");
+        }
+    }
+
+    /** Include orphaned files or keys from an interrupted logout/write. */
+    synchronized Set<String> accountKeys() throws Exception {
+        Set<String> accounts = new HashSet<>();
+        var aliases = keys().aliases();
+        while (aliases.hasMoreElements()) {
+            String alias = aliases.nextElement();
+            if (alias.startsWith(KEY_PREFIX)) {
+                String account = alias.substring(KEY_PREFIX.length());
+                if (validKey(account)) accounts.add(account);
+            }
+        }
+        File[] files = directory.listFiles();
+        if (files == null && directory.exists()) throw new IOException("NTF storage unavailable");
+        if (files != null) {
+            for (File file : files) {
+                String account = file.getName().replaceFirst("\\.(bak|new)$", "");
+                if (validKey(account)) accounts.add(account);
+            }
+        }
+        return accounts;
+    }
+}

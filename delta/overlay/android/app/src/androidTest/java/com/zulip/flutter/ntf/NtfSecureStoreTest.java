@@ -1,0 +1,84 @@
+package com.zulip.flutter.ntf;
+
+import android.app.NotificationManager;
+import android.content.Context;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.UUID;
+
+import static org.junit.Assert.*;
+
+/** Real Keystore and local NotificationManager regressions on a disposable device. */
+public class NtfSecureStoreTest {
+    private static String account() {
+        return UUID.randomUUID().toString().replace("-", "")
+            + UUID.randomUUID().toString().replace("-", "");
+    }
+
+    @Test
+    public void recordsAreEncryptedPersistentAndIsolated() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NtfSecureStore store = new NtfSecureStore(context);
+        String first = account();
+        String second = account();
+        String sample = "{\"topic\":\"synthetic_one\"}";
+        File firstFile = new File(new File(context.getNoBackupFilesDir(), "ntf"), first);
+        File secondFile = new File(firstFile.getParentFile(), second);
+        try {
+            assertNull(store.read(first));
+            store.write(first, sample);
+            store.write(second, "{\"topic\":\"synthetic_two\"}");
+            assertEquals(sample, new NtfSecureStore(context).read(first));
+            assertFalse(new String(Files.readAllBytes(firstFile.toPath()),
+                StandardCharsets.ISO_8859_1).contains("synthetic_one"));
+            assertTrue(store.accountKeys().contains(first));
+            assertTrue(store.accountKeys().contains(second));
+
+            // Ciphertext authenticated to the account: a swapped record must fail.
+            Files.copy(firstFile.toPath(), secondFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            assertThrows(Exception.class, () -> store.read(second));
+            store.remove(first);
+            assertNull(store.read(first));
+            assertFalse(store.accountKeys().contains(first));
+            assertTrue(store.accountKeys().contains(second));
+        } finally {
+            store.remove(first);
+            store.remove(second);
+        }
+    }
+
+    @Test
+    public void sameEventIdAndLogoutRemainAccountScoped() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        assertTrue("Grant notification permission on the disposable device",
+            manager.areNotificationsEnabled());
+        String first = account();
+        String second = account();
+        NtfStream.Message message = new NtfStream.Message("synthetic", "Test", "Test", 3);
+        try {
+            new NtfNotifications(context, first).show(message);
+            new NtfNotifications(context, second).show(message);
+            assertTrue(hasNotification(manager, first));
+            assertTrue(hasNotification(manager, second));
+            NtfNotifications.removeAccount(context, first);
+            assertFalse(hasNotification(manager, first));
+            assertTrue(hasNotification(manager, second));
+        } finally {
+            NtfNotifications.removeAccount(context, first);
+            NtfNotifications.removeAccount(context, second);
+        }
+    }
+
+    private boolean hasNotification(NotificationManager manager, String account) {
+        for (var entry : manager.getActiveNotifications()) {
+            if (("ntf-message:" + account + ":synthetic").equals(entry.getTag())) return true;
+        }
+        return false;
+    }
+}

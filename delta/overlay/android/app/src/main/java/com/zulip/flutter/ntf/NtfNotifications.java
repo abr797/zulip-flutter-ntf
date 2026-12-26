@@ -23,10 +23,23 @@ public final class NtfNotifications {
 
     private final Context context;
     private final NotificationManager manager;
+    private final String tagPrefix;
 
-    NtfNotifications(Context context) {
+    NtfNotifications(Context context, String account) {
         this.context = context.getApplicationContext();
         manager = this.context.getSystemService(NotificationManager.class);
+        tagPrefix = MESSAGE_TAG_PREFIX + account + ":";
+    }
+
+    static void removeAccount(Context context, String account) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        String prefix = MESSAGE_TAG_PREFIX + account + ":";
+        for (var entry : manager.getActiveNotifications()) {
+            if (ownsChannel(entry.getNotification().getChannelId())
+                && entry.getTag() != null && entry.getTag().startsWith(prefix)) {
+                manager.cancel(entry.getTag(), entry.getId());
+            }
+        }
     }
 
     /** Keep upstream's channel cleanup and FCM notification queries in their own namespace. */
@@ -85,7 +98,7 @@ public final class NtfNotifications {
             .build();
         try {
             // Different tag/ID and channel namespace from upstream; no URL/topic in the tag.
-            manager.notify(MESSAGE_TAG_PREFIX + message.id, MESSAGE_ID, notification);
+            manager.notify(tagPrefix + message.id, MESSAGE_ID, notification);
         } catch (SecurityException ignored) {
             // Permission may have been revoked since the check. Never log the payload.
         }

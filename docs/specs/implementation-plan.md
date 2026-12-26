@@ -1,6 +1,6 @@
 # План реализации MVP Custom Zulip — исполнительные контракты
 
-Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01, UPD-01, FLT-01 и следующий функциональный срез NTF-01 получили YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. По решению Owner от 2026-12-26 оставшиеся Android build/lint/device smoke и интеграционные проверки выполняются пакетно после NTF-04: сначала exact baseline FLT-01/PARK-FORK, затем final delta PARK-NTF. До этого NTF source и доступные focused tests не блокируются незавершённой Android baseline; runtime acceptance остаётся обязательной, release по-прежнему закрыт до PASS и отдельного допуска. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
+Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01, UPD-01, FLT-01 и функциональные срезы NTF-01, NTF-02 получили YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. По решению Owner от 2026-12-26 оставшиеся Android build/lint/device smoke и интеграционные проверки выполняются пакетно после NTF-04: сначала exact baseline FLT-01/PARK-FORK, затем final delta PARK-NTF. До этого NTF source и доступные focused tests не блокируются незавершённой Android baseline; runtime acceptance остаётся обязательной, release по-прежнему закрыт до PASS и отдельного допуска. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
 
 ## FORK-01 — воспроизводимая дельта
 
@@ -32,6 +32,8 @@
 - Acceptance: локальный fake ntfy или изолированный ntfy публикует тестовое JSON-сообщение, Custom Zulip получает и показывает уведомление под собственной app identity; malformed/keepalive не создают уведомление; не нужен сторонний ntfy/платный Zulip push. Обычный Zulip работает. TDD external behavior, fixture payload. До пакетного Android QA Dev DONE требует интегрированных source/regressions и доступных focused checks; реальный device acceptance переносится в PARK-NTF, со статусом NOT RUN до выполнения.
 
 ## NTF-02 — zero-config enrollment и жизненный цикл аккаунта
+
+Решение и focused/deferred QA: [NTF-02 enrollment](../ntf-02-enrollment.md).
 
 - Доверенный origin и bot identity как deployment/build config (не секрет), без пользовательских настроек. Сначала secure storage per account; при отсутствии — поиск полной валидной тройки в истории 1:1 DM от точного бота, иначе один DM с in-flight guard и контролируемым retry. Использовать текущие Zulip account API/model, не читать чужие организации. Не выводить/логировать topic.
 - Бот посылает test push до ответов: тест приёмки может использовать уже кешированное актуальное тестовое уведомление, если оно доступно, или новую синтетическую публикацию после подключения. Не считать отсутствие старого test push ошибкой подключения, не переигрывать произвольный старый backlog.
