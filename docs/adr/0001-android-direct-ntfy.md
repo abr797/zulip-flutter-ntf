@@ -1,0 +1,5 @@
+# 0001 — Прямой ntfy transport в Android Custom Zulip
+
+Owner 2026-12-26: Android-only, наша организация, zero-config через доверенного бота, internal APK; допускается постоянное уведомление foreground service. Вместо отдельного ntfy-клиента либо зависимости от платного штатного Zulip push интегрируем прямую подписку как изолированный Android adapter в Custom Zulip по референсу Apache-2.0 ntfy-android. Себестоимость — foreground lifecycle, ограничения ОС и минимальные upstream hooks; не переносим весь ntfy клиент и не строим свой push broker. iOS/APNs не входит в scope. Продуктовые правила остаются у уже работающего bridge.
+
+Для надёжного перехода по tap разрешена узкая доработка ntfy4zulip: передача существующей canonical Zulip ссылки в click (без вывода в браузер в Custom Zulip; обычный ntfy может открыть браузер). Переиспользуем штатную навигацию Zulip, не угадываем чат по заголовкам и не добавляем второй протокол. Origin/account validation обязательна. Конкретные placement/hooks и implementation admission следуют [плану](../specs/implementation-plan.md), эта ADR не допускает code/deploy/release.
