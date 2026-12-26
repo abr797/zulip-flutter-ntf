@@ -1,0 +1,68 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 25f81589bcf608b6bfca118934d57267901132e8..2b4ca352604b948991da6402564b30e7ca1edbf4 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -107,5 +107,8 @@ flutter {
+ }
+ 
+ dependencies {
++    // The pinned ntfy Android reference uses Gson; strict parsing rejects malformed events.
++    implementation("com.google.code.gson:gson:2.15.0")
++    testImplementation("junit:junit:4.13.2")
+     androidTestUtil("androidx.test:orchestrator:1.5.1")
+ }
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..97cca54df45df2526255290cb810158017944ff3 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -4,6 +4,7 @@
+        https://developer.android.com/build/manage-manifests#inspect_the_merged_manifest_and_find_conflicts -->
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+     <uses-permission android:name="android.permission.INTERNET"/>
++    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+     <application
+         android:label="Zulip"
+         android:name="${applicationName}"
+diff --git a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt b/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
+index 51405f7403b096701c90531abe42c04d38f80e06..43a3339f85d659c20ed907e16205e968f7bde079 100644
+--- a/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
++++ b/android/app/src/main/kotlin/com/zulip/flutter/ZulipPlugin.kt
+@@ -20,6 +20,7 @@ import androidx.core.app.NotificationManagerCompat
+ import androidx.core.graphics.drawable.IconCompat
+ import io.flutter.embedding.engine.plugins.FlutterPlugin
+ import androidx.core.net.toUri
++import com.zulip.flutter.ntf.NtfNotifications
+ 
+ private const val TAG = "ZulipPlugin"
+ 
+@@ -50,7 +51,8 @@ fun toPigeonPerson(person: androidx.core.app.Person): Person {
+     )
+ }
+ 
+-private class AndroidNotificationHost(val context: Context)
++// Internal so the Android instrumentation regression can exercise the host seam.
++internal class AndroidNotificationHost(val context: Context)
+         : AndroidNotificationHostApi {
+     // The directory we store our notification sounds into,
+     // expressed as a relative path suitable for:
+@@ -76,6 +78,8 @@ private class AndroidNotificationHost(val context: Context)
+     override fun getNotificationChannels(): List<NotificationChannel> {
+         return NotificationManagerCompat.from(context)
+             .notificationChannelsCompat
++            // NTF owns these channels; upstream must not delete them as obsolete.
++            .filterNot { NtfNotifications.ownsChannel(it.id) }
+             .map { NotificationChannel(
+                 id = it.id,
+                 importance =  it.importance.toLong(),
+@@ -243,7 +247,10 @@ private class AndroidNotificationHost(val context: Context)
+     }
+ 
+     override fun getActiveNotifications(desiredNotificationExtras: List<String>, desiredMessageExtras: List<String>, includeMessagingStyle: Boolean): List<StatusBarNotification> {
+-        return NotificationManagerCompat.from(context).activeNotifications.map { statusBarNotification ->
++        // Only upstream FCM notifications belong in the Zulip push model.
++        val activeNotifications = NotificationManagerCompat.from(context).activeNotifications
++            .filterNot { NtfNotifications.ownsChannel(it.notification.channelId) }
++        return activeNotifications.map { statusBarNotification ->
+             val notification = statusBarNotification.notification
+             val messagingStyle = if (!includeMessagingStyle) null else NotificationCompat.MessagingStyle
+                 .extractMessagingStyleFromNotification(notification)

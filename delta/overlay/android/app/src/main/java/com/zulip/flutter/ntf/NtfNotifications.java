@@ -1,0 +1,93 @@
+package com.zulip.flutter.ntf;
+
+// Priority-channel mapping adapted from ntfy Android NotificationService at
+// 294b76b6e76b7d8ed249cb9e328670186af7fa27 (Apache-2.0).
+// Modified: Zulip icon/identity, text-only, no external click, no DND bypass.
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+
+import com.zulip.flutter.R;
+
+/** Native notifications owned by the ntfy adapter, not by upstream FCM. */
+public final class NtfNotifications {
+    private static final String CHANNEL_PREFIX = "ntf-message-";
+    private static final int MESSAGE_ID = 0x004E5446;
+    private static final String MESSAGE_TAG_PREFIX = "ntf-message:";
+
+    private final Context context;
+    private final NotificationManager manager;
+
+    NtfNotifications(Context context) {
+        this.context = context.getApplicationContext();
+        manager = this.context.getSystemService(NotificationManager.class);
+    }
+
+    /** Keep upstream's channel cleanup and FCM notification queries in their own namespace. */
+    public static boolean ownsChannel(String id) {
+        return id != null && id.startsWith(CHANNEL_PREFIX);
+    }
+
+    @SuppressLint("MissingPermission") // OS permission is checked immediately before post.
+    void show(NtfStream.Message message) {
+        if (!manager.areNotificationsEnabled()
+            || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED)) {
+            return;
+        }
+
+        final int importance;
+        final int name;
+        switch (message.priority) {
+            case 1:
+                importance = NotificationManager.IMPORTANCE_MIN;
+                name = R.string.ntf_priority_min;
+                break;
+            case 2:
+                importance = NotificationManager.IMPORTANCE_LOW;
+                name = R.string.ntf_priority_low;
+                break;
+            case 4:
+                importance = NotificationManager.IMPORTANCE_HIGH;
+                name = R.string.ntf_priority_high;
+                break;
+            case 5:
+                // Android has no distinct application-controlled importance above HIGH.
+                importance = NotificationManager.IMPORTANCE_HIGH;
+                name = R.string.ntf_priority_max;
+                break;
+            default:
+                importance = NotificationManager.IMPORTANCE_DEFAULT;
+                name = R.string.ntf_priority_default;
+                break;
+        }
+
+        String channelId = CHANNEL_PREFIX + message.priority;
+        manager.createNotificationChannel(new NotificationChannel(
+            channelId, context.getString(name), importance));
+        CharSequence title = message.title.isEmpty()
+            ? context.getApplicationInfo().loadLabel(context.getPackageManager()) : message.title;
+        Notification notification = new Notification.Builder(context, channelId)
+            .setSmallIcon(R.drawable.zulip_notification)
+            .setContentTitle(title)
+            .setContentText(message.body)
+            .setStyle(new Notification.BigTextStyle().bigText(message.body))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .build();
+        try {
+            // Different tag/ID and channel namespace from upstream; no URL/topic in the tag.
+            manager.notify(MESSAGE_TAG_PREFIX + message.id, MESSAGE_ID, notification);
+        } catch (SecurityException ignored) {
+            // Permission may have been revoked since the check. Never log the payload.
+        }
+    }
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ntf_priority_min">ntfy messages (minimum priority)</string>
+    <string name="ntf_priority_low">ntfy messages (low priority)</string>
+    <string name="ntf_priority_default">ntfy messages (default priority)</string>
+    <string name="ntf_priority_high">ntfy messages (high priority)</string>
+    <string name="ntf_priority_max">ntfy messages (maximum priority)</string>
+</resources>
