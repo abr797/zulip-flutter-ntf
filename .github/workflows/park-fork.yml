@@ -59,6 +59,16 @@ jobs:
           git -C "$RUNNER_TEMP/flutter" update-ref refs/remotes/origin/master refs/remotes/origin/main
           git -C "$RUNNER_TEMP/flutter" checkout --detach a29b620b741a1f1a5a0e371c87a59d06f4984865
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = a29b620b741a1f1a5a0e371c87a59d06f4984865
+          # GitHub's image may not put the installed command-line tools on PATH.
+          sdkbin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if ! test -x "$sdkbin/sdkmanager"; then
+            sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+            test -n "$sdkmanager_path"
+            sdkbin="$(dirname "$sdkmanager_path")"
+          fi
+          test -x "$sdkbin/sdkmanager" && test -x "$sdkbin/avdmanager"
+          echo "$sdkbin" >> "$GITHUB_PATH"
+          export PATH="$sdkbin:$PATH"
           # The Owner previously authorized Android SDK licences. Runner is disposable.
           set +o pipefail
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
