@@ -280,6 +280,174 @@ class ForkTest(unittest.TestCase):
         self.load(restored)
         self.assertEqual((restored / "ordinary").read_text(), "#!/bin/sh\n")
 
+    def next_lock(self):
+        lock = self.directory / "next.lock.json"
+        value = json.loads((self.root / "upstream.lock.json").read_text())
+        value.update(tag="fixture-next", commit=git(self.upstream, "rev-parse", "HEAD"),
+                     tree=git(self.upstream, "rev-parse", "HEAD^{tree}"))
+        lock.write_text(json.dumps(value) + "\n")
+        return lock
+
+    def commit_delta(self):
+        git(self.root, "add", "delta")
+        git(self.root, "commit", "-qm", "saved fixture delta")
+
+    def test_update_clean_candidate_and_native_promotion(self):
+        self.load()
+        (self.workspace / "change.txt").write_text("our delta\n")
+        (self.workspace / "remove.txt").unlink()
+        (self.workspace / "binary.dat").write_bytes(b"\x00\xfeupdated")
+        (self.workspace / "run.sh").chmod(0o755)
+        (self.workspace / "overlay.bin").write_bytes(b"\xff\x00own")
+        self.save("--include", "overlay.bin")
+        self.commit_delta()
+        private_base = git(self.root, "rev-parse", "HEAD")
+        old_lock = (self.root / "upstream.lock.json").read_bytes()
+        old_delta = (self.root / "delta/manifest.json").read_bytes()
+        (self.upstream / "upstream-new.txt").write_text("new upstream")
+        git(self.upstream, "add", ".")
+        git(self.upstream, "commit", "-qm", "upstream next")
+        lock = self.next_lock()
+        candidate = self.directory / "candidate"
+        self.cli("update", "--candidate", candidate, "--new-lock", lock,
+                 "--source", self.upstream)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), private_base)
+        self.assertEqual((self.root / "upstream.lock.json").read_bytes(), old_lock)
+        self.assertEqual((self.root / "delta/manifest.json").read_bytes(), old_delta)
+        self.assertEqual(git(candidate, "rev-parse", "HEAD^"), private_base)
+        self.assertEqual((candidate / "upstream.lock.json").read_bytes(), lock.read_bytes())
+        self.assertEqual(git(candidate, "status", "--porcelain"), "")
+        original = self.root
+        self.root = candidate
+        expected = json.loads((candidate / "delta/manifest.json").read_text())["tree"]
+        self.assertIn(expected, self.cli("verify", "--source", self.upstream))
+        restored = self.directory / "restored"
+        self.load(restored)
+        self.assertEqual(git(restored, "rev-parse", "HEAD^{tree}"), expected)
+        self.assertEqual((restored / "change.txt").read_text(), "our delta\n")
+        self.assertFalse((restored / "remove.txt").exists())
+        self.assertEqual((restored / "binary.dat").read_bytes(), b"\x00\xfeupdated")
+        self.assertEqual((restored / "run.sh").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((restored / "overlay.bin").read_bytes(), b"\xff\x00own")
+        self.assertEqual((restored / "upstream-new.txt").read_text(), "new upstream")
+        # Only a separate, explicit ordinary Git fast-forward promotes a
+        # reviewed candidate. This is a synthetic fixture, not real main.
+        git(original, "fetch", "--no-tags", str(candidate), "refs/heads/ntf-update-result")
+        git(original, "merge", "--ff-only", "FETCH_HEAD")
+        self.assertEqual(git(original, "rev-parse", "HEAD"), git(candidate, "rev-parse", "HEAD"))
+
+    def conflicted_candidate(self):
+        self.load()
+        (self.workspace / "change.txt").write_text("our conflict line\n")
+        self.save()
+        self.commit_delta()
+        (self.upstream / "change.txt").write_text("their conflict line\n")
+        git(self.upstream, "add", ".")
+        git(self.upstream, "commit", "-qm", "conflicting upstream")
+        lock = self.next_lock()
+        candidate = self.directory / "candidate"
+        before = git(self.root, "rev-parse", "HEAD")
+        output = self.cli("update", "--candidate", candidate, "--new-lock", lock,
+                          "--source", self.upstream, ok=False)
+        self.assertIn("Update conflict", output)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(candidate, "rev-parse", "HEAD"), before)
+        self.assertEqual((candidate / "upstream.lock.json").read_bytes(),
+                         (self.root / "upstream.lock.json").read_bytes())
+        work = candidate / ".workspace/zulip-update"
+        self.assertTrue(git(work, "ls-files", "-u"))
+        self.assertIn("our conflict line", (work / "change.txt").read_text())
+        self.assertIn("their conflict line", (work / "change.txt").read_text())
+        return candidate, work, lock
+
+    def test_update_conflict_resolution_preserves_old_and_exports_result(self):
+        candidate, work, lock = self.conflicted_candidate()
+        private_base = git(self.root, "rev-parse", "HEAD")
+        self.root_before_update = self.root
+        self.root = candidate
+        self.assertIn("Resolve cherry-pick", self.cli("update-finish", ok=False))
+        (work / "change.txt").write_text("resolved both lines\n")
+        git(work, "add", "change.txt")
+        self.assertIn("Finish the native Git", self.cli("update-finish", ok=False))
+        git(work, "-c", "core.editor=true", "cherry-pick", "--continue")
+        self.cli("update-finish")
+        self.assertEqual(git(self.root_before_update, "rev-parse", "HEAD"), private_base)
+        self.assertEqual((candidate / "upstream.lock.json").read_bytes(), lock.read_bytes())
+        self.assertEqual(git(candidate, "rev-parse", "HEAD^"), private_base)
+        self.cli("verify", "--source", self.upstream)
+        restored = self.directory / "restored"
+        self.load(restored)
+        self.assertEqual((restored / "change.txt").read_text(), "resolved both lines\n")
+
+    def test_aborting_conflict_cannot_silently_drop_delta(self):
+        candidate, work, _ = self.conflicted_candidate()
+        old_lock = (self.root / "upstream.lock.json").read_bytes()
+        old_patch = (self.root / "delta/upstream.patch").read_bytes()
+        git(work, "cherry-pick", "--abort")
+        self.root = candidate
+        self.assertIn("aborted/skipped", self.cli("update-finish", ok=False))
+        self.assertEqual((candidate / "upstream.lock.json").read_bytes(), old_lock)
+        self.assertEqual((candidate / "delta/upstream.patch").read_bytes(), old_patch)
+
+    def test_update_absorbs_overlay_now_identical_in_upstream(self):
+        self.load()
+        (self.workspace / "same.txt").write_text("upstream incorporated")
+        self.save("--include", "same.txt")
+        self.commit_delta()
+        (self.upstream / "same.txt").write_text("upstream incorporated")
+        git(self.upstream, "add", ".")
+        git(self.upstream, "commit", "-qm", "upstream gained overlay")
+        candidate = self.directory / "candidate"
+        lock = self.next_lock()
+        self.cli("update", "--candidate", candidate, "--new-lock", lock, "--source", self.upstream)
+        self.assertFalse((candidate / "delta/overlay/same.txt").exists())
+        self.assertEqual((candidate / "delta/upstream.patch").read_bytes(), b"")
+        self.assertEqual(json.loads((candidate / "delta/manifest.json").read_text())["tree"],
+                         json.loads(lock.read_text())["tree"])
+
+    def test_update_empty_delta_and_wrong_candidate_tree(self):
+        (self.upstream / "new.txt").write_text("next")
+        git(self.upstream, "add", ".")
+        git(self.upstream, "commit", "-qm", "next")
+        lock = self.next_lock()
+        correct = lock.read_text()
+        data = json.loads(correct)
+        data["tree"] = "0" * 40
+        lock.write_text(json.dumps(data))
+        candidate = self.directory / "bad-candidate"
+        self.assertIn("Candidate upstream tree mismatch",
+                      self.cli("update", "--candidate", candidate, "--new-lock", lock,
+                               "--source", self.upstream, ok=False))
+        self.assertEqual(json.loads((self.root / "upstream.lock.json").read_text())["commit"], self.base)
+        lock.write_text(correct)
+        candidate = self.directory / "candidate"
+        self.cli("update", "--candidate", candidate, "--new-lock", lock, "--source", self.upstream)
+        self.assertEqual(json.loads((candidate / "delta/manifest.json").read_text())["tree"],
+                         json.loads(correct)["tree"])
+        self.assertEqual((candidate / "delta/upstream.patch").read_bytes(), b"")
+
+    def test_update_refuses_dirty_pin_delta_and_existing_destination(self):
+        (self.upstream / "new.txt").write_text("next")
+        git(self.upstream, "add", ".")
+        git(self.upstream, "commit", "-qm", "next")
+        lock = self.next_lock()
+        candidate = self.directory / "candidate"
+        original_lock = (self.root / "upstream.lock.json").read_bytes()
+        (self.root / "upstream.lock.json").write_bytes(original_lock + b" ")
+        self.assertIn("committed and unchanged",
+                      self.cli("update", "--candidate", candidate, "--new-lock", lock,
+                               "--source", self.upstream, ok=False))
+        self.assertFalse(candidate.exists())
+        (self.root / "upstream.lock.json").write_bytes(original_lock)
+        (self.root / "delta/upstream.patch").write_bytes(b"dirty")
+        self.assertIn("uncommitted", self.cli("update", "--candidate", candidate,
+                                             "--new-lock", lock, "--source", self.upstream, ok=False))
+        (self.root / "delta/upstream.patch").write_bytes(b"")
+        candidate.mkdir()
+        (candidate / "keep").write_text("do not overwrite")
+        self.cli("update", "--candidate", candidate, "--new-lock", lock, "--source", self.upstream, ok=False)
+        self.assertEqual((candidate / "keep").read_text(), "do not overwrite")
+
 
 if __name__ == "__main__":
     unittest.main()

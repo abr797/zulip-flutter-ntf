@@ -1,6 +1,6 @@
 # План реализации MVP Custom Zulip — исполнительные контракты
 
-Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01 получил отдельный YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
+Основание: [согласованный PRODUCT-01](product-discovery.md). Порядок, dependencies, progress и admission — **только** [roadmap](../outcome-first-roadmap.md). Здесь критерии и границы slices, не параллельная очередь. FORK-01 и UPD-01 получили отдельные YES 2026-12-26; остальные slices PLANNED, без YES до решения Owner. Каждая интеграция: минимальный логический slice, тесты в том же commit, actual base review и глобальный KISS gate.
 
 ## FORK-01 — воспроизводимая дельта
 
@@ -14,7 +14,8 @@
 ## UPD-01 — обновление pinned upstream
 
 - Извлечь сохранённую дельту на новый upstream обычными Git средствами, сохранить старую pin/delta до успешной проверки; конфликт виден, не пропускается. Решение конфликтов осознанное, verify и тесты до promotion.
-- Acceptance: fixture двух upstream версий с clean переносом и конфликтом, no data loss; dry-run перехода на более новый реальный upstream в изолированном checkout, без изменения production pin. Обновление pin не заявлять состоявшимся без фактической проверки.
+- Implemented: `scripts/fork.py update --new-lock PATH --candidate PATH` создаёт isolated private checkout от committed source HEAD, сохраняет старый pin/delta, переносит один синтетический Git commit на exact target штатным cherry-pick. При конфликте рабочее дерево и index остаются на месте; `update-finish` принимает только завершённый transfer, верифицирует новый tree через FORK round-trip и экспортирует один private candidate commit. [README](../../README.md#обновление-upstream-upd-01). Explicit reviewed lock/toolchain; без автоматического выбора latest, promotion или push.
+- Acceptance: fixture двух upstream версий с clean переносом и конфликтом, no data loss; dry-run перехода на более новый реальный upstream в изолированном checkout, без изменения production pin. Перед фактическим promotion — review, verify, toolchain/build/tests, отдельный Owner admission и ordinary Git fast-forward от актуального private HEAD. Обновление pin не заявлять состоявшимся без фактической проверки.
 
 ## FLT-01 — baseline Android build
 

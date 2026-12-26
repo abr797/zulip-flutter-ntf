@@ -69,13 +69,17 @@ def is_sha1(value_):
     return isinstance(value_, str) and re.fullmatch(r"[0-9a-f]{40}", value_) is not None
 
 
-def read_lock(root):
-    lock = json.loads(plain_file(root / "upstream.lock.json"))
+def parse_lock(data):
+    lock = json.loads(data)
     require(isinstance(lock, dict) and is_sha1(lock.get("commit")) and is_sha1(lock.get("tree"))
             and lock.get("url") == "https://github.com/zulip/zulip-flutter.git"
             and isinstance(lock.get("tag"), str) and bool(lock["tag"]),
             "Invalid upstream lock")
     return lock
+
+
+def read_lock(root):
+    return parse_lock(plain_file(root / "upstream.lock.json"))
 
 
 def check_path(path):
@@ -267,6 +271,12 @@ def fetch_base(workspace, lock, source):
     git(workspace, "update-ref", "refs/ntf/upstream", lock["commit"])
 
 
+def commit_tree(repo, tree, parent, message):
+    return git_text(repo, "-c", "user.name=NTF Workspace", "-c",
+                    "user.email=ntf@example.invalid", "commit-tree", tree,
+                    "-p", parent, "-m", message)
+
+
 def load(root, workspace, lock, source):
     # Exclusive destination; never reset an existing checkout, even a clean one.
     if workspace.parent == root / ".workspace":
@@ -277,9 +287,7 @@ def load(root, workspace, lock, source):
         tree = reconstruct(workspace, root / "delta", lock, Path(tmp) / "index")
     commit = lock["commit"]
     if tree != lock["tree"]:
-        commit = git_text(workspace, "-c", "user.name=NTF Workspace", "-c",
-                       "user.email=ntf@example.invalid", "commit-tree", tree,
-                       "-p", lock["commit"], "-m", "Materialized NTF delta")
+        commit = commit_tree(workspace, tree, lock["commit"], "Materialized NTF delta")
     git(workspace, "checkout", "-q", "-b", "ntf-work", commit)
     require(not git(workspace, "status", "--porcelain", "--untracked-files=all"),
             "Materialized workspace is not clean")
@@ -433,16 +441,166 @@ def save(root, workspace, lock, include):
             shutil.rmtree(transaction)
 
 
+def require_clean_pin_and_delta(root):
+    require(Path(git_text(root, "rev-parse", "--show-toplevel")) == root,
+            "Private delta root must be a Git checkout")
+    require_clean_delta(root)
+    reject_hidden_index(root, "upstream.lock.json")
+    require(not git(root, "status", "--porcelain", "--untracked-files=all",
+                    "--ignored=matching", "--", "upstream.lock.json")
+            and plain_file(root / "upstream.lock.json") == git(root, "show", "HEAD:upstream.lock.json"),
+            "Upstream lock must be committed and unchanged")
+
+
+def transfer_message(old, new, old_tree):
+    return f"NTF transfer {old['commit']} {old_tree} onto {new['commit']}"
+
+
+def update(root, lock, candidate, new_lock_path, source):
+    """Make an isolated private checkout; never replace the active pin/delta."""
+    require_clean_pin_and_delta(root)
+    target_data = plain_file(new_lock_path)
+    target = parse_lock(target_data)
+    require(target["commit"] != lock["commit"], "Choose a different exact upstream commit")
+    if "toolchain" in lock:
+        require(isinstance(target.get("toolchain"), dict)
+                and isinstance(lock["toolchain"], dict)
+                and set(lock["toolchain"]) <= set(target["toolchain"]),
+                "Candidate lock must include reviewed toolchain metadata")
+    private_base = git_text(root, "rev-parse", "HEAD")
+    if candidate.parent == root / ".workspace":
+        work_area(root)
+    candidate.mkdir()
+    git(candidate, "init", "-q")
+    git(candidate, "fetch", "--depth=1", "--no-tags", "--", root, private_base)
+    require(git_text(candidate, "rev-parse", "FETCH_HEAD^{commit}") == private_base,
+            "Candidate private checkout differs from source HEAD")
+    git(candidate, "checkout", "-q", "--no-overwrite-ignore", "-b", "ntf-update-base", private_base)
+    git(candidate, "update-ref", "refs/ntf/private-base", private_base)
+    target_blob = git_text(candidate, "hash-object", "-w", "--stdin", "--no-filters", data=target_data)
+    git(candidate, "update-ref", "refs/ntf/update-target-lock", target_blob)
+    require_clean_pin_and_delta(candidate)
+
+    area = work_area(candidate)
+    workspace = area / "zulip-update"
+    workspace.mkdir()
+    fetch_base(workspace, lock, source)
+    with tempfile.TemporaryDirectory(dir=area) as tmp:
+        old_tree = reconstruct(workspace, candidate / "delta", lock, Path(tmp) / "index")
+    old_delta = commit_tree(workspace, old_tree, lock["commit"], transfer_message(lock, target, old_tree))
+    git(workspace, "update-ref", "refs/ntf/update-delta", old_delta)
+    fetch_base(workspace, target, source)
+    require(git_text(workspace, "rev-parse", target["commit"] + "^{tree}") == target["tree"],
+            "Candidate upstream tree mismatch")
+    git(workspace, "checkout", "-q", "-b", "ntf-work", target["commit"])
+    if old_tree != lock["tree"]:
+        try:
+            git(workspace, "-c", "user.name=NTF Workspace", "-c",
+                "user.email=ntf@example.invalid", "cherry-pick", "--keep-redundant-commits", old_delta)
+        except ForkError:
+            if git(workspace, "ls-files", "-u"):
+                raise ForkError(f"Update conflict: resolve in {workspace} using Git, then run "
+                                f"--root {candidate} update-finish; original pin/delta unchanged")
+            raise
+    finish_update(candidate, lock)
+
+
+def require_finished_transfer(workspace, old, target, old_tree):
+    require(Path(git_text(workspace, "rev-parse", "--show-toplevel")) == workspace,
+            "Invalid candidate workspace")
+    reject_filters(workspace)
+    reject_hidden_index(workspace)
+    require(not git(workspace, "ls-files", "-u"), "Resolve cherry-pick conflicts before update-finish")
+    for marker in ("CHERRY_PICK_HEAD", "MERGE_HEAD", "sequencer", "rebase-merge", "rebase-apply"):
+        p = Path(git_text(workspace, "rev-parse", "--path-format=absolute", "--git-path", marker))
+        require(not p.exists(), "Finish the native Git cherry-pick before update-finish")
+    require(not git(workspace, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"),
+            "Candidate workspace must be clean; commit intended resolutions, preserve unknown files")
+    require(git_text(workspace, "rev-parse", "refs/ntf/upstream") == target["commit"]
+            and git_text(workspace, "rev-parse", target["commit"] + "^{tree}") == target["tree"],
+            "Candidate workspace upstream differs from target lock")
+    delta = git_text(workspace, "rev-parse", "refs/ntf/update-delta")
+    require(git_text(workspace, "rev-parse", delta + "^") == old["commit"]
+            and git_text(workspace, "rev-parse", delta + "^{tree}") == old_tree,
+            "Saved delta transfer provenance mismatch")
+    head = git_text(workspace, "rev-parse", "HEAD")
+    if old_tree == old["tree"]:
+        require(head == target["commit"], "Unexpected change to empty-delta transfer")
+    else:
+        require(head != target["commit"], "Cherry-pick aborted/skipped; refusing to drop old delta")
+        parents = git_text(workspace, "rev-list", "--parents", "-n", "1", head).split()
+        require(parents == [head, target["commit"]]
+                and git_text(workspace, "show", "-s", "--format=%s", head)
+                == transfer_message(old, target, old_tree),
+                "Expected one completed cherry-pick on target; preserve its commit subject")
+    tree = git_text(workspace, "rev-parse", "HEAD^{tree}")
+    validate_tree(workspace, target["commit"], tree)
+    return tree
+
+
+def finish_update(candidate, old):
+    """Export a completed Git transfer as one verified private candidate commit."""
+    private_base = git_text(candidate, "rev-parse", "refs/ntf/private-base")
+    require(git_text(candidate, "rev-parse", "HEAD") == private_base,
+            "Not the original isolated update candidate (or already finalized)")
+    require_clean_pin_and_delta(candidate)
+    reject_hidden_index(candidate)
+    require(not git(candidate, "status", "--porcelain", "--untracked-files=all"),
+            "Candidate private checkout has unsaved changes")
+    target_data = git(candidate, "cat-file", "blob", "refs/ntf/update-target-lock")
+    target = parse_lock(target_data)
+    area = work_area(candidate)
+    workspace = workspace_path(candidate, area / "zulip-update")
+    with tempfile.TemporaryDirectory(dir=area) as temp:
+        tmp = Path(temp)
+        old_tree = reconstruct(workspace, candidate / "delta", old, tmp / "old.index")
+        tree = require_finished_transfer(workspace, old, target, old_tree)
+        generated = tmp / "delta"
+        write_delta(workspace, generated, target, tree)
+        require(reconstruct(workspace, generated, target, tmp / "check.index") == tree,
+                "Update round-trip failed")
+        # Use a temporary private Git index and ordinary tree/commit creation.
+        # This creates exactly the candidate lock/delta, not a copied upstream.
+        index = tmp / "private.index"
+        git(candidate, "read-tree", private_base, index=index)
+        paths = [p for p in entries(candidate, private_base) if p.startswith("delta/")]
+        if paths:
+            git(candidate, "update-index", "--force-remove", "--", *paths, index=index)
+        outputs = [("upstream.lock.json", "100644", target_data)]
+        outputs.extend(("delta/" + path, mode, data)
+                       for path, mode, data in overlay_entries(generated))
+        for path, mode, data in outputs:
+            oid = git_text(candidate, "hash-object", "-w", "--stdin", "--no-filters", data=data)
+            git(candidate, "update-index", "--add", "--cacheinfo", mode, oid, path, index=index)
+        private_tree = git_text(candidate, "write-tree", index=index)
+        result = commit_tree(candidate, private_tree, private_base,
+                             f"UPD: candidate {old['tag']} -> {target['tag']}")
+        require_clean_pin_and_delta(candidate)
+        require(git_text(candidate, "rev-parse", "HEAD") == private_base
+                and not git(candidate, "status", "--porcelain", "--untracked-files=all"),
+                "Candidate changed while preparing export")
+        git(candidate, "checkout", "-q", "--no-overwrite-ignore", "-b", "ntf-update-result", result)
+        require_clean_pin_and_delta(candidate)
+        require(plain_file(candidate / "upstream.lock.json") == target_data
+                and reconstruct(workspace, candidate / "delta", target, tmp / "final.index") == tree,
+                "Checked-out candidate does not reproduce transferred tree")
+    print(f"candidate={candidate}\nfrom={old['commit']}\nupstream={target['commit']}"
+          f"\ntree={tree}\ncandidate_commit={result}\nOriginal pin/delta unchanged; review and test before promotion.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("load", "save", "verify"):
+    for command in ("load", "save", "verify", "update", "update-finish"):
         sub = commands.add_parser(command)
         if command in ("load", "save"):
             sub.add_argument("--workspace", type=Path)
-        if command in ("load", "verify"):
+        if command in ("load", "verify", "update"):
             sub.add_argument("--source", type=Path, help="Local trusted upstream Git mirror")
+        if command == "update":
+            sub.add_argument("--new-lock", type=Path, required=True, help="Reviewed candidate lock JSON")
+            sub.add_argument("--candidate", type=Path, required=True, help="New isolated private checkout")
         if command == "save":
             sub.add_argument("--include", action="append", default=[], metavar="PATH",
                              help="Explicit untracked workspace file, relative to root; repeat")
@@ -454,6 +612,10 @@ def main():
             load(root, workspace_path(root, args.workspace), lock, args.source)
         elif args.command == "save":
             save(root, workspace_path(root, args.workspace), lock, args.include)
+        elif args.command == "update":
+            update(root, lock, workspace_path(root, args.candidate), args.new_lock, args.source)
+        elif args.command == "update-finish":
+            finish_update(root, lock)
         else:
             verify(root, lock, args.source)
     except (ForkError, OSError, UnicodeError, ValueError, KeyError) as error:
