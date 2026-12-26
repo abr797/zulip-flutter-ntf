@@ -3,6 +3,7 @@ import base64
 import http.server
 import json
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -246,11 +247,59 @@ def tap(node):
         str((bounds[1] + bounds[3]) // 2))
 
 
-def field(name, value):
-    node = wait_for(lambda n: "EditText" in n.get("class", "")
-                    and name.casefold() in label(n).casefold(), name)
-    tap(node)
-    adb("shell", "input", "text", value)
+def login_fields(current):
+    """Recognize only the pinned two-field Zulip login form.
+
+    Flutter can omit hint/text from EditText accessibility nodes. The
+    pinned form puts username above password; only use this fallback on
+    the observed login screen, never on a generic two-field screen.
+    """
+    app_nodes = [n for n in current if n.get("package") == "com.zulipmobile"]
+    if not any(n.get("clickable") == "true" and label(n).casefold() == "log in"
+               for n in app_nodes):
+        return None
+    if not any("password" in label(n).casefold() and n.get("class") == "android.widget.Button"
+               for n in app_nodes):
+        return None
+    fields = [n for n in app_nodes if n.get("class") == "android.widget.EditText"
+              and n.get("enabled") != "false"]
+    if len(fields) != 2:
+        return None
+
+    def rect(n):
+        return [int(x) for x in re.findall(r"\d+", n.get("bounds", ""))]
+
+    if any(len(rect(n)) != 4 or rect(n)[0] >= rect(n)[2]
+           or rect(n)[1] >= rect(n)[3] for n in fields):
+        return None
+    fields.sort(key=lambda n: rect(n)[1])
+    if rect(fields[0])[3] > rect(fields[1])[1]:
+        return None
+    marked = [n for n in fields if n.get("password") == "true"]
+    if marked and (len(marked) != 1 or marked[0] is not fields[1]):
+        return None
+    return fields
+
+
+def field(index, name, value):
+    deadline = time.monotonic() + 60
+    last_nodes = []
+    while time.monotonic() < deadline:
+        current = nodes()
+        if current:
+            last_nodes = current
+        fields = login_fields(current)
+        if fields is not None:
+            print("Observed: login form / " + name, flush=True)
+            tap(fields[index])
+            # Pass only the fixed synthetic credentials, quoting remote
+            # shell metacharacters. Never print entered values.
+            adb("shell", "input", "text", shlex.quote(value))
+            hide_ime()
+            return
+        time.sleep(1)
+    diagnose(last_nodes)
+    raise RuntimeError("Not observed: unambiguous login form / " + name)
 
 
 def smoke():
@@ -263,8 +312,8 @@ def smoke():
     adb("shell", "input", "text", "http://127.0.0.1:18765")
     hide_ime()
     tap(button("Continue"))
-    field("Email address", EMAIL)
-    field("Password", PASSWORD)
+    field(0, "username", EMAIL)
+    field(1, "password", PASSWORD)
     # Exercise the actual login form submit button rather than trusting
     # a hardware Enter event to be interpreted as the IME Go action.
     hide_ime()
@@ -283,7 +332,7 @@ def smoke():
     print(adb("shell", "am", "start", "-W", "-n", APP), flush=True)
     # A single persisted account should go directly into the app. If the
     # account chooser appears instead, verify that the same realm is present.
-    node = wait_for(lambda n: any(s in label(n).casefold()
+    node = wait_for(lambda n: n.get("package") == "com.zulipmobile" and any(s in label(n).casefold()
                     for s in ("inbox", "http://127.0.0.1:18765")), "persisted Inbox or QA account", 90)
     if "inbox" not in label(node).casefold():
         tap(node)
@@ -292,10 +341,11 @@ def smoke():
     print("Device smoke PASS: login, channel/topic, DM, return, restart", flush=True)
 
 
-if MODE == "serve":
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 18765), Handler) as server:
-        server.serve_forever()
-elif MODE == "smoke":
-    smoke()
-else:
-    raise SystemExit("unknown mode")
+if __name__ == "__main__":
+    if MODE == "serve":
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 18765), Handler) as server:
+            server.serve_forever()
+    elif MODE == "smoke":
+        smoke()
+    else:
+        raise SystemExit("unknown mode")

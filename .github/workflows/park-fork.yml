@@ -31,6 +31,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 5132bbb4b45c5f23ffeadbcc176d4f759762a0eb "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" diff --name-only 5132bbb4b45c5f23ffeadbcc176d4f759762a0eb HEAD
+          python3 "$RUNNER_TEMP/ntf/qa/test_synthetic_smoke.py" -v
           git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" 5132bbb4b45c5f23ffeadbcc176d4f759762a0eb
           git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/baseline-exact" cdc08e1cd406708b4f414be88b8a85bf9bde3b45
           cd "$RUNNER_TEMP/main-exact"
