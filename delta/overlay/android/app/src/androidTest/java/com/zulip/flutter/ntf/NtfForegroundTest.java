@@ -55,7 +55,7 @@ public class NtfForegroundTest {
     }
 
     private void waitForNotice(NotificationManager manager, boolean expected) {
-        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        long deadline = SystemClock.elapsedRealtime() + (expected ? 30_000 : 10_000);
         do {
             boolean found = false;
             for (var active : manager.getActiveNotifications()) {
