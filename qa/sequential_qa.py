@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Isolated QA packages, one verified debug APK, no upload or production."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
+          'positive-dm', 'positive-group', 'positive-unicode', 'positive-empty',
+          'cold-activity', 'negative-wrong', 'negative-wrong-account',
+          'negative-malformed', 'negative-deleted', 'negative-inaccessible')
+ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit')
+APP = 'com.zulipmobile'
+
+
+def copy_public_modules(source, target):
+    """Only Gradle's public module artifacts/metadata, never a Gradle HOME."""
+    if not source.is_dir() or source.is_symlink():
+        return
+    for top in source.iterdir():
+        if top.is_symlink() or not top.is_dir() or not re.fullmatch(r'files-2\.1|metadata-[0-9.]+',top.name):
+            continue
+        def copy_dir(src, dst):
+            dst.mkdir(parents=True,exist_ok=True)
+            for entry in src.iterdir():
+                if entry.is_symlink() or entry.name.endswith('.lock') or entry.name=='gc.properties':
+                    continue
+                if entry.is_dir():
+                    copy_dir(entry,dst/entry.name)
+                elif entry.is_file():
+                    shutil.copy2(entry,dst/entry.name)
+        copy_dir(top,target/top.name)
+
+
+def run_suites(suites, setup, execute, cleanup, can_start=lambda:True):
+    results={}
+    safe=True
+    for name in suites:
+        status='NOT RUN'
+        if safe and can_start():
+            try:
+                setup(name)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                status='BLOCKED'
+                print(f'QA {name} prerequisite failed: {type(error).__name__}',flush=True)
+            else:
+                try:
+                    code=execute(name)
+                    status='PASS' if code==0 else 'BLOCKED' if code==3 else 'FAIL'
+                    print(f'QA {name} case exit={code}',flush=True)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    status='BLOCKED'
+                    print(f'QA {name} execution interrupted: {type(error).__name__}',flush=True)
+            finally:
+                try:
+                    cleanup(name)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    # Do not hide an observed FAIL; unsafe state blocks all
+                    # later suites even if this suite was otherwise PASS.
+                    if status!='FAIL': status='BLOCKED'
+                    safe=False
+                    print(f'QA {name} cleanup not confirmed: {type(error).__name__}',flush=True)
+        results[name]=status
+        print(f'QA RESULT {name}: {status}',flush=True)
+    return results
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('run',type=Path)
+    parser.add_argument('qa',type=Path)
+    parser.add_argument('bridge_python',type=Path)
+    parser.add_argument('serial')
+    parser.add_argument('--suites',nargs='+',choices=ALL_SUITES,default=SUITES)
+    parser.add_argument('--budget-seconds',type=int,default=4800)
+    args=parser.parse_args()
+    if args.serial!='emulator-5560' or len(set(args.suites))!=len(args.suites):
+        parser.error('expected isolated API33 serial and unique selected suites')
+    apk=args.run/'zulip/build/app/outputs/flutter-apk/app-debug.apk'
+    expected=(args.run/'configured-apk.sha256').read_text().strip()
+    fixture=args.run/'managed-fixture.json'
+    tls=args.run/'synthetic-tls'
+    server=None
+    log=None
+    deadline=time.monotonic()+max(0,args.budget_seconds)
+    interrupted=False
+
+    def stop(signum, frame):
+        nonlocal interrupted
+        interrupted=True
+        raise InterruptedError('QA runner interrupted')
+
+    signal.signal(signal.SIGTERM,stop)
+    signal.signal(signal.SIGINT,stop)
+
+    def adb(*argv,capture=False):
+        result=subprocess.run(['adb','-s',args.serial,*map(str,argv)],check=True,text=True,
+                              stdout=subprocess.PIPE if capture else None,timeout=60)
+        return result.stdout.strip() if capture else None
+
+    def present():
+        return 'package:'+APP in adb('shell','pm','list','packages',APP,capture=True).splitlines()
+
+    def exact_digest():
+        with apk.open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()!=expected:
+                raise RuntimeError('Exact configured APK integrity failed')
+
+    if adb('shell','getprop','ro.build.version.sdk',capture=True)!='33' or adb('shell','getprop','ro.kernel.qemu',capture=True)!='1':
+        raise RuntimeError('Not the expected disposable API33 emulator')
+    if present(): raise RuntimeError('Unexpected pre-existing application in fresh emulator')
+    exact_digest()
+
+    def setup(name):
+        nonlocal server,log
+        exact_digest()
+        if present(): raise RuntimeError('Previous app state not removed')
+        path=args.run/f'managed-server-{name}.log'
+        log=path.open('w')
+        server=subprocess.Popen([str(args.bridge_python),str(args.qa/'managed_server.py'),str(fixture),
+                                 *(str(tls/x) for x in ('ca.pem','server.pem','server.key'))],
+                                stdout=log,stderr=subprocess.STDOUT)
+        deadline=time.monotonic()+30
+        while time.monotonic()<deadline:
+            if server.poll() is not None: raise RuntimeError('Synthetic server exited before ready')
+            if 'Managed synthetic fixture ready' in path.read_text(): break
+            time.sleep(1)
+        else: raise RuntimeError('Synthetic server not ready')
+        adb('install',apk)
+        if not present(): raise RuntimeError('Exact app installation not observed')
+        print(f'QA {name}: fresh APK install and synthetic server ready',flush=True)
+
+    def execute(name):
+        return subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
+                               str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
+                              timeout=600).returncode
+
+    def cleanup(name):
+        nonlocal server,log
+        try:
+            if present():
+                adb('uninstall',APP)
+            if present(): raise RuntimeError('Application removal not observed')
+            exact_digest()
+        finally:
+            if server is not None:
+                if server.poll() is None:
+                    server.terminate()
+                    try: server.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        server.kill();server.wait(timeout=10)
+                server=None
+            if log is not None:
+                log.close();log=None
+
+    def can_start():
+        # Leave time for the maximum per-suite run, ADB setup, checks and cleanup.
+        if interrupted or deadline-time.monotonic()<900:
+            print('QA remaining scope not run: controlled device budget/interruption',flush=True)
+            return False
+        return True
+
+    results=run_suites(args.suites,setup,execute,cleanup,can_start)
+    print('QA SELECTED SCOPE: '+', '.join(args.suites),flush=True)
+    print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
+    print('QA selected-scope exit is not full PARK-NTF acceptance; aggregate with exact prior evidence.',flush=True)
+    return 0 if all(status=='PASS' for status in results.values()) else 1
+
+
+if __name__=='__main__':
+    sys.exit(main())

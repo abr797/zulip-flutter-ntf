@@ -3,6 +3,12 @@ on:
   push:
     branches: ['qa/park-ntf-20261227']
   workflow_dispatch:
+    inputs:
+      suites:
+        description: 'Optional space-separated independent QA suite names; blank runs remaining default set'
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -13,7 +19,7 @@ jobs:
   ntf:
     if: github.ref == 'refs/heads/qa/park-ntf-20261227'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       CI: 'true'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
@@ -36,6 +42,7 @@ jobs:
           python3 "$RUNNER_TEMP/ntf/qa/test_adb_root.py" -v
           python3 "$RUNNER_TEMP/ntf/qa/test_foreground_probe.py" -v
           python3 "$RUNNER_TEMP/ntf/qa/test_managed_selector.py" -v
+          python3 "$RUNNER_TEMP/ntf/qa/test_sequential_qa.py" -v
           python3 "$RUNNER_TEMP/ntf/qa/test_foreground_timing_diagnostic.py" -v
           git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" bdeb78a89fa2e5091e7794d448d2e76d4b0884ea
           cd "$RUNNER_TEMP/main-exact"
@@ -111,6 +118,34 @@ jobs:
           "$RUNNER_TEMP/bridge-venv/bin/python" -m pip install "$RUNNER_TEMP/bridge"
           cd "$RUNNER_TEMP/bridge"
           echo "Bridge tests not repeated: exact bridge 71/71 passed in run 52094108387; installed for managed wire fixture."
+      - name: Restore only public Gradle dependency cache
+        id: gradle-cache
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-modules
+          key: ntf-public-modules-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-flutter-a29b620b741a1f1a5a0e371c87a59d06f4984865
+      - name: Dependency availability preflight on cache miss
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # Never import a partial-prefix match from a different cache key.
+          rm -rf -- "$RUNNER_TEMP/qa-public-gradle-modules"
+          rm -f -- "$RUNNER_TEMP/qa-public-gradle-cache-ready"
+          url='https://repo.maven.apache.org/maven2/org/robolectric/nativeruntime-dist-compat/1.0.16/nativeruntime-dist-compat-1.0.16.jar'
+          # HEAD is only an availability probe. Gradle remains authoritative.
+          for delay in 60 120 0; do
+            code="$(curl --head -sS --max-time 20 -o /dev/null -w '%{http_code}' "$url" || true)"
+            echo "Maven Central dependency HEAD status=${code:-unavailable}"
+            if [[ "$code" != 429 && ! "$code" =~ ^5[0-9][0-9]$ ]]; then exit 0; fi
+            if [[ "$delay" == 0 ]]; then
+              echo 'INFRA BLOCKED: exact dependency HEAD still returns 429/5xx; no APK assembly'
+              exit 2
+            fi
+            sleep "$delay"
+          done
       - name: Exact final NTF configured debug APK, native unit tests and lint (API33 retry)
         id: build
         shell: bash
@@ -118,10 +153,25 @@ jobs:
         run: |
           set -euxo pipefail
           cd "$RUNNER_TEMP/main-exact"
-          QA_REUSE_RUN5_FLUTTER=1 QA_MANAGED_ONLY=1 QA_EXACT_ROOT="$PWD" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python" python3 "$RUNNER_TEMP/ntf/qa/configured_runner.py" --run-dir "$PWD/.workspace/runner-qa" --flutter-sdk "$RUNNER_TEMP/flutter" --java-home "$JAVA_HOME" --android-sdk "$ANDROID_HOME" --source "$RUNNER_TEMP/upstream"
+          QA_PUBLIC_GRADLE_CACHE_DIR="$RUNNER_TEMP/qa-public-gradle-modules" QA_PUBLIC_GRADLE_CACHE_HIT="${{ steps.gradle-cache.outputs.cache-hit }}" QA_REUSE_RUN5_FLUTTER=1 QA_MANAGED_ONLY=1 QA_EXACT_ROOT="$PWD" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python" python3 "$RUNNER_TEMP/ntf/qa/configured_runner.py" --run-dir "$PWD/.workspace/runner-qa" --flutter-sdk "$RUNNER_TEMP/flutter" --java-home "$JAVA_HOME" --android-sdk "$ANDROID_HOME" --source "$RUNNER_TEMP/upstream"
+      - name: Check public cache ready independently of APK and device
+        id: cache-ready
+        if: ${{ !cancelled() && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/qa-public-gradle-cache-ready" && -d "$RUNNER_TEMP/qa-public-gradle-modules/files-2.1" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save public Gradle dependencies before Android QA
+        if: ${{ !cancelled() && steps.cache-ready.outputs.ready == 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-modules
+          key: ntf-public-modules-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-flutter-a29b620b741a1f1a5a0e371c87a59d06f4984865
       - name: Exact APK integrity
         id: integrity
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euxo pipefail
@@ -138,10 +188,12 @@ jobs:
           sed -n '1,15p' "$run/apk-badging.txt"
       # API33 FGS diagnostic passed run 52105386275; no native test APK required here.
       # API35 native tests and ordinary app smoke passed on exact source in run 52098203250.
-      - name: Remaining API33 managed notification tap and recovery diagnosis
+      - name: Remaining API33 independent packages on one exact APK
         if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.bridge.outcome == 'success' }}
         shell: bash
-        timeout-minutes: 45
+        timeout-minutes: 100
+        env:
+          QA_SELECTED_SUITES: ${{ inputs.suites || '' }}
         run: |
           set -euxo pipefail
           bash "$RUNNER_TEMP/ntf/qa/native_device.sh" "$RUNNER_TEMP/main-exact/.workspace/runner-qa" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter"
@@ -150,4 +202,4 @@ jobs:
         shell: bash
         run: |
           df -h
-          echo "No release, production changes, upload, or signing credentials. PASS only for actual observed tests; full PARK-NTF acceptance requires remaining cases too."
+          echo "No release, production changes, APK upload, or signing credentials. Public dependency cache only. PASS only for actual observed tests; full PARK-NTF acceptance requires remaining cases too."

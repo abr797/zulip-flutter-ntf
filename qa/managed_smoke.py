@@ -15,9 +15,14 @@ import tempfile
 import time
 import urllib.request
 from foreground_probe import probe
+from sequential_qa import ALL_SUITES
 
 CONTROL = 'http://127.0.0.1:18767'
 REALM = 'https://127.0.0.1:18765'
+
+
+class QaBlocked(RuntimeError):
+    """An actual case prerequisite or test transport could not be established."""
 
 
 def control(path, payload=None):
@@ -82,6 +87,39 @@ def notification_target(candidates, marker, label):
     return None
 
 
+def notification_body(row,marker):
+    """Only an unambiguous exact text body bounded by the validated clickable row."""
+    outer=valid_bounds(row)
+    if outer is None: return None
+    bodies=[]
+    for node in row.iter('node'):
+        bounds=valid_bounds(node)
+        if node.get('package')!='com.android.systemui' or node.get('text','') not in {marker,'**QA Sender:** '+marker} or bounds is None:
+            continue
+        if outer[0]<=bounds[0]<bounds[2]<=outer[2] and outer[1]<=bounds[1]<bounds[3]<=outer[3]:
+            bodies.append(node)
+    return bodies[0] if len(bodies)==1 else None
+
+
+def focused_window(report):
+    """Report only the foreground window class, never raw window data."""
+    match=re.search(r'(?m)^\s*mCurrentFocus=(.+)$',report)
+    if not match: return 'unreported'
+    value=match[1]
+    if 'NotificationShade' in value or 'StatusBar' in value or 'com.android.systemui/' in value: return 'systemui'
+    if 'com.zulipmobile/' in value: return 'app'
+    if 'launcher' in value.lower(): return 'launcher'
+    if value.strip()=='null': return 'unreported'
+    return 'other'
+
+
+def other_click_counts(before,after,key):
+    fresh=list((Counter(after.splitlines())-Counter(before.splitlines())).elements())
+    clicks=[line for line in fresh if 'NotificationClicker' in line and 'CLICK ' in line and key not in line]
+    return {'other_app_owned_clicks':sum('|com.zulipmobile|' in line for line in clicks),
+            'other_clicks':sum('|com.zulipmobile|' not in line for line in clicks)}
+
+
 def display_size(report):
     sizes=re.findall(r'(?m)^\s*(?:Physical|Override) size:\s*(\d+)x(\d+)\s*$',report)
     if not sizes: raise RuntimeError('Actual Android display size not observed')
@@ -140,7 +178,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixture',type=Path)
     parser.add_argument('baseline_script',type=Path)
-    parser.add_argument('--serial',default='emulator-5558')
+    parser.add_argument('--serial',default='emulator-5560')
+    parser.add_argument('--suite',required=True,choices=ALL_SUITES)
     args=parser.parse_args()
     accounts=json.loads(args.fixture.read_text())['accounts']
     with tempfile.TemporaryDirectory() as tmp:
@@ -282,9 +321,18 @@ def main():
                 bounds=valid_bounds(node)
                 print('Exact clickable SystemUI target: class='+str(node.get('class'))+
                       ', resource-id='+str(node.get('resource-id'))+', bounds='+str(bounds),flush=True)
+                body=notification_body(node,marker)
+                if body is None: raise QaBlocked('Exact unique notification body unavailable for new physical touch')
+                body_bounds=valid_bounds(body)
+                focus=focused_window(adb('shell','dumpsys','window',timeout=15))
+                print('Before physical touch: focus='+focus+', exact body bounds='+str(body_bounds),flush=True)
+                if focus in {'launcher','app','other'}:
+                    raise QaBlocked('Shade focus lost after observing notification')
+                # The exact text body is inside the verified clickable row, not
+                # its potentially overlapping expand/control area.
+                x,y=str((body_bounds[0]+body_bounds[2])//2),str((body_bounds[1]+body_bounds[3])//2)
                 if require_cold and exact_app_pids(adb('shell','ps','-A','-o','PID,NAME')):
                     raise RuntimeError('QA app process exists immediately before cold tap')
-                x,y=str((bounds[0]+bounds[2])//2),str((bounds[1]+bounds[3])//2)
                 if attempt==0:
                     adb('shell','input','touchscreen','tap',x,y)
                 else:
@@ -300,8 +348,11 @@ def main():
                 try: after_dispatch=adb('logcat','-d','-b','events',timeout=15)
                 except (OSError, subprocess.SubprocessError): after_dispatch=''
                 after_pending=pending_activity_state(adb('shell','dumpsys','activity','intents'),current_event_id)
-                trace=interaction_delta(before_interaction,interaction_log(),keys[0].strip())
-                print('Scoped SystemUI interaction: '+str(trace),flush=True)
+                after_interaction=interaction_log()
+                trace=interaction_delta(before_interaction,after_interaction,keys[0].strip())
+                alternatives=other_click_counts(before_interaction,after_interaction,keys[0].strip())
+                print('Scoped SystemUI interaction: '+str(trace)+', other click counts='+str(alternatives),flush=True)
+                print('After physical touch focus='+focused_window(adb('shell','dumpsys','window',timeout=15)),flush=True)
                 correlated=has_dispatch(after_dispatch) and not has_dispatch(before_dispatch)
                 reads=control('/stats')['numeric_serial']-before_serial
                 print(f'Tap diagnostic attempt={attempt+1}: auto_cancel={dispatched}, activity_event_correlated={correlated}, fresh_numeric_reads={reads}, pending={after_pending}',flush=True)
@@ -313,7 +364,7 @@ def main():
                       ', app nodes='+str(sum(n.get('package')=='com.zulipmobile' for n in current))+
                       ', clickable marker='+str(notification_target(current,marker,label) is not None),flush=True)
                 # Never re-tap a notice after any evidence of real dispatch.
-                if attempt or correlated or reads or trace['clicks'] or trace['stages'] or after_pending['sent']=='true' or after_pending['canceled']=='true' or (before_pending['sent']!='record_missing' and after_pending['sent']=='record_missing') or len(notice_keys(current_event_id))!=1:
+                if attempt or correlated or reads or any(alternatives.values()) or trace['clicks'] or trace['stages'] or after_pending['sent']=='true' or after_pending['canceled']=='true' or (before_pending['sent']!='record_missing' and after_pending['sent']=='record_missing') or len(notice_keys(current_event_id))!=1:
                     raise RuntimeError('Actual notification dispatch/auto-cancel not observed')
             def exact_read(state):
                 for read in state['numeric_reads']:
@@ -440,10 +491,15 @@ def main():
             open_shade()
             node=find_clickable_notice(f'QA bridge {uid} {kind}')
             x1,y1,x2,y2=valid_bounds(node)
-            x,y=str((x1+x2)//2),str((y1+y2)//2)
-            width,_=display_size(adb('shell','wm','size'))
-            adb('shell','input','touchscreen','swipe',x,y,str(width-2),y,'350')
+            # Keep gesture away from system back edges; drag a substantial
+            # distance from within the exact row rather than to the screen edge.
+            focus=focused_window(adb('shell','dumpsys','window',timeout=15))
+            print('Before manual dismissal: focus='+focus,flush=True)
+            if focus in {'launcher','app','other'}: raise QaBlocked('Shade focus lost before manual dismissal')
+            y=str((y1+y2)//2)
+            adb('shell','input','touchscreen','swipe',str(x1+(x2-x1)//8),y,str(x1+7*(x2-x1)//8),y,'350')
             wait_notice(event['event_id'],False)
+            print('Actual notification removal observed before replay',flush=True)
         finally:
             adb('shell','cmd','statusbar','collapse')
         replay=control('/replay',{'user':uid,'event_id':event['event_id']})
@@ -522,187 +578,157 @@ def main():
         if len(match)!=1 or match[0] in keys.values() or set(encrypted_files(match[0]))!={'ntf','ntf-delivery'}:
             raise RuntimeError('Re-login did not create an isolated account lifetime')
         if notice_keys(outstanding[101]['event_id']) or notice_keys(offline['event_id']): raise RuntimeError('Logged-out notification reappeared')
+        print('Real logout/re-login, account lifetime/ciphertext/checkpoint and other account isolation PASS',flush=True)
         if with_tap:
             tap_notification(101,1,'QA channel 101',fresh['message_id'],fresh_read=True,current_event_id=fresh['event_id'])
-        print('Real logout/re-login, account lifetime/ciphertext/checkpoint and other account isolation PASS',flush=True)
+            wait_notice(fresh['event_id'],False)
+            print('Actual notification tap after re-login PASS',flush=True)
 
-    adb('shell','am','start','-W','-n',g['APP'])
-    # Fresh permission state: observe and grant through the actual OS dialog.
-    permission=wait_for(lambda n:n.get('package') in {'com.android.permissioncontroller','com.google.android.permissioncontroller'}
-        and n.get('resource-id','').endswith(':id/permission_allow_button') and n.get('clickable')=='true',
-        'Android user-facing notification permission prompt',90)
-    tap(permission)
-    deadline=time.monotonic()+15
-    while time.monotonic()<deadline:
-        if re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',adb('shell','dumpsys','package','com.zulipmobile')): break
-        time.sleep(1)
-    else: raise RuntimeError('Android permission grant not observed after real prompt')
-    visible('Choose account',90)
-    login(accounts[0])
-    wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==0,
-               'first account uses real bot history without new DM')
-    wait_foreground('one managed account')
-    seeded=control('/seed-invalid-enrollment',{})['count']
-    if seeded<20: raise RuntimeError('Negative enrollment fixture not seeded')
-    chooser(); login(accounts[1])
-    wait_state(lambda s:s['logins']['102']>=1 and s['posts']['102']==1 and s['subscriptions']['102']==0 and s['active']['102']==0,
-               'invalid history rejected and one real request pending')
-    for _ in range(7):
-        state=control('/stats')
-        if state['posts']['102']!=1 or state['subscriptions']['102']!=0 or state['active']['102']!=0:
-            raise RuntimeError('Invalid enrollment history activated/repeated request')
-        time.sleep(1)
-    released=control('/release-enrollment',{})
-    if not released['ok'] or released['count']!=seeded+4: raise RuntimeError('Exact bridge reply not released')
-    wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==seeded+4,
-               'second account requests once and subscribes only after valid real bridge triple')
-    wait_foreground('two managed accounts')
-    # Prior #12 confirmed invalid enrollment, permission revoke/regrant,
-    # lock-screen delivery, uncached recovery and scoped canary audit.
-    # Start first tap from observed HOME to exercise real background launch,
-    # rather than retrying the same foreground state. Remaining foreground
-    # taps still have full scope and exact account/narrow/anchor gates.
-    home()
-    event=None
-    try:
-        for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
-            event = publish(uid,kind)
-            wait_notice(event['event_id'], True)
-            verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
-            tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
-            wait_notice(event['event_id'], False)
-    except RuntimeError:
-        # Focus only on still-unproved independent cases. Preserve original
-        # tap failure even when unrelated QA gates pass.
-        for name,check in [
-            ('manual dismissal and same-ID replay',lambda:independent_dedup(uid,kind,event)),
-            ('logout/relogin and ciphertext isolation',lambda:logout_isolation(with_tap=False)),
-        ]:
-            try:
-                check()
-                print('Independent '+name+' PASS (not notification tap evidence)',flush=True)
-            except (RuntimeError, OSError, subprocess.SubprocessError):
-                print('Independent '+name+' FAIL',flush=True)
-        raise
+    def enroll():
+        adb('shell','am','start','-W','-n',g['APP'])
+        # Fresh permission state: observe and grant through the actual OS dialog.
+        permission=wait_for(lambda n:n.get('package') in {'com.android.permissioncontroller','com.google.android.permissioncontroller'}
+            and n.get('resource-id','').endswith(':id/permission_allow_button') and n.get('clickable')=='true',
+            'Android user-facing notification permission prompt',90)
+        tap(permission)
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            if re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',adb('shell','dumpsys','package','com.zulipmobile')): break
+            time.sleep(1)
+        else: raise RuntimeError('Android permission grant not observed after real prompt')
+        visible('Choose account',90)
+        login(accounts[0])
+        wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==0,
+                   'first account uses real bot history without new DM')
+        wait_foreground('one managed account')
+        seeded=control('/seed-invalid-enrollment',{})['count']
+        if seeded<20: raise RuntimeError('Negative enrollment fixture not seeded')
+        chooser(); login(accounts[1])
+        wait_state(lambda s:s['logins']['102']>=1 and s['posts']['102']==1 and s['subscriptions']['102']==0 and s['active']['102']==0,
+                   'invalid history rejected and one real request pending')
+        for _ in range(7):
+            state=control('/stats')
+            if state['posts']['102']!=1 or state['subscriptions']['102']!=0 or state['active']['102']!=0:
+                raise RuntimeError('Invalid enrollment history activated/repeated request')
+            time.sleep(1)
+        released=control('/release-enrollment',{})
+        if not released['ok'] or released['count']!=seeded+4: raise RuntimeError('Exact bridge reply not released')
+        wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==seeded+4,
+                   'second account requests once and subscribes only after valid real bridge triple')
+        wait_foreground('two managed accounts')
 
-    # Reopen normally after force-stop; both stored enrollments must restore
-    # without any repeated enrollment request. This is not a cold tap test.
-    before=control('/stats')
-    adb('shell','am','force-stop','com.zulipmobile')
-    stopped=adb('shell','dumpsys','package','com.zulipmobile')
-    if not re.search(r'\bstopped=true\b',stopped): raise RuntimeError('Force-stopped OS state not observed')
-    wait_state(lambda s:s['active']=={'101':0,'102':0},'both streams closed after real force-stop',60)
-    queued=publish(102,2)
-    for _ in range(5):
-        if notice_keys(queued['event_id']): raise RuntimeError('Notification received while force-stopped')
-        time.sleep(1)
-    adb('shell','am','start','-W','-n',g['APP'])
-    wait_state(lambda s: all(s['subscriptions'][uid]>before['subscriptions'][uid] for uid in ('101','102'))
-               and s['posts']=={'101':0,'102':1},'both subscriptions restore without enrollment DM',120)
-    wait_notice(queued['event_id'],True)
-    tap_notification(102,2,'QA DM 102',queued['message_id'],fresh_read=True,current_event_id=queued['event_id'])
-    wait_notice(queued['event_id'],False)
-    print('Managed two-account enrollment, real force-stop and cached recovery after reopen PASS',flush=True)
+    def cached_recovery():
+        # Reopen normally after force-stop; both stored enrollments must restore
+        # without any repeated enrollment request. This is not a cold tap test.
+        before=control('/stats')
+        adb('shell','am','force-stop','com.zulipmobile')
+        stopped=adb('shell','dumpsys','package','com.zulipmobile')
+        if not re.search(r'\bstopped=true\b',stopped): raise RuntimeError('Force-stopped OS state not observed')
+        wait_state(lambda s:s['active']=={'101':0,'102':0},'both streams closed after real force-stop',60)
+        queued=publish(102,2)
+        for _ in range(5):
+            if notice_keys(queued['event_id']): raise RuntimeError('Notification received while force-stopped')
+            time.sleep(1)
+        adb('shell','am','start','-W','-n',g['APP'])
+        wait_state(lambda s: all(s['subscriptions'][uid]>before['subscriptions'][uid] for uid in ('101','102'))
+                   and s['posts']=={'101':0,'102':1},'both subscriptions restore without enrollment DM',120)
+        wait_notice(queued['event_id'],True)
+        tap_notification(102,2,'QA DM 102',queued['message_id'],fresh_read=True,current_event_id=queued['event_id'])
+        wait_notice(queued['event_id'],False)
+        print('Managed two-account enrollment, real force-stop and cached recovery after reopen PASS',flush=True)
 
-    # Verified event delivery after actual restart, then disconnect one account
-    # while the other stays connected. Publish into the synthetic ntfy cache.
-    event=publish(102,2)
-    wait_notice(event['event_id'],True)
-    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=True,current_event_id=event['event_id'])
-    wait_notice(event['event_id'],False)
-    before=control('/stats')
-    control('/stream-control',{'user':101,'pause':True})
-    try:
-        wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,'one account stream disconnected, other stays active',30)
-        event=publish(101,1)
-        if notice_keys(event['event_id']): raise RuntimeError('Offline notification unexpectedly delivered before reconnect')
-    finally:
-        control('/stream-control',{'user':101,'pause':False})
-    wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,'subscription restored after transport outage',120)
-    wait_notice(event['event_id'],True)
-    tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
-    wait_notice(event['event_id'],False)
-    replay=control('/replay',{'user':101,'event_id':event['event_id']})
-    if not replay['ok'] or replay['queued']<1: raise RuntimeError('Replay not enqueued on an active connection')
-    # The original was auto-cancelled by tapping it; a duplicate would now
-    # create a fresh visible notification, rather than merely replacing a row.
-    for _ in range(8):
-        if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced after replay')
-        time.sleep(1)
-    sentinel=publish(101,2)
-    wait_notice(sentinel['event_id'],True)
-    tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False,current_event_id=sentinel['event_id'])
-    wait_notice(sentinel['event_id'],False)
-    if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced by next live delivery')
-    print('Managed transport interruption, cached recovery, same-ID replay and fresh sentinel PASS',flush=True)
+        # Verified event delivery after actual restart, then disconnect one account
+        # while the other stays connected. Publish into the synthetic ntfy cache.
+        event=publish(102,2)
+        wait_notice(event['event_id'],True)
+        tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=True,current_event_id=event['event_id'])
+        wait_notice(event['event_id'],False)
+        before=control('/stats')
+        control('/stream-control',{'user':101,'pause':True})
+        try:
+            wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,'one account stream disconnected, other stays active',30)
+            event=publish(101,1)
+            if notice_keys(event['event_id']): raise RuntimeError('Offline notification unexpectedly delivered before reconnect')
+        finally:
+            control('/stream-control',{'user':101,'pause':False})
+        wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,'subscription restored after transport outage',120)
+        wait_notice(event['event_id'],True)
+        tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
+        wait_notice(event['event_id'],False)
+        replay=control('/replay',{'user':101,'event_id':event['event_id']})
+        if not replay['ok'] or replay['queued']<1: raise RuntimeError('Replay not enqueued on an active connection')
+        # The original was auto-cancelled by tapping it; a duplicate would now
+        # create a fresh visible notification, rather than merely replacing a row.
+        for _ in range(8):
+            if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced after replay')
+            time.sleep(1)
+        sentinel=publish(101,2)
+        wait_notice(sentinel['event_id'],True)
+        tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False,current_event_id=sentinel['event_id'])
+        wait_notice(sentinel['event_id'],False)
+        if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced by next live delivery')
+        print('Managed transport interruption, cached recovery, same-ID replay and fresh sentinel PASS',flush=True)
 
-    permission_cycle()
-
-    locked_delivery()
-
-    # Clear one account's open activity from the foreground and check that a
-    # real notification can reopen the right account. FGS may keep the process
-    # alive; this proves cold Activity only when no ActivityRecord exists.
     def foreground_app():
         activity=adb('shell','dumpsys','activity','activities')
         return any('com.zulipmobile/' in line for line in activity.splitlines()
                    if 'topResumedActivity' in line or 'mResumedActivity' in line)
 
-    for _ in range(8):
-        if not foreground_app(): break
-        adb('shell','input','keyevent','KEYCODE_BACK')
-        time.sleep(1)
-    if foreground_app(): raise RuntimeError('Could not return to launcher')
-    report=adb('shell','dumpsys','activity','activities')
-    launcher=any(('com.android.launcher3/' in line or 'com.google.android.apps.nexuslauncher/' in line)
-        for line in report.splitlines() if 'topResumedActivity' in line or 'mResumedActivity' in line)
-    cold_activity=launcher and not any('ActivityRecord{' in line and 'com.zulipmobile/' in line
-        for line in report.splitlines())
-    event=publish(101,3)
-    wait_notice(event['event_id'],True)
-    tap_notification(101,3,'QA group 101',event['message_id'],fresh_read=cold_activity,current_event_id=event['event_id'])
-    wait_notice(event['event_id'],False)
-    print('Real notification reopened app from background; launcher observed='+str(launcher)+'; cold Activity observed='+str(cold_activity),flush=True)
+    def background_activity():
+        for _ in range(8):
+            if not foreground_app(): break
+            adb('shell','input','keyevent','KEYCODE_BACK')
+            time.sleep(1)
+        if foreground_app(): raise RuntimeError('Could not return to launcher')
+        report=adb('shell','dumpsys','activity','activities')
+        launcher=any(('com.android.launcher3/' in line or 'com.google.android.apps.nexuslauncher/' in line)
+            for line in report.splitlines() if 'topResumedActivity' in line or 'mResumedActivity' in line)
+        cold_activity=launcher and not any('ActivityRecord{' in line and 'com.zulipmobile/' in line
+            for line in report.splitlines())
+        if not cold_activity:
+            raise QaBlocked('Actual launcher without live app ActivityRecord not observed')
+        event=publish(101,3)
+        wait_notice(event['event_id'],True)
+        tap_notification(101,3,'QA group 101',event['message_id'],fresh_read=True,current_event_id=event['event_id'])
+        wait_notice(event['event_id'],False)
+        print('Real notification reopened app from background; launcher observed='+str(launcher)+'; cold Activity observed='+str(cold_activity),flush=True)
 
-    # A real cold process tap requires a posted OS notice and no live app
-    # process before tapping. Never force-stop: Android then removes notices
-    # and disallows delivery until explicit launch. Only the disposable API33
-    # emulator and debuggable app's own UID are eligible for this probe.
-    if args.serial!='emulator-5560' or adb('shell','getprop','ro.build.version.sdk').strip()!='33':
-        raise RuntimeError('Cold process probe requires the isolated API33 QA device')
-    adb('shell','input','keyevent','KEYCODE_HOME')
-    cold=publish(102,2)
-    wait_notice(cold['event_id'],True)
-    def app_pids():
-        return exact_app_pids(adb('shell','ps','-A','-o','PID,NAME'))
-    pids=app_pids()
-    if len(pids)!=1: raise RuntimeError('Expected exactly one QA app process before cold tap')
-    # run-as confines the signal to the debuggable application UID; no root,
-    # force-stop or modification of Android security state.
-    adb('shell','run-as','com.zulipmobile','kill','-9',str(pids[0]))
-    deadline=time.monotonic()+15
-    while time.monotonic()<deadline:
-        if not app_pids(): break
-        time.sleep(1)
-    else: raise RuntimeError('QA app process did not stop')
-    if re.search(r'\bstopped=true\b',adb('shell','dumpsys','package','com.zulipmobile')):
-        raise RuntimeError('Cold process test unexpectedly force-stopped the package')
-    wait_notice(cold['event_id'],True)
-    if app_pids(): raise RuntimeError('QA app process restarted before genuine notification tap')
-    tap_notification(102,2,'QA DM 102',cold['message_id'],fresh_read=True,current_event_id=cold['event_id'],require_cold=True)
-    wait_notice(cold['event_id'],False)
-    if not app_pids() or pids[0] in app_pids(): raise RuntimeError('New process not observed after real tap')
-    wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1 and s['posts']=={'101':0,'102':1},
-               'both subscriptions restored after real cold process tap',120)
-    print('Genuine OS notification opens cold app process and exact account/narrow/anchor PASS',flush=True)
+    def cold_process():
+        # A real cold process tap requires a posted OS notice and no live app
+        # process before tapping. Never force-stop: Android then removes notices
+        # and disallows delivery until explicit launch. Only the disposable API33
+        # emulator and debuggable app's own UID are eligible for this probe.
+        if args.serial!='emulator-5560' or adb('shell','getprop','ro.build.version.sdk').strip()!='33':
+            raise RuntimeError('Cold process probe requires the isolated API33 QA device')
+        adb('shell','input','keyevent','KEYCODE_HOME')
+        cold=publish(102,2)
+        wait_notice(cold['event_id'],True)
+        def app_pids():
+            return exact_app_pids(adb('shell','ps','-A','-o','PID,NAME'))
+        pids=app_pids()
+        if len(pids)!=1: raise RuntimeError('Expected exactly one QA app process before cold tap')
+        # run-as confines the signal to the debuggable application UID; no root,
+        # force-stop or modification of Android security state.
+        adb('shell','run-as','com.zulipmobile','kill','-9',str(pids[0]))
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            if not app_pids(): break
+            time.sleep(1)
+        else: raise RuntimeError('QA app process did not stop')
+        if re.search(r'\bstopped=true\b',adb('shell','dumpsys','package','com.zulipmobile')):
+            raise RuntimeError('Cold process test unexpectedly force-stopped the package')
+        wait_notice(cold['event_id'],True)
+        if app_pids(): raise RuntimeError('QA app process restarted before genuine notification tap')
+        tap_notification(102,2,'QA DM 102',cold['message_id'],fresh_read=True,current_event_id=cold['event_id'],require_cold=True)
+        wait_notice(cold['event_id'],False)
+        if not app_pids() or pids[0] in app_pids(): raise RuntimeError('New process not observed after real tap')
+        wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1 and s['posts']=={'101':0,'102':1},
+                   'both subscriptions restored after real cold process tap',120)
+        print('Genuine OS notification opens cold app process and exact account/narrow/anchor PASS',flush=True)
 
-    no_cache_recovery()
-
-    # Negative click forms all go through actual ntfy transport, no forged
-    # application intents. Native test separately verifies absent click has
-    # no contentIntent. Wrong origin must show the built-in error dialog.
     def tap_negative(case, expected):
-        event=control('/negative',{'user':101,'case':case})
+        uid=102 # freshly enrolled, current synthetic account
+        event=control('/negative',{'user':uid,'case':case})
         if not event['sent']: raise RuntimeError('Negative event publication failed')
         wait_notice(event['event_id'],True)
         before=control('/stats')['numeric_serial']
@@ -721,11 +747,16 @@ def main():
                     if node is not None: break
                     time.sleep(1)
                 else: raise RuntimeError('Exact clickable negative notification target not observed')
+                node=notification_body(node,marker)
+                if node is None: raise QaBlocked('Exact negative body unavailable')
+            focus=focused_window(adb('shell','dumpsys','window',timeout=15))
+            print('Before negative physical touch: focus='+focus,flush=True)
+            if focus in {'launcher','app','other'}: raise QaBlocked('Shade focus lost before negative touch')
             tap(node)
             if expected: visible(expected,45)
         finally: adb('shell','cmd','statusbar','collapse')
         if case in {'deleted','inaccessible'}:
-            wait_state(lambda s:any(r['serial']>before and r['user']==101 and r['anchor']==event['message_id']
+            wait_state(lambda s:any(r['serial']>before and r['user']==uid and r['anchor']==event['message_id']
                 and any(t['operator'] in {'channel','stream'} and t['operand']==(42 if case=='deleted' else 4242) for t in r['narrow'])
                 for r in s['numeric_reads']), 'negative numeric anchor '+case,25)
         else:
@@ -735,32 +766,66 @@ def main():
                 time.sleep(1)
             if case=='absent': wait_notice(event['event_id'],True)
         if not foreground_app(): raise RuntimeError('Negative tap opened an external activity')
+        if case in {'absent','wrong','wrong-account','malformed'}:
+            if expected:
+                adb('shell','input','keyevent','KEYCODE_BACK')
+            visible('Inbox',20)
         print('Negative notification case observed: '+case,flush=True)
         if case!='absent': wait_notice(event['event_id'],False)
 
-    tap_negative('absent',None)
-    visible('QA DM 101',20)
-    for case in ('wrong','wrong-account','malformed'):
-        tap_negative(case,'Failed to open notification')
-        adb('shell','input','keyevent','KEYCODE_BACK')
-        visible('QA DM 101',20)
-    tap_negative('deleted','QA neighbor channel')
-    tap_negative('inaccessible','Network request failed')
-    # Return to the ordinary home route before selecting account management.
-    for _ in range(8):
-        if any('Inbox' in label(n) and n.get('package')=='com.zulipmobile' for n in g['nodes']()): break
-        adb('shell','input','keyevent','KEYCODE_BACK')
-        time.sleep(1)
-    visible('Inbox',30)
 
-    logout_isolation()
+    def positive(uid,kind,expected):
+        home()
+        event=publish(uid,kind)
+        wait_notice(event['event_id'],True)
+        verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
+        tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
+        wait_notice(event['event_id'],False)
 
-    security_audit()
+    def dedup():
+        event=publish(101,1)
+        wait_notice(event['event_id'],True)
+        independent_dedup(101,1,event)
+        print('Actual manual dismissal, same-ID replay and fresh sentinel PASS',flush=True)
 
-    print('Full storage/log audit and ordinary FCM runtime require separate evidence if not observed.',flush=True)
+    def audit():
+        event=publish(101,1)
+        wait_notice(event['event_id'],True)
+        security_audit()
+
+    try:
+        enroll()
+        if foreground_failures:
+            raise RuntimeError('Managed foreground service/notice prerequisite failed')
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        print('QA enrollment prerequisite FAIL: '+type(error).__name__,flush=True)
+        return 3
+
+    checks={'positive-channel':lambda:positive(101,1,'QA channel 101'),
+            'positive-dm':lambda:positive(102,2,'QA DM 102'),
+            'positive-group':lambda:positive(101,3,'QA group 101'),
+            'positive-unicode':lambda:positive(102,4,'QA Unicode 102'),
+            'positive-empty':lambda:positive(101,5,'QA empty 101'),
+            'cold-activity':background_activity,'cold-process':cold_process,'dedup':dedup,
+            'logout':logout_isolation,'recovery':cached_recovery,
+            'permission':permission_cycle,'locked':locked_delivery,
+            'no-cache':no_cache_recovery,'audit':audit}
+    negative_cases={'absent':None,'wrong':'Failed to open notification',
+        'wrong-account':'Failed to open notification','malformed':'Failed to open notification',
+        'deleted':'QA neighbor channel','inaccessible':'Network request failed'}
+    if args.suite.startswith('negative-'):
+        case=args.suite.removeprefix('negative-')
+        visible('Inbox',30)
+        tap_negative(case,negative_cases[case])
+    else:
+        checks[args.suite]()
     if foreground_failures:
         raise RuntimeError('Managed foreground service/notice gates failed: '+', '.join(foreground_failures))
+    return 0
 
 
 if __name__=='__main__':
-    main()
+    try: sys.exit(main())
+    except (QaBlocked, OSError, subprocess.SubprocessError) as error:
+        print('QA case BLOCKED: '+type(error).__name__,flush=True)
+        sys.exit(3)

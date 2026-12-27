@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import android_baseline as baseline
 from baseline_retry import run_lint
 from foreground_timing_diagnostic import foreground_timing_diagnostic
+from sequential_qa import copy_public_modules
 
 RUNTIME_DEFINES = (
     '--dart-define=NTF_ZULIP_ORIGIN=https://127.0.0.1:18765',
@@ -27,6 +28,7 @@ TEST_DEFINES = (
 run_original = baseline.run
 build_count = 0
 apk_digest = None
+cache_seeded = False
 GRADLE_DEFINES = "-Pdart-defines=" + ",".join(
     base64.b64encode(flag.removeprefix("--dart-define=").encode()).decode()
     for flag in RUNTIME_DEFINES
@@ -34,7 +36,20 @@ GRADLE_DEFINES = "-Pdart-defines=" + ",".join(
 
 
 def run_configured(argv, cwd, env, capture=False):
-    global build_count, apk_digest
+    global build_count, apk_digest, cache_seeded
+    cache_dir = env.get('QA_PUBLIC_GRADLE_CACHE_DIR')
+    if cache_dir and not cache_seeded:
+        cache_seeded = True
+        if env.get('QA_PUBLIC_GRADLE_CACHE_HIT') == 'true':
+            target=Path(env['GRADLE_USER_HOME'])/'caches/modules-2'
+            try:
+                copy_public_modules(Path(cache_dir),target)
+                print('QA public Gradle dependency cache restored into isolated HOME',flush=True)
+            except OSError:
+                # The destination is only the newly-created isolated
+                # dependency cache. Never retain a partial failed restore.
+                shutil.rmtree(target,ignore_errors=True)
+                print('QA public dependency cache restore unavailable; use normal pinned downloads',flush=True)
     if list(argv[1:]) == ['--all', '--no-pub', 'analyze', 'test'] and env.get('QA_REUSE_RUN5_FLUTTER') == '1':
         baseline.fork.require(baseline.fork.git_text(ROOT, 'rev-parse', 'HEAD') == 'bdeb78a89fa2e5091e7794d448d2e76d4b0884ea',
                               'Run 5 Flutter evidence applies only to the verified test-only successor')
@@ -57,6 +72,17 @@ def run_configured(argv, cwd, env, capture=False):
                         print(f"LINT {issue.get('id')} line={location.get('line','?') if location is not None else '?'} {issue.get('message')}",flush=True)
                 raise baseline.fork.ForkError(str(error)) from error
             run_original([gradle, GRADLE_DEFINES, ':app:testDebugUnitTest'], cwd, env)
+            # Save only after successful native dependency gates; this is
+            # independent of subsequent APK assembly or Android smoke.
+            if cache_dir and env.get('QA_PUBLIC_GRADLE_CACHE_HIT') != 'true':
+                stage=Path(cache_dir)
+                try:
+                    copy_public_modules(Path(env['GRADLE_USER_HOME'])/'caches/modules-2',stage)
+                    if (stage/'files-2.1').is_dir():
+                        (stage.parent/'qa-public-gradle-cache-ready').write_text('lint/JVM gates PASS\n')
+                        print('QA public dependency cache ready before app assembly',flush=True)
+                except OSError:
+                    print('QA public dependency cache save unavailable; no cache readiness marker',flush=True)
         argv = [*argv, *RUNTIME_DEFINES]
     if list(argv[1:]) == ['-q', ':app:lintDebug']:
         # Lint and JVM unit tests have already passed earlier on this tree.

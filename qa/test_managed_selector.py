@@ -1,6 +1,6 @@
 import unittest
 from xml.etree.ElementTree import Element
-from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids, display_size, pending_activity_state, interaction_delta
+from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids, display_size, pending_activity_state, interaction_delta, notification_body, focused_window, other_click_counts
 
 
 def label(node):
@@ -57,6 +57,31 @@ class TapDiagnosticTest(unittest.TestCase):
         other=self.node('**QA Sender:** QA bridge 102 2','[20,130][190,155]'); other.set('clickable','false')
         shade=self.node('','[0,0][300,500]'); shade.append(body); shade.append(other)
         self.assertIsNone(notification_target(list(shade.iter('node')),'QA bridge 101 1',label))
+
+    def test_click_exact_body_inside_row_only(self):
+        marker='QA bridge 101 1'
+        row=self.node('','[10,40][220,120]')
+        body=self.node('**QA Sender:** '+marker,'[20,70][190,95]')
+        row.append(body)
+        self.assertIs(notification_body(row,marker),body)
+        row.append(self.node(marker,'[20,80][190,110]'))
+        self.assertIsNone(notification_body(row,marker))
+        row.remove(body)
+        row[0].set('bounds','[1,10][100,110]')
+        self.assertIsNone(notification_body(row,marker))
+
+    def test_focus_reports_only_category(self):
+        self.assertEqual(focused_window('  mCurrentFocus=Window{abc u0 NotificationShade}'),'systemui')
+        self.assertEqual(focused_window('mCurrentFocus=Window{abc u0 com.zulipmobile/.MainActivity}'),'app')
+        self.assertEqual(focused_window('mCurrentFocus=Window{abc u0 com.android.launcher3/.Launcher}'),'launcher')
+        self.assertEqual(focused_window('mCurrentFocus=null'),'unreported')
+
+    def test_other_click_counts_distinguish_own_service(self):
+        target='0|com.zulipmobile|123|ntf-message:synthetic|10001'
+        prefix='NotificationClicker CLICK '
+        old=prefix+'0|com.zulipmobile|1|service|10001'
+        after='\n'.join([old,prefix+target,old,prefix+'0|other.app|2|tag|10002'])
+        self.assertEqual(other_click_counts(old,after,target),{'other_app_owned_clicks':1,'other_clicks':1})
 
     def test_cold_process_pid_parser_exact_package(self):
         report='PID NAME\n1 com.zulipmobile\n42 com.zulipmobile\n43 com.zulipmobile:other\n44 com.zulipmobile.fake\n45 system_server\nnot-a-pid com.zulipmobile\n'

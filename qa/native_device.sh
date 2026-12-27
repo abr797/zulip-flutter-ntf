@@ -25,12 +25,11 @@ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /
 test -r /dev/kvm && test -w /dev/kvm
 adb devices -l
 [[ -z "$(adb devices | awk -v s="$serial" '$1==s {print}')" ]]
-emu_pid='' server_pid='' tracer_pid=''
+emu_pid=''
 fixture="$run/zulip/test/qa_managed_fixture_export_test.dart"
 export QA_MANAGED_FIXTURE_PATH="$run/managed-fixture.json"
 cleanup() {
   status=$?
-  for pid in "$tracer_pid" "$server_pid"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi; done
   if [[ -f "$fixture" ]] && cmp -s "$fixture" "$qa/managed_fixture_export_test.dart"; then rm -- "$fixture"; fi
   if [[ -n "$emu_pid" ]]; then
     adb -s "$serial" reverse --remove tcp:18766 >/dev/null 2>&1 || true
@@ -58,6 +57,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 3' TERM INT
 adbq() { adb -s "$serial" "$@"; }
 boot() {
   timeout 240 adb -s "$serial" wait-for-device
@@ -104,18 +104,16 @@ adbq shell settings put secure show_ime_with_hard_keyboard 0
 # The ntfy transport must be inside Custom Zulip, not a separately installed client.
 [[ -z "$(adbq shell pm list packages | grep -Ei '^package:.*ntfy' || true)" ]]
 echo "No standalone ntfy application installed"
-# Standard fresh APK installation; user-facing permission prompt is required.
-adbq install "$apk"
-# Fresh installation: the managed UI must observe the real permission prompt.
-# All original API33 tests except the timing issue passed before run #8; the
-# bounded timing diagnostic passed in #8. No native test APK or repeat needed.
+# Exactly one verified app APK is reused. Each QA package gets a fresh
+# install and independent synthetic server state on this isolated emulator.
 test ! -e "$fixture"
 test -s "$QA_MANAGED_FIXTURE_PATH"
 echo "Using managed raw API fixture checked before exact APK build"
 test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
-"$bridge_python" "$qa/managed_server.py" "$QA_MANAGED_FIXTURE_PATH" "$certdir/ca.pem" "$certdir/server.pem" "$certdir/server.key" > "$run/managed-server.log" 2>&1 &
-server_pid=$!
 adbq reverse tcp:18765 tcp:18765
-timeout 30 bash -c 'until grep -Fq "Managed synthetic fixture ready" "$1"; do sleep 1; done' _ "$run/managed-server.log"
-python3 "$qa/managed_smoke.py" "$QA_MANAGED_FIXTURE_PATH" "$qa/synthetic_smoke.py" --serial "$serial"
-cat "$run/managed-server.log"
+suite_args=()
+if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
+  read -r -a selected <<< "$QA_SELECTED_SUITES"
+  suite_args=(--suites "${selected[@]}")
+fi
+python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((5400-SECONDS))" "${suite_args[@]}"

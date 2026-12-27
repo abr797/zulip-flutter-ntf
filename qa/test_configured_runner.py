@@ -67,6 +67,39 @@ class ConfiguredOrderTest(unittest.TestCase):
                 with self.assertRaises(runner.baseline.fork.ForkError):
                     runner.run_configured(['gradle','-q',':app:lintDebug'],cwd,{'QA_MANAGED_ONLY':'1'})
 
+    def test_public_cache_ready_after_lint_and_jvm_even_if_app_build_fails(self):
+        for fail_gate in ('lint','jvm','app'):
+            with self.subTest(fail_gate=fail_gate), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); cwd=root/'zulip'; cwd.mkdir()
+                gradle=root/'isolated-gradle'
+                module=gradle/'caches/modules-2/files-2.1/org.example/lib/1/hash/lib.jar'
+                module.parent.mkdir(parents=True); module.write_text('synthetic public module')
+                stage=root/'qa-public-gradle-modules'
+                env={'QA_PUBLIC_GRADLE_CACHE_DIR':str(stage),'QA_PUBLIC_GRADLE_CACHE_HIT':'false',
+                     'GRADLE_USER_HOME':str(gradle)}
+                def lint(*args,**kwargs):
+                    if fail_gate=='lint': raise RuntimeError('synthetic lint failure')
+                def original(argv,*args,**kwargs):
+                    if ':app:testDebugUnitTest' in argv and fail_gate!='jvm': return ''
+                    raise runner.baseline.fork.ForkError('synthetic failing gate')
+                with redirect_stdout(io.StringIO()), patch.object(runner,'run_lint',lint), \
+                     patch.object(runner,'run_original',original), patch.object(runner,'cache_seeded',False), \
+                     patch.object(runner,'build_count',0):
+                    with self.assertRaises(runner.baseline.fork.ForkError):
+                        runner.run_configured(['flutter','build','apk','--debug'],cwd,env)
+                self.assertEqual((root/'qa-public-gradle-cache-ready').is_file(),fail_gate=='app')
+                self.assertEqual((stage/'files-2.1/org.example/lib/1/hash/lib.jar').is_file(),fail_gate=='app')
+
+    def test_cache_restore_failure_falls_back_to_actual_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            env={'QA_PUBLIC_GRADLE_CACHE_DIR':str(root/'stage'),'QA_PUBLIC_GRADLE_CACHE_HIT':'true',
+                 'GRADLE_USER_HOME':str(root/'gradle')}
+            with redirect_stdout(io.StringIO()), patch.object(runner,'copy_public_modules',side_effect=OSError('synthetic cache failure')), \
+                 patch.object(runner,'run_original',return_value='actual gate') as run, patch.object(runner,'cache_seeded',False):
+                self.assertEqual(runner.run_configured(['javac','-version'],root,env),'actual gate')
+                run.assert_called_once()
+
     def test_reuse_only_identical_source(self):
         argv=['tools/check','--all','--no-pub','analyze','test']
         with redirect_stdout(io.StringIO()), patch.object(runner,'run_original') as run:
