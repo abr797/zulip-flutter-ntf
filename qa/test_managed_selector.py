@@ -115,6 +115,19 @@ class TapDiagnosticTest(unittest.TestCase):
                          ((42,813,1038,950),(150,850,800,900),(540,875)))
         self.assertIsNone(managed_smoke.group_expand_geometry(candidates,marker,(1080,1920)))
 
+    def test_actual_run17_header_button_edge_overlap_but_center_safe(self):
+        marker='QA bridge 101 1'
+        for top,expected in [(741,(945,814)),(610,(945,683))]:
+            summary=self.node('',f'[42,{top}][1038,{top+291}]'); summary.set('resource-id',managed_smoke.ROW_ID)
+            child=self.node('',f'[42,{top+126}][1038,{top+177}]'); child.set('resource-id',managed_smoke.ROW_ID); child.set('clickable','false')
+            body=self.node(marker,f'[671,{top+126}][1006,{top+177}]'); child.append(body)
+            sibling=self.node('',f'[42,{top+198}][1038,{top+249}]'); sibling.set('resource-id',managed_smoke.ROW_ID)
+            expand=self.node('',f'[852,{top}][1038,{top+147}]',desc='Expand'); expand.set('resource-id','android:id/expand_button')
+            summary.extend([expand,child,sibling]); nodes=list(summary.iter('node'))
+            self.assertEqual(managed_smoke.group_expand_geometry(nodes,marker,(1080,1920))[-1],expected)
+            expand.set('bounds',f'[852,{top+120}][1038,{top+220}]')
+            self.assertIsNone(managed_smoke.group_expand_geometry(nodes,marker,(1080,1920)))
+
     def test_clear_all_requires_exact_visible_systemui_footer(self):
         button=self.node('Clear all','[800,1400][1030,1500]',desc='Clear all notifications')
         button.set('resource-id','com.android.systemui:id/dismiss_text')

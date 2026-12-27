@@ -93,6 +93,11 @@ if [[ "$api" == 33 ]]; then
   adbq shell chmod 644 "$target"
   adbq shell restorecon "$target"
   adbq reboot; boot
+  # Reboot can reset adbd root. Establish the existing disposable root scope
+  # before installing either reverse mapping or starting any app case.
+  [[ "$(adbq shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+  [[ "$(adbq shell getprop ro.build.version.sdk | tr -d '\r')" == 33 ]]
+  bash "$qa/ensure_adb_root.sh" "$serial"; boot
   adbq shell test -r "$target"
   adbq reverse tcp:18766 tcp:18766
 fi

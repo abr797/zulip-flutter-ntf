@@ -175,7 +175,17 @@ def group_expand_geometry(candidates,marker,size):
     if node.get('content-desc','').strip()!='Expand': return None
     bounds=valid_bounds(node)
     if not bounds or not contained(bounds,outer): return None
-    if any((b:=valid_bounds(n)) and max(bounds[0],b[0])<min(bounds[2],b[2]) and max(bounds[1],b[1])<min(bounds[3],b[3]) for n in children): return None
+    # #17 observed Android's header button extending 21 px into the first
+    # compact child. Its center is in the actual header above every child;
+    # reject an unsafe touch point, not the entire accessible hit rectangle.
+    child_bounds=[valid_bounds(n) for n in children]
+    if any(b is None or not contained(b,outer) for b in child_bounds): return None
+    x,y=midpoint(bounds)
+    if y+8>=min(b[1] for b in child_bounds): return None
+    for other in candidates:
+        if other is group or other.get('resource-id')!=ROW_ID or group in other.iter('node'): continue
+        b=valid_bounds(other)
+        if b and b[0]<=x<b[2] and b[1]<=y<b[3]: return None
     # ExpandButton or its header may own the click, not the text itself.
     action=node
     while action is not None and action is not group and action.get('clickable')!='true': action=parents.get(action)
@@ -902,13 +912,20 @@ def main():
         # Do not retry that known failing path. This runner already grants root
         # for disposable TLS provisioning. Use only a verified exact app PID,
         # package UID, /proc UID/name and emulator, with no force-stop.
-        if cold_step('verify-qemu','shell','getprop','ro.kernel.qemu').strip()!='1' or cold_step('verify-root','shell','id','-u').strip()!='0':
+        qemu=cold_step('verify-qemu','shell','getprop','ro.kernel.qemu').strip()=='1'
+        rooted=cold_step('verify-root','shell','id','-u').strip()=='0'
+        print(f'Cold process scope guards: qemu={qemu}, root={rooted}',flush=True)
+        if not qemu or not rooted:
             raise QaBlocked('Cold process signal requires already-rooted disposable emulator')
         pid=str(pids[0])
         package_uid=exact_package_uid(cold_step('verify-package-uid','shell','cmd','package','list','packages','-U','com.zulipmobile'))
         process_uid=exact_process_uid(cold_step('verify-process-uid','shell','cat','/proc/'+pid+'/status'))
         process_name=cold_step('verify-process-name','shell','cat','/proc/'+pid+'/cmdline').split('\x00',1)[0].strip()
-        if package_uid is None or process_uid!=package_uid or process_name!='com.zulipmobile' or app_pids()!=pids:
+        owned=package_uid is not None and process_uid==package_uid
+        named=process_name=='com.zulipmobile'
+        unchanged=app_pids()==pids
+        print(f'Cold process ownership guards: package_uid_observed={package_uid is not None}, uid_match={owned}, name_match={named}, pid_unchanged={unchanged}',flush=True)
+        if not owned or not named or not unchanged:
             raise QaBlocked('Exact app package/process ownership changed before signal')
         print('Cold process prerequisite: already-rooted qemu, exact app PID and matching UID verified',flush=True)
         cold_step('root-exact-app-signal','shell','kill','-9',pid)

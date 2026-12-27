@@ -51,6 +51,15 @@ class AdbRootTest(unittest.TestCase):
     def test_success_without_root_fails_bounded(self): self.run_case('false-success',1,3)
     def test_production_build_denial_fails_immediately(self): self.run_case('denied',1,1)
     def test_production_denial_with_zero_exit(self): self.run_case('denied-zero',1,1)
+    def test_final_reboot_reestablishes_root_before_reverse_or_install(self):
+        runner=Path(__file__).with_name('native_device.sh').read_text()
+        final_boot=runner.rsplit('adbq reboot; boot',1)[1]
+        guard=final_boot.index('getprop ro.kernel.qemu')
+        root=final_boot.index('ensure_adb_root.sh')
+        first_reverse=final_boot.index('adbq reverse tcp:18766')
+        self.assertLess(guard,root)
+        self.assertLess(root,first_reverse)
+
     def test_wrong_device_not_touched(self): self.run_case('closed-root',1,0,'emulator-5558')
 
 if __name__ == '__main__': unittest.main()
