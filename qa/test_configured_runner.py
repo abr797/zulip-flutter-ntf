@@ -70,7 +70,7 @@ class ConfiguredOrderTest(unittest.TestCase):
     def test_reuse_only_identical_source(self):
         argv=['tools/check','--all','--no-pub','analyze','test']
         with redirect_stdout(io.StringIO()), patch.object(runner,'run_original') as run:
-            with patch.object(runner.baseline.fork,'git_text',return_value='acb1b0ca4f23903073736c0476a92463c02f2538'):
+            with patch.object(runner.baseline.fork,'git_text',return_value='bdeb78a89fa2e5091e7794d448d2e76d4b0884ea'):
                 runner.run_configured(argv,Path('.'),{'QA_REUSE_RUN5_FLUTTER':'1'})
             run.assert_not_called()
             with patch.object(runner.baseline.fork,'git_text',return_value='other'):

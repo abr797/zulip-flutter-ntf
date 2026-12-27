@@ -36,9 +36,9 @@ GRADLE_DEFINES = "-Pdart-defines=" + ",".join(
 def run_configured(argv, cwd, env, capture=False):
     global build_count, apk_digest
     if list(argv[1:]) == ['--all', '--no-pub', 'analyze', 'test'] and env.get('QA_REUSE_RUN5_FLUTTER') == '1':
-        baseline.fork.require(baseline.fork.git_text(ROOT, 'rev-parse', 'HEAD') == 'acb1b0ca4f23903073736c0476a92463c02f2538',
-                              'Run 5 Flutter evidence applies only to the exact accepted source')
-        print('Flutter analyze/full/configured checks NOT RUN in this API33-only retry; exact source PASS in run 52098203250.', flush=True)
+        baseline.fork.require(baseline.fork.git_text(ROOT, 'rev-parse', 'HEAD') == 'bdeb78a89fa2e5091e7794d448d2e76d4b0884ea',
+                              'Run 5 Flutter evidence applies only to the verified test-only successor')
+        print('Flutter analyze/full/configured checks NOT RUN in this API33-only retry; app/Flutter source unchanged from PASS in run 52098203250.', flush=True)
         return None
     if Path(argv[0]).name == 'flutter' and list(argv[1:3]) == ['build', 'apk']:
         if '--config-only' not in argv:

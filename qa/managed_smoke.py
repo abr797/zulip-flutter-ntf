@@ -50,11 +50,13 @@ def is_realm_header(node, label):
 def notification_target(candidates, marker, label):
     """Choose the observed notification's actual title/body node, not its parent."""
     matches=[]
+    # Exact bridge wire body contains the sender prefix; native BigText keeps it.
+    accepted={marker, '**QA Sender:** '+marker}
     for node in candidates:
         if node.get('package') != 'com.android.systemui':
             continue
-        direct=node.get('text','') == marker
-        if not direct and marker not in label(node).splitlines():
+        direct=node.get('text','') in accepted
+        if not direct and not accepted.intersection(label(node).splitlines()):
             continue
         bounds=[int(v) for v in re.findall(r'\d+',node.get('bounds',''))]
         if len(bounds)!=4 or bounds[2]<=bounds[0] or bounds[3]<=bounds[1]:
@@ -166,11 +168,16 @@ def main():
         # raw notification, intent or log data.
         try:
             deadline=time.monotonic()+45
+            candidates=[]
             while time.monotonic()<deadline:
-                node=notification_target(g['nodes'](),marker,label)
+                candidates=g['nodes']()
+                node=notification_target(candidates,marker,label)
                 if node is not None: break
                 time.sleep(1)
             else:
+                systemui=[n for n in candidates if n.get('package')=='com.android.systemui']
+                print(f'SystemUI selector diagnostic: nodes={len(systemui)}, '
+                      f'marker_substring_nodes={sum(marker in label(n) for n in systemui)}',flush=True)
                 raise RuntimeError('Exact synthetic SystemUI notification text not observed')
             print('Observed exact SystemUI notification text; class='+str(node.get('class'))+
                   ', clickable='+str(node.get('clickable')),flush=True)

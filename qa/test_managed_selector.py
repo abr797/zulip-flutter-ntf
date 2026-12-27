@@ -37,6 +37,12 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertIsNone(notification_target([self.node('QA bridge 101 10','[1,1][2,2]'),
             self.node('QA bridge 101 1','[0,0][0,0]')],'QA bridge 101 1',label))
 
+    def test_accept_exact_bridge_body_with_sender_prefix(self):
+        marker='QA bridge 101 1'
+        body=self.node('**QA Sender:** '+marker,'[10,40][110,60]')
+        unrelated=self.node('**QA Sender:** QA bridge 101 10','[1,1][2,2]')
+        self.assertIs(notification_target([unrelated,body],marker,label),body)
+
     def test_pending_intent_state_scoped(self):
         rec='NotificationRecord(com.zulipmobile ntf-message:'+('a'*64)+':QA0000000001)\n  contentIntent=PendingIntent{abc}\n'
         self.assertEqual(pending_intent_state(rec,'QA0000000001'),'present')
