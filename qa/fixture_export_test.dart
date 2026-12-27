@@ -2,6 +2,7 @@
 // No production accounts, network, or changes to the APK source.
 import 'dart:convert';
 import 'dart:io';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zulip/api/model/initial_snapshot.dart';
 import 'package:zulip/api/model/model.dart';
@@ -79,10 +80,15 @@ void main() {
 
   testWidgets('raw register payload exposes channel and recent DM in Inbox', (tester) async {
     addTearDown(testBinding.reset);
-    final account = eg.selfAccount;
     final fixture = jsonDecode(File(Platform.environment['QA_FIXTURE_PATH']!).readAsStringSync())
       as Map<String, dynamic>;
     final parsed = InitialSnapshot.fromJson(fixture['register'] as Map<String, dynamic>);
+    // Match the persisted realm metadata populated by the real login flow.
+    // PerAccountStore.fromInitialSnapshot enforces this invariant.
+    final account = eg.selfAccount.copyWith(
+      realmUrl: Uri.parse('http://127.0.0.1:18765'),
+      realmName: Value(parsed.realmName),
+      realmIcon: Value(parsed.realmIconUrl));
     // Regression for run 7: require the actual pinned Inbox to expose both
     // rows from the exact parsed register payload, before building the APK.
     await testBinding.globalStore.add(account, parsed);
