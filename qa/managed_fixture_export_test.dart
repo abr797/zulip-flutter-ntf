@@ -54,13 +54,15 @@ void main() {
       expect(parsed.recentPrivateConversations.single.userIds, [other.userId]);
       expect(parsed.recentPrivateConversations.single.maxMessageId, dm.id);
       expect(parsed.unreadMsgs.count, 2);
-      for (final m in [channelMessage, dm, group, unicodeTopic, emptyTopic, botReply, botRequest]) {
+      // The mixed channel/DM list otherwise infers Object in pinned Dart.
+      final messages = <Message>[channelMessage, dm, group, unicodeTopic, emptyTopic];
+      for (final m in <Message>[...messages, botReply, botRequest]) {
         final wire = jsonDecode(jsonEncode(m.toJson())) as Map<String, dynamic>;
         expect(Message.fromJson(wire).id, m.id);
       }
       return {'login': FetchApiKeyResult(apiKey: account.apiKey, email: account.email,
           userId: account.userId).toJson(), 'register': register,
-        'messages': [channelMessage, dm, group, unicodeTopic, emptyTopic].map((m) => m.toJson()).toList(),
+        'messages': messages.map((m) => m.toJson()).toList(),
         'bot_reply': botReply.toJson(), 'bot_request': botRequest.toJson()};
     }).toList();
     File(Platform.environment['QA_MANAGED_FIXTURE_PATH']!).writeAsStringSync(jsonEncode({
