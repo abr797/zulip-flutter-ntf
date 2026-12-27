@@ -39,6 +39,14 @@ def wait_state(predicate, label, timeout=90):
     raise RuntimeError('Not observed: '+label)
 
 
+def is_realm_header(node, label):
+    # Pinned _MainMenuHeader is a GestureDetector with the realm name and
+    # avatar semantics, not an accessibility button labelled Switch account.
+    return (node.get('package') == 'com.zulipmobile'
+            and node.get('class') == 'android.view.View'
+            and label(node).splitlines()[-1:] == ['QA Managed'])
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixture',type=Path)
@@ -67,7 +75,9 @@ def main():
         tap(button('Log in')); visible('Inbox',90)
 
     def chooser():
-        tap(button('Menu')); tap(button('Switch account')); visible('Choose account')
+        tap(button('Menu'))
+        header=wait_for(lambda n:is_realm_header(n,label),'managed realm header (switch account)')
+        tap(header); visible('Choose account')
 
     foreground_failures=[]
     def wait_foreground(label, timeout=30):

@@ -12,6 +12,7 @@ ROOT = Path(os.environ['QA_EXACT_ROOT']).resolve(strict=True)
 sys.path.insert(0, str(ROOT / 'scripts'))
 import android_baseline as baseline
 from baseline_retry import run_lint
+from foreground_timing_diagnostic import foreground_timing_diagnostic
 
 RUNTIME_DEFINES = (
     '--dart-define=NTF_ZULIP_ORIGIN=https://127.0.0.1:18765',
@@ -59,7 +60,11 @@ def run_configured(argv, cwd, env, capture=False):
         argv = [*argv, *RUNTIME_DEFINES]
     if list(argv[1:]) == ['-q', ':app:lintDebug']:
         # Lint and JVM unit tests have already passed earlier on this tree.
-        result = run_original([argv[0], GRADLE_DEFINES, ':app:assembleDebugAndroidTest'], cwd, env)
+        if env.get('QA_FOREGROUND_TIMING_DIAGNOSTIC') == '1':
+            with foreground_timing_diagnostic(cwd):
+                result = run_original([argv[0], GRADLE_DEFINES, ':app:assembleDebugAndroidTest'], cwd, env)
+        else:
+            result = run_original([argv[0], GRADLE_DEFINES, ':app:assembleDebugAndroidTest'], cwd, env)
     else:
         result = run_original(argv, cwd, env, capture=capture)
     if list(argv[1:]) == ['pub', 'get', '--enforce-lockfile']:
