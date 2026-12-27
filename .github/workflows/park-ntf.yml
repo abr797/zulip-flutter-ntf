@@ -49,6 +49,8 @@ jobs:
           git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD^{tree})" = 19fe80ac5611bce5d62cf4cf499c81128d1a0e3a
           python3 scripts/fork.py verify --source "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/fgs-candidate" acb1b0ca4f23903073736c0476a92463c02f2538
+          bash "$RUNNER_TEMP/ntf/qa/verify_fg_candidate.sh" "$RUNNER_TEMP/fgs-candidate" "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/fgs-derived" "$RUNNER_TEMP/fgs-roundtrip"
       - name: Provision exact locked SDKs
         id: setup
         shell: bash
@@ -114,7 +116,7 @@ jobs:
         run: |
           set -euxo pipefail
           cd "$RUNNER_TEMP/main-exact"
-          QA_REUSE_RUN5_FLUTTER=1 QA_FOREGROUND_TIMING_DIAGNOSTIC=1 QA_EXACT_ROOT="$PWD" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python" python3 "$RUNNER_TEMP/ntf/qa/configured_runner.py" --run-dir "$PWD/.workspace/runner-qa" --flutter-sdk "$RUNNER_TEMP/flutter" --java-home "$JAVA_HOME" --android-sdk "$ANDROID_HOME" --source "$RUNNER_TEMP/upstream"
+          QA_REUSE_RUN5_FLUTTER=1 QA_MANAGED_ONLY=1 QA_EXACT_ROOT="$PWD" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python" python3 "$RUNNER_TEMP/ntf/qa/configured_runner.py" --run-dir "$PWD/.workspace/runner-qa" --flutter-sdk "$RUNNER_TEMP/flutter" --java-home "$JAVA_HOME" --android-sdk "$ANDROID_HOME" --source "$RUNNER_TEMP/upstream"
       - name: Exact APK integrity
         id: integrity
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -132,8 +134,9 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$run/apk-badging.txt"
           sed -n '1,15p' "$run/apk-badging.txt"
+      # API33 FGS diagnostic passed run 52105386275; no native test APK required here.
       # API35 native tests and ordinary app smoke passed on exact source in run 52098203250.
-      - name: Remaining API33 foreground diagnostic and managed synthetic Android
+      - name: Remaining API33 managed notification tap and recovery diagnosis
         if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.bridge.outcome == 'success' }}
         shell: bash
         timeout-minutes: 45

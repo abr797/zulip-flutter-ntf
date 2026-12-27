@@ -60,7 +60,10 @@ def run_configured(argv, cwd, env, capture=False):
         argv = [*argv, *RUNTIME_DEFINES]
     if list(argv[1:]) == ['-q', ':app:lintDebug']:
         # Lint and JVM unit tests have already passed earlier on this tree.
-        if env.get('QA_FOREGROUND_TIMING_DIAGNOSTIC') == '1':
+        if env.get('QA_MANAGED_ONLY') == '1':
+            print('Native instrumentation APK assembly not repeated: managed-only actual follow-up',flush=True)
+            result = None
+        elif env.get('QA_FOREGROUND_TIMING_DIAGNOSTIC') == '1':
             with foreground_timing_diagnostic(cwd):
                 result = run_original([argv[0], GRADLE_DEFINES, ':app:assembleDebugAndroidTest'], cwd, env)
         else:

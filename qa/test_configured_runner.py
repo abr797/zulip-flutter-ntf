@@ -52,6 +52,21 @@ class ConfiguredOrderTest(unittest.TestCase):
         self.assertEqual(self.run_case(),['lint','jvm','app','instrumentation'])
         self.assertEqual(self.run_case('digest'),['lint','jvm','app','instrumentation'])
 
+    def test_managed_only_skips_instrumentation_but_checks_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd=Path(tmp)/'zulip';cwd.mkdir()
+            apk=cwd/'build/app/outputs/flutter-apk/app-debug.apk'
+            apk.parent.mkdir(parents=True)
+            apk.write_bytes(b'synthetic exact app sentinel')
+            import hashlib
+            digest=hashlib.sha256(apk.read_bytes()).hexdigest()
+            with redirect_stdout(io.StringIO()), patch.object(runner,'apk_digest',digest), patch.object(runner,'run_original') as run:
+                runner.run_configured(['gradle','-q',':app:lintDebug'],cwd,{'QA_MANAGED_ONLY':'1'})
+                run.assert_not_called()
+                apk.write_bytes(b'changed test sentinel')
+                with self.assertRaises(runner.baseline.fork.ForkError):
+                    runner.run_configured(['gradle','-q',':app:lintDebug'],cwd,{'QA_MANAGED_ONLY':'1'})
+
     def test_reuse_only_identical_source(self):
         argv=['tools/check','--all','--no-pub','analyze','test']
         with redirect_stdout(io.StringIO()), patch.object(runner,'run_original') as run:

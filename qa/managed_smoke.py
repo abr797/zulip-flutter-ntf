@@ -47,6 +47,33 @@ def is_realm_header(node, label):
             and label(node).splitlines()[-1:] == ['QA Managed'])
 
 
+def notification_target(candidates, marker, label):
+    """Choose the observed notification's actual title/body node, not its parent."""
+    matches=[]
+    for node in candidates:
+        if node.get('package') != 'com.android.systemui':
+            continue
+        direct=node.get('text','') == marker
+        if not direct and marker not in label(node).splitlines():
+            continue
+        bounds=[int(v) for v in re.findall(r'\d+',node.get('bounds',''))]
+        if len(bounds)!=4 or bounds[2]<=bounds[0] or bounds[3]<=bounds[1]:
+            continue
+        area=(bounds[2]-bounds[0])*(bounds[3]-bounds[1])
+        matches.append((not direct,area,node))
+    return min(matches,key=lambda item:item[:2])[2] if matches else None
+
+
+def pending_intent_state(report,event_id):
+    records=re.split(r'(?m)^\s*NotificationRecord\(',report)
+    for record in records[1:]:
+        if not re.search(r'ntf-message:[0-9a-f]{64}:'+re.escape(event_id)+r'\b',record) or 'com.zulipmobile' not in record:
+            continue
+        match=re.search(r'\bcontentIntent\s*=\s*(\S+)',record)
+        return 'unreported' if not match else 'absent' if match[1]=='null' else 'present' if match[1].startswith('PendingIntent') else 'unreported'
+    return 'record_missing'
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixture',type=Path)
@@ -128,16 +155,42 @@ def main():
             raise RuntimeError('Native message priority channel/importance not observed')
         print(f'Observed Android event channel for priority {priority}',flush=True)
 
-    def tap_notification(uid, kind, expected, message_id, *, fresh_read=True):
+    def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id):
         before_serial=control('/stats')['numeric_serial']
         # Open the genuine Android notification shade and tap its visible content.
         adb('shell','cmd','statusbar','expand-notifications')
         marker=f'QA bridge {uid} {kind}'
+        event_ids_before=control('/stats')['numeric_serial']
+        # The unique active notification key for the bridge event is matched by
+        # the caller's exact event id; scan only the matching record, never emit
+        # raw notification, intent or log data.
         try:
-            node=wait_for(lambda n:n.get('package')=='com.android.systemui' and marker in label(n),
-                          f'synthetic system notification account={uid} case={kind}',45)
+            deadline=time.monotonic()+45
+            while time.monotonic()<deadline:
+                node=notification_target(g['nodes'](),marker,label)
+                if node is not None: break
+                time.sleep(1)
+            else:
+                raise RuntimeError('Exact synthetic SystemUI notification text not observed')
+            print('Observed exact SystemUI notification text; class='+str(node.get('class'))+
+                  ', clickable='+str(node.get('clickable')),flush=True)
+            record=adb('shell','dumpsys','notification','--noredact')
+            print('Notification contentIntent state: '+pending_intent_state(record,current_event_id),flush=True)
+            try: before_dispatch=adb('logcat','-d','-b','events',timeout=15)
+            except (OSError, subprocess.SubprocessError): before_dispatch=''
             tap(node)
-            visible(expected,90)
+            # If routing fails, still distinguish OS auto-cancel and numeric
+            # authenticated requests from the merely observed accessibility node.
+            try:
+                visible(expected,90)
+            finally:
+                try: after_dispatch=adb('logcat','-d','-b','events',timeout=15)
+                except (OSError, subprocess.SubprocessError): after_dispatch=''
+                has_dispatch=lambda data: any(current_event_id in line and 'com.zulipmobile' in line
+                    and ('new_intent' in line or 'create_activity' in line) for line in data.splitlines())
+                print('Tap diagnostic: auto_cancel='+str(not notice_keys(current_event_id))+
+                      ', activity_event_correlated='+str(has_dispatch(after_dispatch) and not has_dispatch(before_dispatch))+
+                      ', fresh_numeric_reads='+str(control('/stats')['numeric_serial']-event_ids_before),flush=True)
             def exact_read(state):
                 for read in state['numeric_reads']:
                     if read['serial'] <= before_serial or read['user'] != uid or read['anchor'] != message_id:
@@ -174,13 +227,49 @@ def main():
     wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==4,
                'second account requests once and subscribes after real bridge triple')
     wait_foreground('two managed accounts')
-    # Distinct accounts, real bridge link generation and native notification tap.
-    for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
-        event = publish(uid,kind)
-        wait_notice(event['event_id'], True)
-        verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
-        tap_notification(uid,kind,expected,event['message_id'])
-        wait_notice(event['event_id'], False)
+    def independent_recovery_after_tap_failure():
+        # These checks do not depend on correct navigation. Preserve the tap
+        # failure separately and never credit a tap or dedup from these probes.
+        before=control('/stats')
+        control('/stream-control',{'user':101,'pause':True})
+        try:
+            wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,
+                       'independent outage: first stream stopped, second remains active',30)
+            cached=publish(101,1)
+            if notice_keys(cached['event_id']): raise RuntimeError('Offline notification unexpectedly delivered')
+        finally:
+            control('/stream-control',{'user':101,'pause':False})
+        wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,
+                   'independent HTTPS reconnect',120)
+        wait_notice(cached['event_id'],True)
+        print('Independent cached recovery after transport outage PASS (not tap/dedup evidence)',flush=True)
+        before=control('/stats')
+        adb('shell','am','force-stop','com.zulipmobile')
+        if not re.search(r'\bstopped=true\b',adb('shell','dumpsys','package','com.zulipmobile')):
+            raise RuntimeError('Force-stopped OS state not observed')
+        wait_state(lambda s:s['active']=={'101':0,'102':0},'independent actual force-stop closes both streams',60)
+        queued=publish(102,2)
+        for _ in range(5):
+            if notice_keys(queued['event_id']): raise RuntimeError('Notification displayed while force-stopped')
+            time.sleep(1)
+        adb('shell','am','start','-W','-n',g['APP'])
+        wait_state(lambda s:all(s['subscriptions'][uid]>before['subscriptions'][uid] for uid in ('101','102'))
+                   and s['posts']=={'101':0,'102':1},'independent subscriptions restore without repeat enrollment',120)
+        wait_notice(queued['event_id'],True)
+        print('Independent force-stop/no delivery and cached restoration after reopen PASS (not tap/dedup evidence)',flush=True)
+
+    try:
+        # Distinct accounts, real bridge link generation and native notification tap.
+        for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
+            event = publish(uid,kind)
+            wait_notice(event['event_id'], True)
+            verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
+            tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
+            wait_notice(event['event_id'], False)
+    except (RuntimeError, subprocess.SubprocessError, OSError):
+        print('Managed tap failed; run independent recovery before propagating failure',flush=True)
+        independent_recovery_after_tap_failure()
+        raise
     # Reopen normally after force-stop; both stored enrollments must restore
     # without any repeated enrollment request. This is not a cold tap test.
     before=control('/stats')
@@ -196,7 +285,7 @@ def main():
     wait_state(lambda s: all(s['subscriptions'][uid]>before['subscriptions'][uid] for uid in ('101','102'))
                and s['posts']=={'101':0,'102':1},'both subscriptions restore without enrollment DM',120)
     wait_notice(queued['event_id'],True)
-    tap_notification(102,2,'QA DM 102',queued['message_id'],fresh_read=True)
+    tap_notification(102,2,'QA DM 102',queued['message_id'],fresh_read=True,current_event_id=queued['event_id'])
     wait_notice(queued['event_id'],False)
     print('Managed two-account enrollment, real force-stop and cached recovery after reopen PASS',flush=True)
 
@@ -204,7 +293,7 @@ def main():
     # while the other stays connected. Publish into the synthetic ntfy cache.
     event=publish(102,2)
     wait_notice(event['event_id'],True)
-    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=False)
+    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
     wait_notice(event['event_id'],False)
     before=control('/stats')
     control('/stream-control',{'user':101,'pause':True})
@@ -216,7 +305,7 @@ def main():
         control('/stream-control',{'user':101,'pause':False})
     wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,'subscription restored after transport outage',120)
     wait_notice(event['event_id'],True)
-    tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False)
+    tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
     wait_notice(event['event_id'],False)
     replay=control('/replay',{'user':101,'event_id':event['event_id']})
     if not replay['ok'] or replay['queued']<1: raise RuntimeError('Replay not enqueued on an active connection')
@@ -227,7 +316,7 @@ def main():
         time.sleep(1)
     sentinel=publish(101,2)
     wait_notice(sentinel['event_id'],True)
-    tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False)
+    tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False,current_event_id=sentinel['event_id'])
     wait_notice(sentinel['event_id'],False)
     if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced by next live delivery')
     print('Managed transport interruption, cached recovery, same-ID replay and fresh sentinel PASS',flush=True)
@@ -261,7 +350,7 @@ def main():
     wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1,'both subscriptions after permission regrant',120)
     event=publish(101,1)
     wait_notice(event['event_id'],True)
-    tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False)
+    tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
     wait_notice(event['event_id'],False)
     print('Managed Android permission revoke/regrant and fresh delivery PASS',flush=True)
 
@@ -287,7 +376,7 @@ def main():
         adb('shell','input','keyevent','KEYCODE_WAKEUP')
         adb('shell','wm','dismiss-keyguard')
         adb('shell','svc','power','stayon','true')
-    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=False)
+    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
     wait_notice(event['event_id'],False)
 
     # Clear one account's open activity from the foreground and check that a
@@ -310,7 +399,7 @@ def main():
         for line in report.splitlines())
     event=publish(101,3)
     wait_notice(event['event_id'],True)
-    tap_notification(101,3,'QA group 101',event['message_id'],fresh_read=cold_activity)
+    tap_notification(101,3,'QA group 101',event['message_id'],fresh_read=cold_activity,current_event_id=event['event_id'])
     wait_notice(event['event_id'],False)
     print('Real notification reopened app from background; launcher observed='+str(launcher)+'; cold Activity observed='+str(cold_activity),flush=True)
 
@@ -330,7 +419,7 @@ def main():
     for _ in range(5):
         if notice_keys(dropped['event_id']): raise RuntimeError('Uncached missed event unexpectedly delivered')
         time.sleep(1)
-    tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False)
+    tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False,current_event_id=sentinel['event_id'])
     wait_notice(sentinel['event_id'],False)
     print('Uncached outage loss and fresh live recovery observed',flush=True)
 
@@ -442,7 +531,7 @@ def main():
     if len(match)!=1 or match[0] in keys.values() or set(encrypted_files(match[0]))!={'ntf','ntf-delivery'}:
         raise RuntimeError('Re-login did not create an isolated account lifetime')
     if notice_keys(outstanding[101]['event_id']) or notice_keys(offline['event_id']): raise RuntimeError('Logged-out notification reappeared')
-    tap_notification(101,1,'QA channel 101',fresh['message_id'],fresh_read=True)
+    tap_notification(101,1,'QA channel 101',fresh['message_id'],fresh_read=True,current_event_id=fresh['event_id'])
     print('Real logout/re-login, account lifetime/ciphertext/checkpoint and other account isolation PASS',flush=True)
 
     # Check only counts of exact ephemeral topic/ntfy URL canaries in captured
