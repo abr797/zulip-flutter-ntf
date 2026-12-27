@@ -11,20 +11,63 @@ import '../api/route/messages.dart';
 import '../model/binding.dart';
 import '../model/narrow.dart';
 import '../model/store.dart';
+import '../notifications/android_display.dart';
 import 'enrollment.dart';
 import 'native.dart';
 
-/// Applies to only one configured Android deployment; no runtime user settings.
-bool ntfManages(Account account) => defaultTargetPlatform == TargetPlatform.android
-  && (NtfDeployment.configured?.manages(account.realmUrl, account.userId) ?? false);
+/// Every Android HTTPS account may discover the bot, but only the native
+/// durable activation record makes it managed (including in a cold isolate).
+bool get ntfEnabled => defaultTargetPlatform == TargetPlatform.android;
 
-bool get ntfConfigured => defaultTargetPlatform == TargetPlatform.android
-  && NtfDeployment.configured != null;
+bool ntfEligible(Account account) => ntfEnabled
+  && account.realmUrl.scheme == 'https' && account.userId > 0;
 
-/// Suppress unstructured responses only for the configured realm.
-String ntfSafeDiagnostic(Object value, Uri realm) => ntfConfigured
-    && realm.origin == NtfDeployment.configured!.realmOrigin
+Future<bool> ntfManages(Account account) async {
+  if (!ntfEligible(account) || NtfAccounts._earlyRemoving.contains(account.id)) return false;
+  try {
+    return await ZulipBinding.instance.ntfNative.managed(_accountKey(account));
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Recheck the exact local lifetime, not just the realm/user, after async
+/// notification preparation. Logout can have started before its DB deletion.
+Future<bool> ntfOrdinaryDisplayAllowed(Account account) async {
+  final store = await ZulipBinding.instance.getGlobalStore();
+  Future<bool> live() async => store.getAccount(account.id) != null
+    && !NtfAccounts._earlyRemoving.contains(account.id) && await store.accountExists(account.id);
+  try {
+    if (!await live()) return false;
+    if (ntfEligible(account)
+        && !await ZulipBinding.instance.ntfNative.ordinaryAllowed(_accountKey(account))) {
+      return false;
+    }
+    return await live();
+  } catch (_) {
+    // Never display for a lifetime whose existence cannot be confirmed.
+    return false;
+  }
+}
+
+/// The bot reply can arrive before discovery; redact on all Android accounts.
+String ntfSafeDiagnostic(Object value, Uri realm) => ntfEnabled
   ? value.runtimeType.toString() : value.toString();
+
+/// Only an active generic, non-system bot from the authenticated realm catalog.
+/// Name is discovery, not proof of bridge ownership.
+int? resolveNtfBot(Iterable<User> users, int selfId, {required UserRole selfRole}) {
+  // Zulip's pinned permission model guarantees all-user access to members
+  // and above. Never interpret a partial guest directory as an exhaustive list.
+  if (selfRole == UserRole.unknown || !selfRole.isAtLeast(UserRole.member)) {
+    throw StateError('NTF catalog completeness unknown');
+  }
+  // Zulip's generic bot type is 1.
+  final matches = users.where((u) => u.fullName == 'ntfy4zulip'
+    && u.isActive && u.isBot && !u.isSystemBot && u.botType == 1
+    && u.userId > 0 && u.userId != selfId);
+  return matches.length == 1 ? matches.single.userId : null;
+}
 
 /// Origin + self user ID scope, plus this local account's lifetime (AUTOINCREMENT).
 /// A re-login after a failed deletion must not reuse orphaned ciphertext.
@@ -33,15 +76,14 @@ String _accountKey(Account account) => sha256.convert(utf8.encode(jsonEncode([
 ]))).toString();
 
 /// Single coordinator in the main UI isolate, not FCM's background isolate.
-/// All configured accounts remain subscribed irrespective of the selected chat.
+/// All enrolled accounts remain subscribed irrespective of the selected chat.
 class NtfAccounts {
   static NtfAccounts? _instance;
   static bool _starting = false;
   static final Set<int> _earlyRemoving = {};
-  static final Set<String> _failedCleanup = {};
+  static final Map<int, Object> _restoring = {};
 
   final GlobalStore _store;
-  final NtfDeployment _deployment;
   final NtfNative _native;
   final Map<int, _NtfAccountTask> _tasks = {};
   final Set<int> _removing;
@@ -49,10 +91,8 @@ class NtfAccounts {
   bool _initialized = false;
   StreamSubscription<AppLifecycleState>? _lifecycle;
 
-  NtfAccounts(this._store, this._deployment, this._native, {Set<int>? removing})
+  NtfAccounts(this._store, this._native, {Set<int>? removing})
     : _removing = removing ?? {};
-
-  bool _manages(Account account) => _deployment.manages(account.realmUrl, account.userId);
 
   @visibleForTesting
   static void debugReset() {
@@ -60,16 +100,15 @@ class NtfAccounts {
     _instance?.close();
     _instance = null;
     _earlyRemoving.clear();
-    _failedCleanup.clear();
+    _restoring.clear();
   }
 
   static Future<void> start() async {
-    if (!ntfConfigured || _starting || _instance != null) return;
+    if (!ntfEnabled || _starting || _instance != null) return;
     _starting = true;
     try {
       final store = await ZulipBinding.instance.getGlobalStore();
-      final manager = NtfAccounts(store, NtfDeployment.configured!,
-        ZulipBinding.instance.ntfNative, removing: _earlyRemoving);
+      final manager = NtfAccounts(store, ZulipBinding.instance.ntfNative, removing: _earlyRemoving);
       // Publish before the async prune, so logout can cancel even during startup.
       _instance = manager;
       await manager.initialize();
@@ -84,7 +123,7 @@ class NtfAccounts {
 
   Future<void> initialize() async {
     try {
-      await _native.prune(_store.accounts.where(_manages).map(_accountKey).toList());
+      await _native.prune(_store.accounts.where(ntfEligible).map(_accountKey).toList());
     } catch (_) {
       // An orphan must not block other accounts; their secure reads fail closed.
     }
@@ -105,10 +144,10 @@ class NtfAccounts {
 
   /// Resolve only a currently present, managed account of this exact lifetime.
   /// A pending tap from before logout must not route to a later re-login.
-  static Account? accountForTap(GlobalStore store, String key) {
-    for (final account in store.accounts) {
-      if (ntfManages(account) && !_earlyRemoving.contains(account.id)
-          && _accountKey(account) == key) {
+  static Future<Account?> accountForTap(GlobalStore store, String key) async {
+    for (final account in store.accounts.toList()) {
+      if (_accountKey(account) == key && await ntfManages(account)
+          && store.getAccount(account.id) != null && !_earlyRemoving.contains(account.id)) {
         return account;
       }
     }
@@ -117,37 +156,50 @@ class NtfAccounts {
 
   /// Stop sending and showing before DB removal, even during startup.
   static Future<void> beforeRemove(Account account) async {
-    if (!ntfManages(account)) return;
+    if (!ntfEligible(account)) return;
     _earlyRemoving.add(account.id);
+    _restoring.remove(account.id);
     final key = _accountKey(account);
     final manager = _instance;
     try {
       if (manager != null) {
         await manager.prepareRemoval(account);
       } else {
-        await ZulipBinding.instance.ntfNative.remove(key);
+        await ZulipBinding.instance.ntfNative.prepareRemove(key);
       }
     } catch (_) {
-      _failedCleanup.add(key);
+      // Final cleanup is attempted after DB deletion even if suspension failed.
     }
   }
 
-  /// If the DB removal failed the account is still live; restore enrollment.
-  static void removalFailed(Account account) {
-    if (!ntfManages(account)) return;
+  /// Keep the original pin/cooldown for a surviving account lifetime. Retry a
+  /// failed native restoration only until a subsequent logout starts.
+  static Future<void> removalFailed(Account account) async {
+    if (!ntfEligible(account)) return;
+    final token = Object();
+    _restoring[account.id] = token;
+    await _restore(account, token);
+  }
+
+  static Future<void> _restore(Account account, Object token) async {
+    if (_restoring[account.id] != token) return;
+    try {
+      await ZulipBinding.instance.ntfNative.restore(_accountKey(account));
+    } catch (_) {
+      Timer(const Duration(minutes: 1), () { unawaited(_restore(account, token)); });
+      return;
+    }
+    if (_restoring[account.id] != token) return;
+    _restoring.remove(account.id);
     _earlyRemoving.remove(account.id);
-    _failedCleanup.remove(_accountKey(account));
+    _instance?._removing.remove(account.id);
     _instance?._sync();
   }
 
-  /// A failed native cleanup must not prevent logout or leave an orphan until
-  /// restart. Retry only after DB removal, never against a surviving account.
-  static void afterRemove(Account account) {
-    if (!ntfManages(account)) return;
-    final key = _accountKey(account);
-    if (_failedCleanup.remove(key)) {
-      unawaited(_retryCleanup(ZulipBinding.instance.ntfNative, key));
-    }
+  /// Erase secrets only once the DB deletion of the lifetime is confirmed.
+  static Future<void> afterRemove(Account account) async {
+    if (!ntfEligible(account)) return;
+    await _retryCleanup(ZulipBinding.instance.ntfNative, _accountKey(account));
   }
 
   static Future<void> _retryCleanup(NtfNative native, String key) async {
@@ -162,12 +214,12 @@ class NtfAccounts {
   Future<void> prepareRemoval(Account account) async {
     _removing.add(account.id);
     _tasks.remove(account.id)?.cancel();
-    await _native.remove(_accountKey(account));
+    await _native.prepareRemove(_accountKey(account));
   }
 
   void _sync() {
     if (_closed || !_initialized) return;
-    final accounts = _store.accounts.where(_manages).toList();
+    final accounts = _store.accounts.where(ntfEligible).toList();
     final liveIds = accounts.map((a) => a.id).toSet();
     _removing.retainAll(liveIds);
     for (final id in _tasks.keys.toList()) {
@@ -179,7 +231,7 @@ class NtfAccounts {
     }
     for (final account in accounts) {
       if (_removing.contains(account.id) || _tasks.containsKey(account.id)) continue;
-      final task = _NtfAccountTask(_store, account, _deployment, _native);
+      final task = _NtfAccountTask(_store, account, _native);
       _tasks[account.id] = task;
       task.start();
     }
@@ -200,20 +252,17 @@ class NtfAccounts {
 class _NtfAccountTask implements NtfEnrollmentPort {
   final GlobalStore store;
   final Account account;
-  final NtfDeployment deployment;
   final NtfNative native;
   late final String key = _accountKey(account);
-  late final NtfEnrollment _enrollment = NtfEnrollment(deployment, this,
+  late final NtfEnrollment _enrollment = NtfEnrollment(this,
     nowSeconds: () => ZulipBinding.instance.utcNow().millisecondsSinceEpoch ~/ 1000);
-  late final DmNarrow _dm = DmNarrow.withUser(deployment.botId, selfUserId: account.userId);
 
   bool _closed = false;
   int _checks = 0;
   bool _inProgress = false;
   Timer? _timer;
-  ApiConnection? _connection;
 
-  _NtfAccountTask(this.store, this.account, this.deployment, this.native);
+  _NtfAccountTask(this.store, this.account, this.native);
 
   void start() {
     if (_closed || _inProgress) return;
@@ -224,10 +273,11 @@ class _NtfAccountTask implements NtfEnrollmentPort {
 
   Future<void> _try() async {
     final activated = await _enrollment.tryOnce();
+    if (!_closed) unawaited(store.perAccountSync(account.id)?.pushDevices.refreshNtfPolicy());
     _inProgress = false;
-    if (!_closed && !activated) {
+    if (!_closed) {
       // Fast initial wait for the bot's three messages, then slow polling.
-      final delay = ++_checks <= 6 ? const Duration(seconds: 5)
+      final delay = !activated && ++_checks <= 6 ? const Duration(seconds: 5)
         : const Duration(minutes: 1);
       _timer = Timer(delay, start);
     }
@@ -238,25 +288,17 @@ class _NtfAccountTask implements NtfEnrollmentPort {
     _closed = true;
     _enrollment.cancel();
     _timer?.cancel();
-    _connection?.close();
-    _connection = null;
   }
 
   Future<T> _usingConnection<T>(Future<T> Function(ApiConnection) operation) async {
     final current = store.getAccount(account.id);
-    if (_closed || current == null || !deployment.manages(current.realmUrl, current.userId)) {
+    if (_closed || current == null || !ntfEligible(current)) {
       throw StateError('NTF account no longer eligible');
     }
-    final connection = store.apiConnectionFromAccount(current);
-    _connection = connection;
-    try {
-      return await operation(connection);
-    } finally {
-      if (_connection == connection) {
-        _connection = null;
-        connection.close();
-      }
-    }
+    final perAccount = await store.perAccount(account.id).timeout(const Duration(seconds: 30));
+    if (_closed) throw StateError('NTF account closed');
+    // The per-account store owns the authenticated connection and closes it on logout.
+    return await operation(perAccount.connection);
   }
 
   @override
@@ -269,29 +311,58 @@ class _NtfAccountTask implements NtfEnrollmentPort {
   Future<void> write(NtfRecord record) => native.write(key, record.encode());
 
   @override
-  Future<void> activate() => native.activate(key);
+  Future<void> activate() async {
+    final wasManaged = await native.managed(key);
+    if (_closed) return;
+    await native.activate(key);
+    if (!_closed && !wasManaged) {
+      await AndroidNotificationDisplayManager.removeNotificationsForAccount(
+        account.realmUrl, account.userId);
+    }
+  }
 
   @override
-  Future<void> request() => _usingConnection((connection) =>
-    requestNtfEnrollment(connection, _dm));
+  Future<void> invalidate() async {
+    await native.invalidate(key);
+  }
 
   @override
-  Future<String?> findTopic() => _usingConnection((connection) =>
-    findNtfTopicInHistory(connection, _dm, deployment, account.userId,
-      isCancelled: () => _closed));
+  Future<int?> discoverBot() async {
+    if (_closed) throw StateError('NTF account closed');
+    final users = await store.perAccount(account.id).timeout(const Duration(seconds: 30));
+    if (_closed) throw StateError('NTF account closed');
+    return resolveNtfBot(users.allUsers, account.userId, selfRole: users.selfUser.role);
+  }
+
+  DmNarrow _dm(int botId) => DmNarrow.withUser(botId, selfUserId: account.userId);
+
+  @override
+  Future<void> request(int botId) async {
+    if (await discoverBot() != botId) return;
+    await _usingConnection((connection) => requestNtfEnrollment(connection, _dm(botId)));
+  }
+
+  @override
+  Future<NtfSubscription?> findSubscription(int botId) async {
+    final result = await _usingConnection((connection) =>
+      findNtfSubscriptionInHistory(connection, _dm(botId), botId, account.userId,
+        isCancelled: () => _closed));
+    if (_closed || await discoverBot() != botId) return null;
+    return result;
+  }
 }
 
-/// Reuse the authenticated Zulip message routes; never resolve the bot by name.
+/// Reuse the authenticated Zulip message routes; the caller supplies the pinned numeric bot identity.
 Future<void> requestNtfEnrollment(ApiConnection connection, DmNarrow dm) async {
   await sendMessage(connection, destination: dm.destination,
-    content: 'Подключить уведомления Custom Zulip')
+    content: 'Подключить уведомления pulse')
     .timeout(const Duration(seconds: 30));
 }
 
 /// Search newest to oldest in the exact DM, using raw Markdown and retaining the
 /// two-message overlap needed for a triple crossing a page boundary.
-Future<String?> findNtfTopicInHistory(ApiConnection connection, DmNarrow dm,
-    NtfDeployment deployment, int selfId, {required bool Function() isCancelled}) async {
+Future<NtfSubscription?> findNtfSubscriptionInHistory(ApiConnection connection, DmNarrow dm,
+    int botId, int selfId, {required bool Function() isCancelled}) async {
   Anchor anchor = AnchorCode.newest;
   List<NtfBotMessage> overlap = [];
   while (!isCancelled()) {
@@ -307,8 +378,8 @@ Future<String?> findNtfTopicInHistory(ApiConnection connection, DmNarrow dm,
         content: m.content)).toList()
       ..sort((a, b) => a.id.compareTo(b.id));
     final window = [...page, ...overlap];
-    final topic = findNtfTopic(deployment, selfId, window);
-    if (topic != null) return topic;
+    final subscription = findNtfSubscription(botId, selfId, window);
+    if (subscription != null) return subscription;
     if (result.foundOldest) return null;
     if (page.isEmpty) throw StateError('Incomplete NTF history');
     overlap = window.take(2).toList();

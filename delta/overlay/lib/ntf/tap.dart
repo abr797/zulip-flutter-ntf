@@ -33,7 +33,7 @@ String? _decodeComponent(String value) {
 /// Parse the NTF-specific internal Android tap envelope and the exact bridge
 /// narrow-link shapes. Never resolve a channel by name or infer DM participants.
 /// The account and its lifetime are selected from the subscription, not click.
-NtfTapDestination? parseNtfTap(Uri event, GlobalStore store) {
+Future<NtfTapDestination?> parseNtfTap(Uri event, GlobalStore store) async {
   if (event.scheme != 'zulip' || event.authority != 'notification'
       || event.hasFragment) {
     return null;
@@ -41,7 +41,7 @@ NtfTapDestination? parseNtfTap(Uri event, GlobalStore store) {
   try {
     if (event.pathSegments case ['ntf', final key, final id]
         when _matches(_accountScope, key) && _matches(_eventId, id)) {
-      final account = NtfAccounts.accountForTap(store, key);
+      final account = await NtfAccounts.accountForTap(store, key);
       if (account == null) return null;
 
       final params = event.queryParametersAll;

@@ -18,6 +18,11 @@ import java.util.Set;
 public final class NtfHost implements AutoCloseable {
     // Multiple Flutter engines may overlap during detach/reattach.
     private static final Object OPERATIONS = new Object();
+    // Fail open to ordinary FCM in this process after a confirmed revocation,
+    // even if the durable rewrite failed. Retried under the same host lock.
+    // A logout can straddle UI and FCM engines. The DB checks cover process restart.
+    private static final Set<String> REMOVED = new HashSet<>();
+    private static final Set<String> INVALIDATION_PENDING = new HashSet<>();
     private final Context context;
     private final NtfSecureStore store;
     private final MethodChannel channel;
@@ -79,20 +84,67 @@ public final class NtfHost implements AutoCloseable {
             if (!NtfSecureStore.validKey(account)) throw new IllegalArgumentException();
             switch (call.method) {
                 case "read":
+                    if (REMOVED.contains(account)) throw new IllegalStateException();
+                    if (INVALIDATION_PENDING.contains(account)) invalidate(account);
                     result.success(store.read(account));
                     return;
                 case "write":
+                    if (REMOVED.contains(account)) throw new IllegalStateException();
                     String record = call.argument("record");
                     if (record == null) throw new IllegalArgumentException();
+                    if (INVALIDATION_PENDING.contains(account)) invalidate(account);
                     store.write(account, record);
                     break;
+                case "managed":
+                    if (REMOVED.contains(account)) { result.success(false); return; }
+                    String status = store.read(account);
+                    result.success(!INVALIDATION_PENDING.contains(account) && status != null
+                        && NtfEnrollmentRecord.isManaged(JsonParser.parseString(status).getAsJsonObject()));
+                    return;
+                case "ordinaryAllowed":
+                    if (REMOVED.contains(account)) { result.success(false); return; }
+                    try {
+                        String ordinaryStatus = store.read(account);
+                        result.success(INVALIDATION_PENDING.contains(account) || ordinaryStatus == null
+                            || !NtfEnrollmentRecord.isManaged(JsonParser.parseString(ordinaryStatus).getAsJsonObject()));
+                    } catch (Exception ignored) {
+                        result.success(true); // ordinary FCM fallback, DB lifetime still checked
+                    }
+                    return;
+                case "restore":
+                    REMOVED.remove(account);
+                    break;
+                case "invalidate":
+                    if (REMOVED.contains(account)) throw new IllegalStateException();
+                    invalidate(account);
+                    break;
                 case "activate":
+                    if (REMOVED.contains(account)) throw new IllegalStateException();
                     String saved = store.read(account);
-                    if (saved == null) throw new IllegalStateException();
+                    if (saved == null || INVALIDATION_PENDING.contains(account)) throw new IllegalStateException();
                     JsonObject recordJson = JsonParser.parseString(saved).getAsJsonObject();
+                    if (!NtfEnrollmentRecord.validEnrollment(recordJson)) throw new IllegalArgumentException();
                     String base = recordJson.get("baseUrl").getAsString();
                     String topic = recordJson.get("topic").getAsString();
-                    NtfSubscriberService.activate(context, account, base, topic);
+                    boolean alreadyManaged = NtfEnrollmentRecord.isManaged(recordJson);
+                    try {
+                        NtfSubscriberService.activate(context, account, base, topic);
+                        if (!NtfEnrollmentRecord.isManaged(recordJson)) {
+                            recordJson.addProperty("managed", true);
+                            store.write(account, recordJson.toString());
+                        }
+                    } catch (Exception e) {
+                        // A timeout may race actual promotion. Do not leave a
+                        // first-time receiver displaying while ordinary FCM is active.
+                        if (!alreadyManaged) {
+                            NtfSubscriberService.remove(account);
+                            NtfNotifications.removeAccount(context, account);
+                        }
+                        throw e;
+                    }
+                    break;
+                case "prepareRemove":
+                    suspend(account);
                     break;
                 case "remove":
                     remove(account);
@@ -108,7 +160,39 @@ public final class NtfHost implements AutoCloseable {
         }
     }
 
+    /** Keep the pinned bot identity and cooldown, but retire its subscription. */
+    private void invalidate(String account) throws Exception {
+        INVALIDATION_PENDING.add(account);
+        try {
+            String saved = store.read(account);
+            if (saved != null) {
+                JsonObject record = JsonParser.parseString(saved).getAsJsonObject();
+                record.remove("baseUrl");
+                record.remove("topic");
+                record.addProperty("managed", false);
+                store.write(account, record.toString());
+            }
+        } finally {
+            // The host lock serializes status queries with this operation. Even
+            // if disk fails, stop and clear notifications; a later bounded check
+            // retries the durable invalidation and cannot switch to another bot.
+            try { NtfSubscriberService.remove(account); }
+            finally {
+                try { NtfNotifications.removeAccount(context, account); }
+                finally { deliveryStore.remove(account); }
+            }
+        }
+        INVALIDATION_PENDING.remove(account);
+    }
+
+    private void suspend(String account) throws Exception {
+        REMOVED.add(account);
+        NtfSubscriberService.remove(account);
+        NtfNotifications.removeAccount(context, account);
+    }
+
     private void remove(String account) throws Exception {
+        REMOVED.add(account);
         NtfSubscriberService.remove(account);
         try {
             NtfNotifications.removeAccount(context, account);
@@ -116,6 +200,7 @@ public final class NtfHost implements AutoCloseable {
             try { deliveryStore.remove(account); }
             finally { store.remove(account); }
         }
+        INVALIDATION_PENDING.remove(account);
     }
 
     @Override

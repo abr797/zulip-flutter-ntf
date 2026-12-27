@@ -7,7 +7,7 @@ const topic = 'zulip_0123456789abcdefghijklmnopqrstuv';
 const baseUrl = 'https://ntfy.example.invalid';
 const realmUrl = 'https://zulip.example.invalid';
 const now = 1000000;
-final deployment = NtfDeployment.parse(realmUrl, '77', baseUrl)!;
+const subscription = (baseUrl: baseUrl, topic: topic);
 
 NtfBotMessage bot(int id, String content, {int sender = 77,
     List<int> recipients = const [42, 77]}) =>
@@ -21,10 +21,13 @@ List<NtfBotMessage> reply({int start = 1, String url = baseUrl, String token = t
 
 class FakeEnrollmentPort implements NtfEnrollmentPort {
   NtfRecord? saved;
-  String? historyTopic;
+  NtfSubscription? historySubscription;
+  int? discoveredBot = 77;
+  bool discoveryFails = false;
+  int invalidations = 0;
   bool storageFails = false;
   bool writeFails = false;
-  Completer<String?>? waitingHistory;
+  Completer<NtfSubscription?>? waitingHistory;
   int reads = 0;
   int searches = 0;
   int sends = 0;
@@ -43,30 +46,44 @@ class FakeEnrollmentPort implements NtfEnrollmentPort {
   }
 
   @override
-  Future<String?> findTopic() async {
-    searches++;
-    if (waitingHistory != null) return waitingHistory!.future;
-    return historyTopic;
+  Future<int?> discoverBot() async {
+    if (discoveryFails) throw StateError('synthetic catalog failure');
+    return discoveredBot;
   }
 
   @override
-  Future<void> request() async { sends++; }
+  Future<NtfSubscription?> findSubscription(int botId) async {
+    searches++;
+    if (waitingHistory != null) return waitingHistory!.future;
+    return historySubscription;
+  }
 
   @override
-  Future<void> activate() async { starts++; }
+  Future<void> request(int botId) async { sends++; }
+
+  @override
+  Future<void> activate() async {
+    starts++;
+    final r = saved!;
+    saved = NtfRecord(botId: r.botId, baseUrl: r.baseUrl, retryAt: r.retryAt,
+      topic: r.topic, managed: true);
+  }
+
+  @override
+  Future<void> invalidate() async {
+    invalidations++;
+    saved = NtfRecord(botId: saved!.botId, retryAt: saved!.retryAt);
+  }
 }
 
 void main() {
-  test('only trusted HTTPS deployment is enabled', () {
-    expect(deployment.manages(Uri.parse(realmUrl), 42), isTrue);
-    expect(deployment.manages(Uri.parse('https://other.invalid'), 42), isFalse);
-    expect(deployment.manages(Uri.parse(realmUrl), 77), isFalse);
+  test('only safe HTTPS base URLs, including prefix, are accepted', () {
+    expect(ntfHttpsBase('https://another.invalid/prefix/'), 'https://another.invalid/prefix');
     for (final url in ['http://ntfy.example.invalid', 'https://x.invalid/a/../b',
         'https://x.invalid?topic=secret', 'https://user@x.invalid',
-        'https://x.invalid:65536', 'https://x.invalid/%2e']) {
-      expect(NtfDeployment.parse(realmUrl, '77', url), isNull);
+        'https://x.invalid:65536', 'https://x.invalid/%2e', 'https://x.invalid/#a']) {
+      expect(ntfHttpsBase(url), isNull);
     }
-    expect(NtfDeployment.parse(realmUrl, '', baseUrl), isNull);
   });
 
   test('latest complete exact trusted triple, not partial or spoofed', () {
@@ -75,29 +92,29 @@ void main() {
       bot(13, ntfInstructionSent),
       bot(14, baseUrl),
       bot(15, topic, sender: 42),
-      ...reply(start: 16, url: 'https://untrusted.invalid'),
+      ...reply(start: 16, url: 'http://untrusted.invalid'),
       bot(19, ntfInstructionSent),
     ];
-    expect(findNtfTopic(deployment, 42, history), topic);
-    expect(findNtfTopic(deployment, 42, [
+    expect(findNtfSubscription(77, 42, history), subscription);
+    expect(findNtfSubscription(77, 42, [
       bot(1, ntfInstructionSent), bot(2, baseUrl), bot(3, 'short'),
     ]), isNull);
-    expect(findNtfTopic(deployment, 42, [
+    expect(findNtfSubscription(77, 42, [
       bot(1, ntfInstructionSent), bot(2, baseUrl),
       bot(3, topic, recipients: [42, 77, 88]),
     ]), isNull);
-    expect(findNtfTopic(deployment, 42, [
+    expect(findNtfSubscription(77, 42, [
       bot(1, ntfInstructionSent), bot(2, 'something else'),
       bot(3, baseUrl), bot(4, topic),
     ]), isNull);
-    expect(findNtfTopic(deployment, 42, [
+    expect(findNtfSubscription(77, 42, [
       bot(1, ntfInstructionFailed), bot(2, baseUrl), bot(3, topic),
-    ]), topic); // The test push's failure does not invalidate a valid reply.
+    ]), subscription); // The test push's failure does not invalidate a valid reply.
   });
 
   test('pre-existing complete reply activates without a new DM', () async {
-    final port = FakeEnrollmentPort()..historyTopic = topic;
-    final enrollment = NtfEnrollment(deployment, port, nowSeconds: () => now);
+    final port = FakeEnrollmentPort()..historySubscription = subscription;
+    final enrollment = NtfEnrollment(port, nowSeconds: () => now);
     expect(await enrollment.tryOnce(), isTrue);
     expect(port.saved!.topic, topic);
     expect(port.sends, 0);
@@ -106,17 +123,17 @@ void main() {
 
   test('no history requests exactly once across restart and activates on reply', () async {
     final port = FakeEnrollmentPort();
-    final enrollment = NtfEnrollment(deployment, port, nowSeconds: () => now);
+    final enrollment = NtfEnrollment(port, nowSeconds: () => now);
     expect(await enrollment.tryOnce(), isFalse);
     expect(port.sends, 1);
     expect(port.saved!.topic, isNull);
-    final afterRestart = NtfEnrollment(deployment, port, nowSeconds: () => now + 30);
+    final afterRestart = NtfEnrollment(port, nowSeconds: () => now + 30);
     expect(await afterRestart.tryOnce(), isFalse);
     expect(port.sends, 1);
-    port.historyTopic = topic;
+    port.historySubscription = subscription;
     expect(await afterRestart.tryOnce(), isTrue);
     expect(port.starts, 1);
-    final reopened = NtfEnrollment(deployment, port, nowSeconds: () => now + 31);
+    final reopened = NtfEnrollment(port, nowSeconds: () => now + 31);
     final searches = port.searches;
     expect(await reopened.tryOnce(), isTrue);
     expect(port.searches, searches);
@@ -125,45 +142,76 @@ void main() {
 
   test('storage failure blocks both requests and activation', () async {
     final port = FakeEnrollmentPort()..storageFails = true;
-    final enrollment = NtfEnrollment(deployment, port, nowSeconds: () => now);
+    final enrollment = NtfEnrollment(port, nowSeconds: () => now);
     expect(await enrollment.tryOnce(), isFalse);
     expect(port.sends, 0);
     expect(port.starts, 0);
     port.storageFails = false;
     port.writeFails = true;
-    port.historyTopic = topic;
+    port.historySubscription = subscription;
     expect(await enrollment.tryOnce(), isFalse);
     expect(port.starts, 0);
-    port.historyTopic = null;
+    port.historySubscription = null;
     expect(await enrollment.tryOnce(), isFalse);
     expect(port.sends, 0);
   });
 
   test('in-flight guard and cancellation prevent late activation or DM', () async {
-    final port = FakeEnrollmentPort()..waitingHistory = Completer<String?>();
-    final enrollment = NtfEnrollment(deployment, port, nowSeconds: () => now);
+    final port = FakeEnrollmentPort()..waitingHistory = Completer<NtfSubscription?>();
+    final enrollment = NtfEnrollment(port, nowSeconds: () => now);
     final first = enrollment.tryOnce();
     final second = enrollment.tryOnce();
     await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
     expect(port.searches, 1);
     enrollment.cancel();
-    port.waitingHistory!.complete(topic);
+    port.waitingHistory!.complete(subscription);
     expect(await first, isFalse);
     expect(await second, isFalse);
     expect(port.starts, 0);
     expect(port.sends, 0);
+    expect(port.saved!.topic, isNull);
+  });
+
+  test('absent bot will not send or create a pin; replacement cannot take over', () async {
+    final port = FakeEnrollmentPort()..discoveredBot = null;
+    final enrollment = NtfEnrollment(port, nowSeconds: () => now);
+    expect(await enrollment.tryOnce(), isFalse);
     expect(port.saved, isNull);
+    expect(port.sends, 0);
+    port.discoveredBot = 77;
+    port.historySubscription = subscription;
+    expect(await enrollment.tryOnce(), isTrue);
+    port.discoveredBot = 88;
+    expect(await enrollment.tryOnce(), isFalse);
+    expect(port.invalidations, 1);
+    expect(port.saved!.botId, 77);
+    expect(port.saved!.topic, isNull);
+    expect(port.sends, 0);
+    port.discoveredBot = 77;
+    expect(await enrollment.tryOnce(), isTrue);
+  });
+
+  test('transient discovery failure preserves active enrollment', () async {
+    final port = FakeEnrollmentPort()..historySubscription = subscription;
+    final enrollment = NtfEnrollment(port, nowSeconds: () => now);
+    expect(await enrollment.tryOnce(), isTrue);
+    port.discoveryFails = true;
+    expect(await enrollment.tryOnce(), isFalse);
+    expect(port.saved!.managed, isTrue);
+    expect(port.invalidations, 0);
+    expect(port.sends, 0);
   });
 
   test('retry is bounded and invalid stored settings cannot activate', () async {
     final port = FakeEnrollmentPort()
-      ..saved = NtfRecord(botId: 77, baseUrl: 'https://wrong.invalid',
+      ..saved = NtfRecord(botId: 77, baseUrl: 'http://wrong.invalid',
         retryAt: now, topic: topic);
-    final enrollment = NtfEnrollment(deployment, port, nowSeconds: () => now);
+    final enrollment = NtfEnrollment(port, nowSeconds: () => now);
     expect(await enrollment.tryOnce(), isFalse);
     expect(port.starts, 0);
     expect(port.sends, 1);
-    final retry = NtfEnrollment(deployment, port,
+    final retry = NtfEnrollment(port,
       nowSeconds: () => now + NtfEnrollment.retrySeconds);
     expect(await retry.tryOnce(), isFalse);
     expect(port.sends, 2);

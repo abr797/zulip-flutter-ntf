@@ -14,6 +14,7 @@ import 'package:zulip/model/push_device.dart';
 import 'package:zulip/model/store.dart';
 import 'package:zulip/notifications/open.dart';
 import 'package:zulip/ntf/enrollment.dart';
+import 'fake_native.dart';
 import 'package:zulip/ntf/tap.dart';
 import 'package:zulip/widgets/app.dart';
 import 'package:zulip/widgets/message_list.dart';
@@ -37,49 +38,63 @@ Uri eventUrl(Account account, String click) => Uri(
 
 void main() {
   TestZulipBinding.ensureInitialized();
-  final configured = NtfDeployment.configured;
   final user1 = eg.user(userId: 42);
   final user2 = eg.user(userId: 43);
   final first = eg.account(id: 1, realmUrl: Uri.parse(realm), user: user1);
   final second = eg.account(id: 2, realmUrl: Uri.parse(realm), user: user2);
   final other = eg.account(id: 3, realmUrl: Uri.parse('https://other.invalid'), user: user1);
 
-  group('account-scoped NTF tap', skip: configured?.realmOrigin != realm, () {
+  void setManaged(List<Account> accounts) {
+    final native = FakeNative();
+    for (final account in accounts) {
+      native.records[scope(account)] = const NtfRecord(botId: 77,
+        baseUrl: 'https://ntfy.invalid', topic: 'zulip_0123456789abcdefghijklmnopqrstuv',
+        retryAt: 0, managed: true).encode();
+    }
+    testBinding.debugNtfNative = native;
+    addTearDown(() async {
+      testBinding.debugNtfNative = null;
+      await native.changed.close();
+    });
+  }
+
+  group('account-scoped NTF tap', () {
     late GlobalStore store;
 
     setUp(() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       store = eg.globalStore(accounts: [first, second, other]);
+      setManaged([first, second]);
       addTearDown(() {
         store.dispose();
         debugDefaultTargetPlatformOverride = null;
       });
     });
 
-    test('use stable channel ID and Unicode topic, including empty topic', () {
+    test('use stable channel ID and Unicode topic, including empty topic', () async {
       for (final (operand, topic) in [
         ('.C3.BC.20.2F.20.25.28.29.2E', 'ü / %().'),
         ('', ''),
       ]) {
-        final destination = parseNtfTap(eventUrl(second,
-          '$realm/#narrow/channel/3-dev-ops/topic/$operand/near/101'), store)!;
+        final destination = (await parseNtfTap(eventUrl(second,
+          '$realm/#narrow/channel/3-dev-ops/topic/$operand/near/101'), store))!;
         check(destination.account.id).equals(second.id);
         check(destination.narrow).equals(TopicNarrow(3, TopicName(topic)));
         check(destination.messageId).equals(101);
       }
     });
 
-    test('keep full DM membership and target account', () {
+    test('keep full DM membership and target account', () async {
       for (final (operand, ids) in [('43', [43]), ('10,43', [10, 43]), ('10,42,43-group', [10, 42, 43])]) {
-        final destination = parseNtfTap(eventUrl(second,
-          '$realm/#narrow/dm/$operand/near/102'), store)!;
+        final destination = (await parseNtfTap(eventUrl(second,
+          '$realm/#narrow/dm/$operand/near/102'), store))!;
         check(destination.account.id).equals(second.id);
         check(destination.narrow).equals(DmNarrow(allRecipientIds: ids, selfUserId: 43));
         check(destination.messageId).equals(102);
       }
     });
 
-    test('reject wrong origin, incomplete/malformed addressing, stale account and unrelated realm', () {
+    test('reject wrong origin, incomplete/malformed addressing, stale account and unrelated realm', () async {
       for (final click in [
         'http://zulip.example.invalid/#narrow/dm/10,43/near/1',
         'https://other.invalid/#narrow/dm/10,43/near/1',
@@ -100,21 +115,22 @@ void main() {
         'javascript:alert(1)',
         '',
       ]) {
-        check(parseNtfTap(eventUrl(second, click), store)).isNull();
+        check(await parseNtfTap(eventUrl(second, click), store)).isNull();
       }
       final valid = '$realm/#narrow/dm/10,43/near/1';
       final stale = second.copyWith(id: 1002);
-      check(parseNtfTap(eventUrl(stale, valid), store)).isNull();
-      check(parseNtfTap(eventUrl(other, valid), store)).isNull();
-      check(parseNtfTap(eventUrl(second, valid).replace(query: 'click=x&click=y'), store)).isNull();
-      check(parseNtfTap(eventUrl(second, valid).replace(query: ''), store)).isNull();
+      check(await parseNtfTap(eventUrl(stale, valid), store)).isNull();
+      check(await parseNtfTap(eventUrl(other, valid), store)).isNull();
+      check(await parseNtfTap(eventUrl(second, valid).replace(query: 'click=x&click=y'), store)).isNull();
+      check(await parseNtfTap(eventUrl(second, valid).replace(query: ''), store)).isNull();
     });
   });
 
   test('explain request failure for a managed account and numeric anchor',
-    skip: configured?.realmOrigin != realm, () async {
+    () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      setManaged([first]);
       final global = eg.globalStore();
       addTearDown(global.dispose);
       await global.add(first, eg.initialSnapshot(realmUsers: [user1, user2]));
@@ -131,9 +147,9 @@ void main() {
     });
 
   testWidgets('open the correct account and message before navigator ready',
-    skip: configured?.realmOrigin != realm,
     variant: const TargetPlatformVariant({TargetPlatform.android}), (tester) async {
       addTearDown(testBinding.reset);
+      setManaged([first, second]);
       addTearDown(NotificationOpenService.debugReset);
       PushDeviceManager.debugAutoPause = true;
       addTearDown(() => PushDeviceManager.debugAutoPause = false);
@@ -160,9 +176,9 @@ void main() {
     });
 
   testWidgets('explain an inaccessible conversation on a warm tap',
-    skip: configured?.realmOrigin != realm,
     variant: const TargetPlatformVariant({TargetPlatform.android}), (tester) async {
       addTearDown(testBinding.reset);
+      setManaged([first, second]);
       addTearDown(NotificationOpenService.debugReset);
       PushDeviceManager.debugAutoPause = true;
       addTearDown(() => PushDeviceManager.debugAutoPause = false);

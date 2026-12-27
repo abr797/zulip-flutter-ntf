@@ -1,7 +1,16 @@
 diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
-index 25f81589bcf608b6bfca118934d57267901132e8..2b4ca352604b948991da6402564b30e7ca1edbf4 100644
+index 25f81589bcf608b6bfca118934d57267901132e8..4c272ac00b120ff96ebce4f68094f185df8f1c41 100644
 --- a/android/app/build.gradle.kts
 +++ b/android/app/build.gradle.kts
+@@ -34,7 +34,7 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId = "com.zulipmobile"
++        applicationId = "io.github.abr797.pulse"
+         minSdk = 26
+         targetSdk = flutter.targetSdkVersion
+         // These are synced to local.properties from pubspec.yaml by the flutter tool.
 @@ -107,5 +107,8 @@ flutter {
  }
  
@@ -12,10 +21,10 @@ index 25f81589bcf608b6bfca118934d57267901132e8..2b4ca352604b948991da6402564b30e7
      androidTestUtil("androidx.test:orchestrator:1.5.1")
  }
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..e0a565a9f10df81720a71a106b03451cc1e07ada 100644
+index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..66d8fa347681ad7a74055fa605f4901b0258b9ce 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
-@@ -4,6 +4,10 @@
+@@ -4,8 +4,12 @@
         https://developer.android.com/build/manage-manifests#inspect_the_merged_manifest_and_find_conflicts -->
  <manifest xmlns:android="http://schemas.android.com/apk/res/android">
      <uses-permission android:name="android.permission.INTERNET"/>
@@ -24,8 +33,11 @@ index e13630fe7df353ff973b8ecb51e14fbe73e17ed5..e0a565a9f10df81720a71a106b03451c
 +    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
 +    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
      <application
-         android:label="Zulip"
+-        android:label="Zulip"
++        android:label="pulse"
          android:name="${applicationName}"
+         android:icon="@mipmap/ic_launcher"
+         android:allowBackup="false"
 @@ -51,6 +55,14 @@
                  <data android:mimeType="*/*" />
              </intent-filter>
@@ -231,7 +243,7 @@ index fd5ac388a008134921495a0dfbceee73a2409d5e..1c75637c55a199d2783ab7ac13fe9720
    Stopwatch stopwatch() => Stopwatch();
  
 diff --git a/lib/model/message_list.dart b/lib/model/message_list.dart
-index c5c9303897654fab2bd3e18ab4eebd05abd29360..2d6e9644c74937605083662b8bc04989dc62297a 100644
+index c5c9303897654fab2bd3e18ab4eebd05abd29360..d9053ebb7f520f37d9f66e782e9c80e45c199a56 100644
 --- a/lib/model/message_list.dart
 +++ b/lib/model/message_list.dart
 @@ -4,9 +4,11 @@ import 'package:collection/collection.dart';
@@ -292,7 +304,7 @@ index c5c9303897654fab2bd3e18ab4eebd05abd29360..2d6e9644c74937605083662b8bc04989
 +    // Capture before the request: the account may be removed while it is in flight.
 +    final managedNumericAnchor = anchor is NumericAnchor
 +      && (narrow is TopicNarrow || narrow is DmNarrow)
-+      && ntfManages(store.account);
++      && await ntfManages(store.account);
 +    // TODO(#2085): handle request failure for other message-list views.
 +    final GetMessagesResult result;
 +    try {
@@ -314,7 +326,7 @@ index c5c9303897654fab2bd3e18ab4eebd05abd29360..2d6e9644c74937605083662b8bc04989
  
      _oldestFetchedMessageId = result.messages.firstOrNull?.id;
 diff --git a/lib/model/push_device.dart b/lib/model/push_device.dart
-index a20ee9de0b5659338e6cad52877346c62bd3898e..2825118b86c8e45072627c763750772c39670002 100644
+index a20ee9de0b5659338e6cad52877346c62bd3898e..606f016ce798482550b34032f1f6ca4d75f1feca 100644
 --- a/lib/model/push_device.dart
 +++ b/lib/model/push_device.dart
 @@ -11,6 +11,7 @@ import '../api/route/account.dart';
@@ -325,24 +337,148 @@ index a20ee9de0b5659338e6cad52877346c62bd3898e..2825118b86c8e45072627c763750772c
  import 'binding.dart';
  import 'store.dart';
  
-@@ -25,6 +26,7 @@ class PushDeviceManager extends PerAccountStoreBase {
+@@ -24,9 +25,52 @@ class PushDeviceManager extends PerAccountStoreBase {
+     _init();
    }
  
-   void _init() async {
-+    if (ntfManages(account)) return;
-     await _maybeRotatePushKeys();
-     _registerTokenAndSubscribe();
+-  void _init() async {
+-    await _maybeRotatePushKeys();
+-    _registerTokenAndSubscribe();
++  void _init() { unawaited(refreshNtfPolicy()); }
++
++  Future<void>? _policyWork;
++  bool? _managed;
++  Future<void>? _registrationWork;
++
++  /// Reuse this manager when the native durable enrollment changes. Serialize
++  /// transitions with token registration; do not remove a Zulip device/session.
++  Future<void> refreshNtfPolicy() {
++    final previous = _policyWork;
++    final work = _refreshNtfPolicy(previous);
++    _policyWork = work;
++    return work;
++  }
++
++  Future<void> _refreshNtfPolicy(Future<void>? previous) async {
++    if (previous != null) await previous;
++    if (_disposed) return;
++    try {
++      final managed = await ntfManages(account);
++      if (_disposed || _managed == managed) return;
++      if (managed) {
++        NotificationService.instance.token.removeListener(_registerToken);
++        await _registrationWork;
++        if (_disposed) return;
++        final token = NotificationService.instance.token.value;
++        if (account.possibleLegacyPushToken && token != null) {
++          await NotificationService.unregisterToken(connection, token: token);
++          if (!_disposed) {
++            await updateAccount(AccountsCompanion(
++              possibleLegacyPushToken: const drift.Value(false)));
++          }
++        }
++        _managed = true;
++        return;
++      }
++      await _maybeRotatePushKeys();
++      if (_disposed) return;
++      _managed = false;
++      await _registerTokenAndSubscribe();
++    } catch (_) {
++      // Retry the transition on the next bounded enrollment check. Do not poison
++      // the serial queue or log an unstructured server response.
++      _managed = null;
++      NotificationService.instance.token.removeListener(_registerToken);
++    }
    }
-@@ -100,6 +102,7 @@ class PushDeviceManager extends PerAccountStoreBase {
+ 
+   bool _disposed = false;
+@@ -100,6 +144,7 @@ class PushDeviceManager extends PerAccountStoreBase {
    }
  
    Future<void> _maybeRotatePushKeys() async {
-+    if (ntfManages(account)) return;
++    if (await ntfManages(account) || _disposed) return;
      if (!_e2eeAvailable) {
        // Forget any existing push keys.  (It's unlikely any exist,
        // but possible if the server has been downgraded.)
+@@ -115,12 +160,16 @@ class PushDeviceManager extends PerAccountStoreBase {
+   /// Also create on the server a device record (per [Account.deviceId]),
+   /// if we don't have one already.
+   // TODO(#323) track the registerPushDevice/etc request, warn if not succeeding
+-  void _registerTokenAndSubscribe() async {
++  Future<void> _registerTokenAndSubscribe() async {
+     _debugMaybePause();
+     if (_debugRegisterTokenProceed != null) {
+       await _debugRegisterTokenProceed!.future;
+     }
+ 
++    if (_disposed || await ntfManages(account)) {
++      _debugRegisterTokenCompleted?.complete();
++      return;
++    }
+     if (account.deviceId == null
+         && zulipFeatureLevel >= 468) { // TODO(server-12)
+       // We haven't yet managed registerClientDevice for this account. Do it now.
+@@ -134,8 +183,11 @@ class PushDeviceManager extends PerAccountStoreBase {
+       assert(account.deviceId != null);
+     }
+ 
+-    NotificationService.instance.token.addListener(_registerToken);
+-    await _registerToken();
++    if (!_disposed) {
++      NotificationService.instance.token.removeListener(_registerToken);
++      NotificationService.instance.token.addListener(_registerToken);
++      await _registerToken();
++    }
+ 
+     _debugRegisterTokenCompleted?.complete();
+   }
+@@ -188,7 +240,17 @@ class PushDeviceManager extends PerAccountStoreBase {
+     }());
+   }
+ 
+-  Future<void> _registerToken() async {
++  Future<void> _registerToken() {
++    final work = _registerTokenSerial(_registrationWork).catchError((Object _) {
++      _managed = null;
++    });
++    _registrationWork = work;
++    return work;
++  }
++
++  Future<void> _registerTokenSerial(Future<void>? previous) async {
++    if (previous != null) await previous;
++    if (_disposed || await ntfManages(account)) return;
+     if (!_e2eeAvailable) {
+       return _legacyRegisterToken();
+     }
+@@ -262,12 +324,14 @@ class PushDeviceManager extends PerAccountStoreBase {
+       return;
+     }
+ 
++    if (_disposed || await ntfManages(account)) return;
+     try {
+       await registerPushDevice(connection,
+         deviceId: account.deviceId!, key: keyArgs, token: tokenArgs);
+       assert(debugLog('registerPushDevice: success'));
+-    } catch (e) {
+-      // TODO(#1764) handle errors
++    } catch (_) {
++      // Retry after a temporarily failed registration.
++      _managed = null;
+     }
+   }
+ 
+@@ -296,6 +360,7 @@ class PushDeviceManager extends PerAccountStoreBase {
+     await updateAccount(AccountsCompanion(
+       possibleLegacyPushToken: drift.Value(true)));
+ 
++    if (_disposed || await ntfManages(account)) return;
+     switch (defaultTargetPlatform) {
+       case TargetPlatform.android:
+         await addFcmToken(connection, token: token);
 diff --git a/lib/model/store.dart b/lib/model/store.dart
-index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb406226bc43 100644
+index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e9e96c342 100644
 --- a/lib/model/store.dart
 +++ b/lib/model/store.dart
 @@ -21,6 +21,7 @@ import '../api/route/realm.dart';
@@ -353,17 +489,27 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
  import 'actions.dart';
  import 'autocomplete.dart';
  import 'binding.dart';
-@@ -472,13 +473,21 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -323,6 +324,9 @@ abstract class GlobalStore extends ChangeNotifier {
+ 
+   Account? getAccount(int id) => _accounts[id];
+ 
++  /// Check durable lifetime existence; another isolate may have removed it.
++  Future<bool> accountExists(int id) async => getAccount(id) != null;
++
+   Account? get lastVisitedAccount {
+     final id = settings.getInt(IntGlobalSetting.lastVisitedAccountId);
+     if (id == null) return null; // No account has been visited yet.
+@@ -472,13 +476,21 @@ abstract class GlobalStore extends ChangeNotifier {
    /// The account for `accountId` must exist.
    Future<void> removeAccount(int accountId) async {
      assert(_accounts.containsKey(accountId));
 -    await doRemoveAccount(accountId);
 +    final account = getAccount(accountId)!;
-+    if (ntfManages(account)) await NtfAccounts.beforeRemove(account);
++    if (ntfEligible(account)) await NtfAccounts.beforeRemove(account);
 +    try {
 +      await doRemoveAccount(accountId);
 +    } catch (_) {
-+      NtfAccounts.removalFailed(account);
++      await NtfAccounts.removalFailed(account);
 +      rethrow;
 +    }
      if (!_accounts.containsKey(accountId)) return; // Already removed.
@@ -372,21 +518,32 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
      unawaited(_perAccountStoresLoading.remove(accountId));
      pushKeys.removeAccount(accountId);
      notifyListeners();
-+    NtfAccounts.afterRemove(account);
++    await NtfAccounts.afterRemove(account);
    }
  
    /// Remove an account from the underlying data store.
-@@ -1030,7 +1039,8 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1030,7 +1042,8 @@ class PerAccountStore extends PerAccountStoreBase with
          notifyListeners();
  
        case MessageEvent():
 -        assert(debugLog("server event: message ${jsonEncode(event.message.toJson())}"));
-+        assert(debugLog(ntfManages(account) ? "server event: message (content omitted)"
++        assert(debugLog(ntfEnabled ? "server event: message (content omitted)"
 +          : "server event: message ${jsonEncode(event.message.toJson())}"));
          // Assert against malformed events that might be created in test code.
          assert(event.message.matchContent == null);
          assert(event.message.matchTopic == null);
-@@ -1530,7 +1540,7 @@ class UpdateMachine {
+@@ -1411,6 +1424,10 @@ class LiveGlobalStore extends GlobalStore {
+     assert(rowsAffected == 1);
+   }
+ 
++  @override
++  Future<bool> accountExists(int id) async => (await (_db.select(_db.accounts)
++    ..where((a) => a.id.equals(id))).getSingleOrNull()) != null;
++
+   @override
+   Future<void> doRemoveAccount(int accountId) async {
+     final rowsAffected = await (_db.delete(_db.accounts)
+@@ -1530,7 +1547,7 @@ class UpdateMachine {
              // Leave it to [GlobalStore.loadPerAccount].
              rethrow;
            default:
@@ -395,7 +552,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
              // Print stack trace in its own log entry; log entries are truncated
              // at 1 kiB (at least on Android), and stack can be longer than that.
              assert(debugLog('Stack:\n$stackTrace'));
-@@ -1937,7 +1947,7 @@ class UpdateMachine {
+@@ -1937,7 +1954,7 @@ class UpdateMachine {
          Error.throwWithStackTrace(error, stackTrace);
      }
  
@@ -404,7 +561,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
          'Backing off, then will retry…'));
      if (shouldReportToUser) {
        _maybeReportToUserTransientError(error);
-@@ -1973,13 +1983,13 @@ class UpdateMachine {
+@@ -1973,13 +1990,13 @@ class UpdateMachine {
          isUnexpected = false;
  
        case _EventHandlingException(:final cause, :final event):
@@ -421,7 +578,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
          // We can't just continue with the next event, because our state
          // may be garbled due to failing to apply this one (and worse,
          // any invariants that were left in a broken state from where
-@@ -1990,7 +2000,7 @@ class UpdateMachine {
+@@ -1990,7 +2007,7 @@ class UpdateMachine {
          isUnexpected = true;
  
        default:
@@ -430,7 +587,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
          // Print stack trace in its own log entry; log entries are truncated
          // at 1 kiB (at least on Android), and stack can be longer than that.
          assert(debugLog('Stack trace:\n$stackTrace'));
-@@ -2041,7 +2051,7 @@ class UpdateMachine {
+@@ -2041,7 +2058,7 @@ class UpdateMachine {
    }) {
      final zulipLocalizations = GlobalLocalizations.zulipLocalizations;
  
@@ -439,8 +596,62 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..afcb214434e93a90a0c26b2ea216bb40
      if (stackTrace != null) {
        details.write('\nStack:\n$stackTrace');
      }
+diff --git a/lib/notifications/android_display.dart b/lib/notifications/android_display.dart
+index a561d014e3347f87c0f8738f250a947092aeda92..104794089dc9c370e22ec7ccc1f59ed1df88c2f0 100644
+--- a/lib/notifications/android_display.dart
++++ b/lib/notifications/android_display.dart
+@@ -12,6 +12,7 @@ import '../log.dart';
+ import '../model/binding.dart';
+ import '../model/localizations.dart';
+ import '../model/store.dart';
++import '../ntf/accounts.dart';
+ import '../widgets/color.dart';
+ import '../widgets/theme.dart';
+ import 'open.dart';
+@@ -226,7 +227,7 @@ class AndroidNotificationDisplayManager {
+   }
+ 
+   static Future<void> _onNotifPayloadNewMessage(NotifPayloadNewMessage data, Account account) async {
+-    assert(debugLog('notif message content: ${data.content}'));
++    assert(debugLog('notif message content omitted'));
+     assert(account.realmUrl.origin == data.realmUrl.origin
+         && account.userId == data.userId);
+ 
+@@ -298,6 +299,9 @@ class AndroidNotificationDisplayManager {
+     final intentDataUrl = NotificationOpenPayload.fromNotifPayload(data,
+       messageId: firstMessageId).buildNotificationUrl();
+ 
++    // Avatar/channel preparation can yield while enrollment activates. Recheck
++    // durable state immediately before display, including a cold FCM isolate.
++    if (!await ntfOrdinaryDisplayAllowed(account)) return;
+     await _androidHost.notify(
+       id: kNotificationId,
+       tag: conversationKey,
+@@ -341,6 +345,10 @@ class AndroidNotificationDisplayManager {
+       autoCancel: true,
+     );
+ 
++    if (!await ntfOrdinaryDisplayAllowed(account)) {
++      await _androidHost.cancel(tag: conversationKey, id: kNotificationId);
++      return;
++    }
+     await _androidHost.notify(
+       id: kNotificationId,
+       tag: groupKey,
+@@ -359,6 +367,11 @@ class AndroidNotificationDisplayManager {
+       // TODO(android-12): cut this autoCancel workaround
+       autoCancel: true,
+     );
++    // If activation won during either host call, retire this late FCM notice.
++    if (!await ntfOrdinaryDisplayAllowed(account)) {
++      await _androidHost.cancel(tag: conversationKey, id: kNotificationId);
++      await _androidHost.cancel(tag: groupKey, id: kNotificationId);
++    }
+   }
+ 
+   static Future<void> _onNotifPayloadRemove(NotifPayloadRemove data) async {
 diff --git a/lib/notifications/open.dart b/lib/notifications/open.dart
-index c346ccc53f7402a7d56e4f755b9dbe122ba3a5f3..2160d7ab7f76d8cbb3feae1ad6e05999cf749bc5 100644
+index c346ccc53f7402a7d56e4f755b9dbe122ba3a5f3..c7c6d2017d1c575afba20016db769ac271863744 100644
 --- a/lib/notifications/open.dart
 +++ b/lib/notifications/open.dart
 @@ -14,6 +14,7 @@ import '../log.dart';
@@ -466,7 +677,7 @@ index c346ccc53f7402a7d56e4f755b9dbe122ba3a5f3..2160d7ab7f76d8cbb3feae1ad6e05999
      if (account == null) return; // TODO(log)
  
      final currentPageRoute = navStack.currentPageRoute;
-@@ -152,6 +153,27 @@ class NotificationOpenService {
+@@ -152,6 +153,28 @@ class NotificationOpenService {
  
      final url = Uri.tryParse(event.dataUrl);
      if (url == null) return; // TODO(log)
@@ -477,7 +688,8 @@ index c346ccc53f7402a7d56e4f755b9dbe122ba3a5f3..2160d7ab7f76d8cbb3feae1ad6e05999
 +      if (!navigator.mounted) return;
 +      final context = navigator.context;
 +      if (!context.mounted) return;
-+      final destination = parseNtfTap(url, GlobalStoreWidget.of(context));
++      final destination = await parseNtfTap(url, GlobalStoreWidget.of(context));
++      if (!context.mounted) return;
 +      if (destination == null) {
 +        final localizations = ZulipLocalizations.of(context);
 +        showErrorDialog(context: context, title: localizations.errorNotificationOpenTitle);
@@ -495,7 +707,7 @@ index c346ccc53f7402a7d56e4f755b9dbe122ba3a5f3..2160d7ab7f76d8cbb3feae1ad6e05999
  
      NavigatorState navigator = await ZulipApp.navigator;
 diff --git a/lib/notifications/receive.dart b/lib/notifications/receive.dart
-index 516f4568440a15b851507ef20c60204bc9aef5e6..6c6b2036f74bd52b84fe80bff284c5533fd804e7 100644
+index 516f4568440a15b851507ef20c60204bc9aef5e6..8ffa396ec1a0409d4c2a0e1bf1fe7abba6844440 100644
 --- a/lib/notifications/receive.dart
 +++ b/lib/notifications/receive.dart
 @@ -13,6 +13,7 @@ import '../log.dart';
@@ -511,7 +723,7 @@ index 516f4568440a15b851507ef20c60204bc9aef5e6..6c6b2036f74bd52b84fe80bff284c553
  
    static void _onForegroundMessage(FirebaseRemoteMessage message) {
 -    assert(debugLog("notif message: ${message.data}"));
-+    assert(debugLog(ntfConfigured ? "notif message (content omitted)" : "notif message: ${message.data}"));
++    assert(debugLog(ntfEnabled ? "notif message (content omitted)" : "notif message: ${message.data}"));
      _onRemoteMessage(message);
    }
  
@@ -520,38 +732,33 @@ index 516f4568440a15b851507ef20c60204bc9aef5e6..6c6b2036f74bd52b84fe80bff284c553
      _initBackgroundIsolate();
  
 -    assert(debugLog("notif message in background: ${message.data}"));
-+    assert(debugLog(ntfConfigured ? "notif message in background (content omitted)"
++    assert(debugLog(ntfEnabled ? "notif message in background (content omitted)"
 +      : "notif message in background: ${message.data}"));
      _onRemoteMessage(message);
    }
  
-@@ -231,6 +233,8 @@ class NotificationService {
+@@ -231,6 +233,7 @@ class NotificationService {
      if (result == null) return;
  
      final (data, account) = result;
-+    if (ntfManages(account)) return;
-+    if (ntfConfigured) assert(debugLog("notif message: ${message.data}"));
++    if (await ntfManages(account)) return;
      AndroidNotificationDisplayManager.onNotifPayload(data, account);
    }
  
-@@ -249,10 +253,11 @@ class NotificationService {
+@@ -249,7 +252,7 @@ class NotificationService {
      // the unregisterToken request failed previously. It would be annoying
      // to the user if notifications keep showing up after they've logged out.
      // (Also alarming: it suggests the logout didn't fully work.)
 -    if (account == null) {
-+    if (account == null || ntfManages(account)) {
++    if (account == null || await ntfManages(account)) {
        return;
      }
  
-+    if (ntfConfigured) assert(debugLog("notif message: $rawData"));
-     assert(defaultTargetPlatform == TargetPlatform.android);
-     if (account.zulipFeatureLevel >= 468) {
-       // The server is new enough for E2EE notifications, but this is a legacy
-@@ -289,6 +294,7 @@ class NotificationService {
+@@ -289,6 +292,7 @@ class NotificationService {
        return null; // TODO(log)
      }
      final account = globalStore.getAccount(pushKey.accountId)!;
-+    if (ntfManages(account)) return null;
++    if (await ntfManages(account)) return null;
  
      final plaintext = await PushKeyStore.decryptNotification(
        pushKey.pushKey, encryptedData);
@@ -569,8 +776,29 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..796137568d73c50ef17bd17cc9575e9c
      if (!model.fetched) return const Center(child: CircularProgressIndicator());
  
      if (model.items.isEmpty && model.haveNewest && model.haveOldest) {
+diff --git a/test/example_data.dart b/test/example_data.dart
+index 6396fcdb8a43786b0e61bd57f8c5791ab3ddc043..cd87d7cb2ee2a893aea2289e0e3db3e990e1ef6a 100644
+--- a/test/example_data.dart
++++ b/test/example_data.dart
+@@ -292,6 +292,7 @@ User user({
+   String? dateJoined,
+   bool? isActive,
+   bool? isBot,
++  int? botType,
+   int? botOwnerId,
+   UserRole? role,
+   String? avatarUrl,
+@@ -307,7 +308,7 @@ User user({
+     dateJoined: dateJoined ?? '2024-02-24T11:18+00:00',
+     isActive: isActive ?? true,
+     isBot: isBot ?? false,
+-    botType: null,
++    botType: botType,
+     botOwnerId: botOwnerId,
+     role: role ?? UserRole.member,
+     timezone: 'UTC',
 diff --git a/test/model/binding.dart b/test/model/binding.dart
-index a3b7dab37921df0ec3180652b843c3584767105d..65567198387aba98f3243ffd2b30c23576b234b8 100644
+index a3b7dab37921df0ec3180652b843c3584767105d..230512baf0e279ac0d39614f8d52c2e06fe919c9 100644
 --- a/test/model/binding.dart
 +++ b/test/model/binding.dart
 @@ -18,6 +18,7 @@ import 'package:zulip/host/ios_notifications.g.dart';
@@ -596,8 +824,68 @@ index a3b7dab37921df0ec3180652b843c3584767105d..65567198387aba98f3243ffd2b30c235
 +  NtfNative? debugNtfNative;
 +
 +  @override
-+  NtfNative get ntfNative => debugNtfNative!;
++  NtfNative get ntfNative => debugNtfNative ?? const NoNtfNative();
 +
    @override
    Stopwatch stopwatch() => clock.stopwatch();
  
+@@ -1115,3 +1122,28 @@ typedef CopySoundResourceToMediaStoreCall = ({
+   String targetFileDisplayName,
+   String sourceResourceName,
+ });
++
++// Most upstream tests have no custom notification enrollment.
++class NoNtfNative implements NtfNative {
++  const NoNtfNative();
++  @override
++  Future<String?> read(String key) async => null;
++  @override
++  Future<bool> managed(String key) async => false;
++  @override
++  Future<bool> ordinaryAllowed(String key) async => true;
++  @override
++  Future<void> restore(String key) async {}
++  @override
++  Future<void> prepareRemove(String key) async {}
++  @override
++  Future<void> write(String key, String record) async { throw StateError('No NTF fixture'); }
++  @override
++  Future<void> activate(String key) async { throw StateError('No NTF fixture'); }
++  @override
++  Future<void> invalidate(String key) async {}
++  @override
++  Future<void> remove(String key) async {}
++  @override
++  Future<void> prune(List<String> keys) async {}
++}
+diff --git a/test/model/push_device_test.dart b/test/model/push_device_test.dart
+index 0de4672b97a8b96ead34991c970125b822f363a0..30df3195c572c0206801c3f93710929350831f08 100644
+--- a/test/model/push_device_test.dart
++++ b/test/model/push_device_test.dart
+@@ -48,6 +48,8 @@ void main() {
+     store = await testBinding.globalStore.perAccount(eg.selfAccount.id);
+     model = store.pushDevices;
+     connection = store.connection as FakeApiConnection;
++    // Native enrollment policy is asynchronous; wait for initialization to pause.
++    await Future<void>.delayed(Duration.zero);
+   }
+ 
+   group('register device', () {
+@@ -302,6 +304,8 @@ void main() {
+         async.flushMicrotasks();
+         await checkLastRequest(key: key, token: someToken);
+ 
++        // Finish the first response before the serialized refresh.
++        async.elapse(Duration.zero);
+         // If the token subsequently changes, send it again.
+         testBinding.firebaseMessaging.setToken(otherToken);
+         connection.prepare(json: {});
+@@ -388,6 +392,8 @@ void main() {
+         }
+ 
+         if (defaultTargetPlatform == TargetPlatform.android) {
++          // Finish the first response before the serialized refresh.
++          async.elapse(Duration.zero);
+           // If the token subsequently changes, send it again.
+           testBinding.firebaseMessaging.setToken('456def');
+           connection.prepare(json: {});
