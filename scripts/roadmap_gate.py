@@ -63,7 +63,16 @@ def changed(root, sha, parent):
 
 
 def rows_at(root, sha):
-    return parse(git(root, "show", f"{sha}:{ROADMAP}"))
+    text = git(root, "show", f"{sha}:{ROADMAP}")
+    # A single immutable historical commit had an extra Markdown delimiter
+    # inside REL-01 evidence. Its immediate correction did not rewrite history.
+    # Normalize only that exact commit/substring; all other rows remain strict.
+    if sha == "c2934f406bb4586db82ebe0667b5e3e4804e9c3b":
+        broken = "authority. | OWNER 2026-12-27 corrected release outcome:"
+        if text.count(broken) != 1:
+            raise ValueError("Unexpected historical REL-01 text")
+        text = text.replace(broken, "authority. OWNER 2026-12-27 corrected release outcome:")
+    return parse(text)
 
 
 def valid_review(root, sha, parent, paths, subject):

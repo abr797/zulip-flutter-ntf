@@ -1,9 +1,10 @@
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from scripts.roadmap_gate import ROADMAP, MARKER, cycle, docs_only, parse
+from scripts.roadmap_gate import ROADMAP, MARKER, cycle, docs_only, parse, rows_at
 
 
 def roadmap(admission="YES", evidence="approved", dev="DONE"):
@@ -79,6 +80,17 @@ class GateTests(unittest.TestCase):
     def test_invalid_marker(self):
         with self.assertRaises(ValueError):
             parse(roadmap(MARKER, "missing evidence"))
+
+    def test_only_exact_historical_rel01_delimiter_is_normalized(self):
+        malformed = roadmap(evidence="authority. | OWNER 2026-12-27 corrected release outcome:")
+        with patch("scripts.roadmap_gate.git", return_value=malformed):
+            historic = "c2934f406bb4586db82ebe0667b5e3e4804e9c3b"
+            self.assertEqual(rows_at(self.root, historic)["T-01"][2], "YES")
+            with self.assertRaisesRegex(ValueError, "Malformed roadmap row"):
+                rows_at(self.root, "a" * 40)
+        with patch("scripts.roadmap_gate.git", return_value=roadmap()):
+            with self.assertRaisesRegex(ValueError, "Unexpected historical"):
+                rows_at(self.root, historic)
 
     def test_limit_counts_across_tasks(self):
         for i in range(25):
