@@ -52,6 +52,23 @@ class SequentialQaTest(unittest.TestCase):
         self.assertEqual(result,{'navigation':'FAIL','cold':'NOT RUN'})
         self.assertEqual(calls,['navigation'])
 
+    def test_dependent_followups_run_on_same_runner_only_after_both_positive_gates(self):
+        calls=[]
+        def execute(name):
+            calls.append(name)
+            return 3 if name=='dm' else 0
+        with redirect_stdout(io.StringIO()):
+            result=run_suites(['channel','dm','dedup','group'],lambda n:None,execute,lambda n:None,
+                              requirements={'group':('channel','dm')})
+        self.assertEqual(result,{'channel':'PASS','dm':'BLOCKED','dedup':'PASS','group':'NOT RUN'})
+        self.assertEqual(calls,['channel','dm','dedup'])
+        calls.clear()
+        with redirect_stdout(io.StringIO()):
+            result=run_suites(['channel','dm','group'],lambda n:None,lambda n:calls.append(n) or 0,lambda n:None,
+                              requirements={'group':('channel','dm')})
+        self.assertEqual(result,{'channel':'PASS','dm':'PASS','group':'PASS'})
+        self.assertEqual(calls,['channel','dm','group'])
+
     def test_public_cache_only_modules_and_metadata_no_locks_or_secrets(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); src=root/'source'; dst=root/'target'

@@ -85,6 +85,50 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertEqual(managed_smoke.notice_geometry([row,body,other],marker,label,(1080,1920)),
                          ((42,741,1038,1032),(671,867,1006,918),(540,892)))
 
+    def test_collapsed_group_requires_header_expand_before_clicking_child(self):
+        marker='QA bridge 101 1'
+        summary=self.node('', '[42,741][1038,1032]'); summary.set('resource-id',managed_smoke.ROW_ID)
+        child=self.node('', '[42,867][1038,918]'); child.set('resource-id',managed_smoke.ROW_ID); child.set('clickable','false')
+        body=self.node(marker,'[671,867][1006,918]'); body.set('clickable','false'); child.append(body)
+        sibling=self.node('', '[42,939][1038,990]'); sibling.set('resource-id',managed_smoke.ROW_ID); sibling.set('clickable','false')
+        expand=self.node('', '[930,760][1000,812]',desc='Expand'); expand.set('resource-id','android:id/expand_button')
+        summary.extend([expand,child,sibling])
+        candidates=list(summary.iter('node'))
+        self.assertIsNone(managed_smoke.notice_geometry(candidates,marker,label,(1080,1920)))
+        self.assertEqual(managed_smoke.group_expand_geometry(candidates,marker,(1080,1920)),
+                         ((42,741,1038,1032),(42,867,1038,918),(930,760,1000,812),(965,786)))
+        # Compact children can advertise clickable even if the group intercepts.
+        child.set('clickable','true')
+        self.assertIsNone(managed_smoke.notice_geometry(candidates,marker,label,(1080,1920)))
+        self.assertIsNotNone(managed_smoke.group_expand_geometry(candidates,marker,(1080,1920)))
+        expand.set('clickable','false')
+        self.assertIsNone(managed_smoke.notice_geometry(candidates,marker,label,(1080,1920)))
+        self.assertIsNone(managed_smoke.group_expand_geometry(candidates,marker,(1080,1920)))
+        expand.set('clickable','true')
+        expand.set('content-desc','unknown')
+        self.assertIsNone(managed_smoke.notice_geometry(candidates,marker,label,(1080,1920)))
+        expand.set('content-desc','Collapse')
+        self.assertIsNone(managed_smoke.group_expand_geometry(candidates,marker,(1080,1920)))
+        child.set('clickable','true'); child.set('bounds','[42,813][1038,950]'); sibling.set('bounds','[42,955][1038,1030]')
+        body.set('bounds','[150,850][800,900]')
+        self.assertEqual(managed_smoke.notice_geometry(candidates,marker,label,(1080,1920)),
+                         ((42,813,1038,950),(150,850,800,900),(540,875)))
+        self.assertIsNone(managed_smoke.group_expand_geometry(candidates,marker,(1080,1920)))
+
+    def test_clear_all_requires_exact_visible_systemui_footer(self):
+        button=self.node('Clear all','[800,1400][1030,1500]',desc='Clear all notifications')
+        button.set('resource-id','com.android.systemui:id/dismiss_text')
+        self.assertEqual(managed_smoke.clear_all_geometry([button],(1080,1920)),(800,1400,1030,1500))
+        button.set('resource-id','other:id/dismiss_text')
+        self.assertIsNone(managed_smoke.clear_all_geometry([button],(1080,1920)))
+
+    def test_exact_package_process_ownership(self):
+        self.assertEqual(managed_smoke.exact_package_uid('package:com.zulipmobile uid:10123\n'),10123)
+        self.assertIsNone(managed_smoke.exact_package_uid('package:com.zulipmobile.fake uid:10123\n'))
+        self.assertEqual(managed_smoke.exact_process_uid('Name: com.zulipmobile\nUid:\t10123\t10123\t10123\t10123\n'),10123)
+        self.assertIsNone(managed_smoke.exact_process_uid('Uid:\t0\t0\t0\t0\n'))
+        self.assertIsNone(managed_smoke.exact_process_uid('Uid:\t10123\t0\t0\t0\n'))
+
     def test_geometry_rejects_two_separate_exact_markers(self):
         marker='QA bridge 101 1'
         row=self.node('', '[42,741][1038,1032]'); row.set('resource-id',managed_smoke.ROW_ID)
@@ -168,6 +212,21 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertEqual(interaction_delta(old,'\n'.join(fresh),key),
             {'buffer_observed':True,'clicks':1,'stages':[1,2,5],'results':[3],'ignored':0,'unscoped_send_errors':0})
         self.assertEqual(interaction_delta(old,old,key)['clicks'],0)
+
+    def test_expansion_requires_observed_interaction_buffer_and_no_fresh_click(self):
+        key='0|com.zulipmobile|123|ntf-message:synthetic|10001'
+        before='BUFFER NotifInteractionLog'
+        managed_smoke.verify_selection_interactions(before,before,key,True)
+        for unavailable in ('', 'unexpected output'):
+            with self.assertRaises(managed_smoke.QaBlocked):
+                managed_smoke.verify_selection_interactions(before,unavailable,key,True)
+            with self.assertRaises(managed_smoke.QaBlocked):
+                managed_smoke.verify_selection_interactions(unavailable,before,key,True)
+        for click in ('NotificationClicker CLICK '+key,
+                      'NotificationClicker CLICK 0|com.zulipmobile|1|service|10001',
+                      'NotifActivityStarter (1/5) onNotificationClicked: '+key):
+            with self.assertRaises(RuntimeError):
+                managed_smoke.verify_selection_interactions(before,before+'\n'+click,key,True)
 
     def test_interaction_ignore_and_unscoped_send_errors(self):
         key='exact synthetic key'

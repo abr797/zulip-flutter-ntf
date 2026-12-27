@@ -108,36 +108,99 @@ def notification_body(row,marker):
 ROW_ID = 'com.android.systemui:id/expandableNotificationRow'
 
 
-def notice_geometry(candidates, marker, label, size):
-    """Return only a fully visible, unambiguous row/body and safe interior touch."""
-    row=notification_target(candidates,marker,label)
-    if row is None or row.get('resource-id')!=ROW_ID:
-        return None
+def matching_leaf_row(candidates,marker):
     matching=[n for n in candidates if n.get('package')=='com.android.systemui' and n.get('resource-id')==ROW_ID
               and notification_body(n,marker) is not None]
-    # Ignore ancestor group wrappers, but not a second actual matching row.
+    # Compact Android group rows have a summary wrapping individual child
+    # rows. The exact leaf, not the summary, is the intended notification.
     leaves=[n for n in matching if not any(other is not n and other in n.iter('node') for other in matching)]
-    if leaves!=[row]: return None
+    return leaves[0] if len(leaves)==1 else None
+
+
+def contained(inner,outer):
+    return outer[0]<=inner[0]<inner[2]<=outer[2] and outer[1]<=inner[1]<inner[3]<=outer[3]
+
+
+def midpoint(bounds):
+    return (bounds[0]+bounds[2])//2,(bounds[1]+bounds[3])//2
+
+
+def parent_group(candidates,child):
+    parents={n:p for p in candidates for n in p if n.tag=='node'}
+    group=parents.get(child)
+    while group is not None and group.get('resource-id')!=ROW_ID: group=parents.get(group)
+    if group is None: return None,[],parents
+    children=[n for n in group.iter('node') if n is not group and n.get('resource-id')==ROW_ID]
+    buttons=[n for n in group.iter('node') if n.get('package')=='com.android.systemui'
+             and n.get('resource-id') in {'android:id/expand_button','com.android.systemui:id/expand_button'}
+             and not any(n in child_row.iter('node') for child_row in children)]
+    return group,buttons,parents
+
+
+def notice_geometry(candidates, marker, label, size):
+    """Return only a fully visible, unambiguous actionable child row."""
+    row=matching_leaf_row(candidates,marker)
+    if row is None or row.get('clickable')!='true': return None
+    # A compact child can advertise clickable even when its touch is intercepted
+    # by the group summary. Require an observed expanded parent, not that flag.
+    group,buttons,_=parent_group(candidates,row)
+    if group is not None and (len(buttons)!=1 or buttons[0].get('content-desc','').strip()!='Collapse'):
+        return None
     body=notification_body(row,marker)
     if body is None: return None
     outer=tuple(valid_bounds(row)); inner=tuple(valid_bounds(body))
-    width,height=size
-    if not (0<=outer[0]<outer[2]<=width and 0<=outer[1]<outer[3]<=height):
-        return None
-    # The right-hand expand/actions area is not a reliable click target. Use
-    # the row's horizontal midpoint at the exact text body's vertical midpoint.
-    x,y=(outer[0]+outer[2])//2,(inner[1]+inner[3])//2
+    if not contained(outer,(0,0,*size)): return None
+    x,y=midpoint(outer)[0],midpoint(inner)[1]
     for other in candidates:
         if other is row or other.get('package')!='com.android.systemui' or other.get('resource-id')!=ROW_ID:
             continue
-        # A parent group may legitimately contain the exact child row. All
-        # unrelated overlaps are unsafe, including a different silent notice.
-        if row in other.iter('node') or other in row.iter('node'):
-            continue
+        if row in other.iter('node') or other in row.iter('node'): continue
         bounds=valid_bounds(other)
         if bounds and max(outer[0],bounds[0])<min(outer[2],bounds[2]) and max(outer[1],bounds[1])<min(outer[3],bounds[3]):
             return None
     return outer,inner,(x,y)
+
+
+def group_expand_geometry(candidates,marker,size):
+    """Locate only the parent group header's visible Expand affordance."""
+    child=matching_leaf_row(candidates,marker)
+    if child is None: return None
+    group,buttons,parents=parent_group(candidates,child)
+    if group is None or len(buttons)!=1: return None
+    outer=valid_bounds(group); inner=valid_bounds(child)
+    if not outer or not inner or not contained(inner,outer) or not contained(outer,(0,0,*size)): return None
+    children=[n for n in group.iter('node') if n is not group and n.get('resource-id')==ROW_ID]
+    if len(children)<2: return None
+    node=buttons[0]
+    if node.get('content-desc','').strip()!='Expand': return None
+    bounds=valid_bounds(node)
+    if not bounds or not contained(bounds,outer): return None
+    if any((b:=valid_bounds(n)) and max(bounds[0],b[0])<min(bounds[2],b[2]) and max(bounds[1],b[1])<min(bounds[3],b[3]) for n in children): return None
+    # ExpandButton or its header may own the click, not the text itself.
+    action=node
+    while action is not None and action is not group and action.get('clickable')!='true': action=parents.get(action)
+    if action is None or action is group: return None
+    return tuple(outer),tuple(inner),tuple(bounds),midpoint(bounds)
+
+
+def clear_all_geometry(candidates,size):
+    matches=[]
+    for node in candidates:
+        if node.get('package')!='com.android.systemui' or node.get('resource-id')!='com.android.systemui:id/dismiss_text' or node.get('clickable')!='true': continue
+        if node.get('text','').strip()!='Clear all' and node.get('content-desc','').strip() not in {'Clear all','Clear all notifications'}: continue
+        bounds=valid_bounds(node)
+        if bounds and contained(bounds,(0,0,*size)): matches.append(tuple(bounds))
+    return matches[0] if len(matches)==1 else None
+
+
+def exact_package_uid(report):
+    matches=re.findall(r'(?m)^package:com\.zulipmobile uid:(\d+)\s*$',report)
+    return int(matches[0]) if len(matches)==1 and int(matches[0])>=10000 else None
+
+
+def exact_process_uid(report):
+    match=re.search(r'(?m)^Uid:\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$',report)
+    return int(match[1]) if match and len(set(match.groups()))==1 and int(match[1])>=10000 else None
 
 
 def other_click_categories(before,after,key,active_categories):
@@ -204,6 +267,15 @@ def display_size(report):
     width,height=map(int,sizes[-1])
     if width<200 or height<200: raise RuntimeError('Invalid Android display size')
     return width,height
+
+
+def verify_selection_interactions(before,after,key,expanded):
+    """An Expand gesture may never silently replace the click baseline."""
+    trace=interaction_delta(before,after,key)
+    if expanded and ('NotifInteractionLog' not in before or not trace['buffer_observed']):
+        raise QaBlocked('Group expansion interaction buffer unavailable')
+    if trace['clicks'] or trace['stages'] or any(other_click_counts(before,after,key).values()):
+        raise RuntimeError('Group expansion unexpectedly clicked a notification')
 
 
 def pending_activity_state(report,event_id):
@@ -343,28 +415,41 @@ def main():
         adb('shell','cmd','statusbar','expand-notifications')
         time.sleep(1)
 
-    def find_clickable_notice(marker):
-        deadline=time.monotonic()+40
-        candidates=[]; previous=None; reopened=False
+    def find_clickable_notice(marker,event_id):
+        deadline=time.monotonic()+60
+        candidates=[]; previous=None; previous_expand=None; reopened=False; expanded=False
         size=display_size(adb('shell','wm','size'))
+        active=notice_keys(event_id)
+        if len(active)!=1: raise QaBlocked('Exact notification key absent or ambiguous before selection')
         while time.monotonic()<deadline:
             focus=focused_window(adb('shell','dumpsys','window',timeout=15))
             candidates=g['nodes']()
             geometry=notice_geometry(candidates,marker,label,size) if focus=='systemui' else None
             if geometry is not None and geometry==previous:
-                # Both complete snapshots agree. No long dumpsys/logcat step
-                # between final geometry and the actual touch.
                 print(f'Stable SystemUI target: row={geometry[0]}, body={geometry[1]}, touch={geometry[2]}, display={size}',flush=True)
-                return geometry
+                return (*geometry,expanded)
             previous=geometry
-            if focus!='systemui' and not reopened:
+            expand=group_expand_geometry(candidates,marker,size) if focus=='systemui' and geometry is None else None
+            if expand is not None and expand==previous_expand and not expanded:
+                if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui' or notice_keys(event_id)!=active:
+                    raise QaBlocked('Group focus/target key changed before expansion')
+                print(f'Observed compact child in group: summary={expand[0]}, child={expand[1]}, header Expand={expand[2]}',flush=True)
+                adb('shell','input','tap',*map(str,expand[3]))
+                expanded=True; previous=None; previous_expand=None
+                time.sleep(1)
+                if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui' or notice_keys(event_id)!=active:
+                    raise QaBlocked('Group Expand gesture did not retain shade and target')
+                continue
+            previous_expand=expand
+            if focus!='systemui' and not reopened and not expanded:
                 adb('shell','cmd','statusbar','expand-notifications')
                 reopened=True
             time.sleep(0.5)
         systemui=[n for n in candidates if n.get('package')=='com.android.systemui']
         matching=[n for n in systemui if marker in label(n)]
-        rows=[valid_bounds(n) for n in systemui if n.get('resource-id')==ROW_ID]
-        print(f'SystemUI selector diagnostic: focus={focus}, dump={g["last_dump_status"]}, nodes={len(systemui)}, marker_substring_nodes={len(matching)}, row_bounds={rows}',flush=True)
+        rows=[(valid_bounds(n),n.get('clickable')) for n in systemui if n.get('resource-id')==ROW_ID]
+        expansion=[(n.get('resource-id'),n.get('content-desc') if n.get('content-desc') in {'Expand','Collapse'} else 'other',n.get('clickable'),valid_bounds(n)) for n in systemui if n.get('resource-id','').endswith(':id/expand_button')]
+        print(f'SystemUI selector diagnostic: focus={focus}, dump={g["last_dump_status"]}, nodes={len(systemui)}, marker_substring_nodes={len(matching)}, row_bounds_clickable={rows}, expand_buttons={expansion}, group_gesture={expanded}',flush=True)
         raise QaBlocked('Stable, unambiguous exact SystemUI notification target not observed')
 
     def interaction_log():
@@ -403,7 +488,10 @@ def main():
                 categories=active_notice_categories(record,adb('shell','cmd','notification','list').splitlines())
                 # Two successive non-overlapping row snapshots with shade focus
                 # and a visible exact body are required before real input.
-                _,_,point=find_clickable_notice(marker)
+                _,_,point,expanded=find_clickable_notice(marker,current_event_id)
+                # Expansion must not dispatch a notification. Keep the original
+                # baseline through the final tap, including on diagnostic failure.
+                verify_selection_interactions(before_interaction,interaction_log(),keys[0].strip(),expanded)
                 if require_cold and exact_app_pids(adb('shell','ps','-A','-o','PID,NAME')):
                     raise RuntimeError('QA app process exists immediately before cold tap')
                 if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui':
@@ -564,40 +652,32 @@ def main():
         if len(original)!=1:
             raise RuntimeError('Original notification not retained for independent dismissal')
         try:
+            # Clear all is a genuine user dismissal, independent of the grouped
+            # message click boundary. This disposable isolated case has no other
+            # message whose retention is under test.
             open_shade()
-            _,_,point=find_clickable_notice(f'QA bridge {uid} {kind}')
-            # Start on the verified row interior and swipe toward the far edge
-            # from that point, not from a possibly overlapping edge/control.
-            width,_=display_size(adb('shell','wm','size'))
-            x,y=map(str,point)
-            before=set(adb('shell','cmd','notification','list').splitlines())
-            if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui':
-                raise QaBlocked('Shade focus lost before manual dismissal')
-            if notice_keys(event['event_id'])!=original:
-                raise QaBlocked('Exact active notification key changed before manual dismissal')
-            adb('shell','input','swipe',x,y,str(width-2),y,'180')
-            try:
-                wait_notice(event['event_id'],False,timeout=8)
-            except NoticeTimeout:
-                # Real user Clear all is equally a dismissal for dedup. It is
-                # safe only here: this independent synthetic case has no other
-                # notification whose retention is under test.
-                print('Target retained after swipe; trying visible SystemUI Clear all',flush=True)
-                adb('shell','cmd','statusbar','expand-notifications')
-                clear=wait_for(lambda n:n.get('package')=='com.android.systemui' and n.get('clickable')=='true'
-                    and (n.get('text','').strip().casefold()=='clear all' or n.get('content-desc','').strip().casefold()=='clear all'),
-                    'SystemUI Clear all action',25)
-                if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui':
-                    raise QaBlocked('Shade focus lost before Clear all')
-                remaining=notice_keys(event['event_id'])
-                if remaining:
-                    if remaining!=original: raise RuntimeError('Target key changed or duplicated before Clear all')
-                    tap(clear)
-                    wait_notice(event['event_id'],False,timeout=15)
-                else:
-                    print('Delayed swipe removal observed before Clear all; no extra click',flush=True)
-            after=set(adb('shell','cmd','notification','list').splitlines())
-            print(f'Manual dismissal removed {len(before-after)} active notification key(s); target absent',flush=True)
+            size=display_size(adb('shell','wm','size'))
+            previous=None; deadline=time.monotonic()+25
+            while time.monotonic()<deadline:
+                focus=focused_window(adb('shell','dumpsys','window',timeout=15))
+                bounds=clear_all_geometry(g['nodes'](),size) if focus=='systemui' else None
+                if bounds is not None and bounds==previous: break
+                previous=bounds; time.sleep(0.5)
+            else: bounds=None
+            if bounds is not None:
+                if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui' or notice_keys(event['event_id'])!=original:
+                    raise QaBlocked('Exact target/focus changed before Clear all')
+                print(f'Real SystemUI Clear all action bounds={bounds}',flush=True)
+                adb('shell','input','tap',*map(str,midpoint(bounds)))
+            else:
+                # If the footer is not visible, use the actual individually
+                # expanded message row and a real swipe instead.
+                _,_,point,_=find_clickable_notice(f'QA bridge {uid} {kind}',event['event_id'])
+                if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui' or notice_keys(event['event_id'])!=original:
+                    raise QaBlocked('Exact target/focus changed before swipe')
+                x,y=map(str,point)
+                adb('shell','input','swipe',x,y,str(size[0]-2),y,'180')
+            wait_notice(event['event_id'],False,timeout=20)
             print('Actual notification removal observed before replay',flush=True)
         finally:
             adb('shell','cmd','statusbar','collapse')
@@ -818,18 +898,20 @@ def main():
         pids=app_pids()
         if len(pids)!=1: raise QaBlocked('Expected exactly one QA app process before cold tap')
         print('Cold process prerequisite: one exact app PID',flush=True)
-        try:
-            cold_step('run-as-signal','shell','run-as','com.zulipmobile','kill','-9',str(pids[0]))
-        except subprocess.CalledProcessError as error:
-            # A run-as process may be denied signal by SELinux. Only on this
-            # already-rooted disposable emulator, and only for the revalidated
-            # exact package PID, allow root to signal the same process. Never
-            # force-stop or change SELinux/security state to simulate cold start.
-            if adb_failure_kind(error)!='permission-denied': raise
-            if cold_step('verify-qemu','shell','getprop','ro.kernel.qemu').strip()!='1' or cold_step('verify-root','shell','id','-u').strip()!='0':
-                raise QaBlocked('Scoped cold process fallback requires already-rooted disposable emulator')
-            if app_pids()!=pids: raise QaBlocked('Exact app PID changed before signal fallback')
-            cold_step('root-exact-app-signal','shell','kill','-9',str(pids[0]))
+        # #16's exact run-as kill exited 1 without a classifiable reason.
+        # Do not retry that known failing path. This runner already grants root
+        # for disposable TLS provisioning. Use only a verified exact app PID,
+        # package UID, /proc UID/name and emulator, with no force-stop.
+        if cold_step('verify-qemu','shell','getprop','ro.kernel.qemu').strip()!='1' or cold_step('verify-root','shell','id','-u').strip()!='0':
+            raise QaBlocked('Cold process signal requires already-rooted disposable emulator')
+        pid=str(pids[0])
+        package_uid=exact_package_uid(cold_step('verify-package-uid','shell','cmd','package','list','packages','-U','com.zulipmobile'))
+        process_uid=exact_process_uid(cold_step('verify-process-uid','shell','cat','/proc/'+pid+'/status'))
+        process_name=cold_step('verify-process-name','shell','cat','/proc/'+pid+'/cmdline').split('\x00',1)[0].strip()
+        if package_uid is None or process_uid!=package_uid or process_name!='com.zulipmobile' or app_pids()!=pids:
+            raise QaBlocked('Exact app package/process ownership changed before signal')
+        print('Cold process prerequisite: already-rooted qemu, exact app PID and matching UID verified',flush=True)
+        cold_step('root-exact-app-signal','shell','kill','-9',pid)
         print('Cold process signal command exit=0',flush=True)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:

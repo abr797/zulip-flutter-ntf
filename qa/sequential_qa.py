@@ -15,9 +15,12 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
           'cold-activity', 'negative-wrong', 'negative-wrong-account',
           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit')
-# Run #16: isolate SystemUI target geometry, high-priority heads-up, genuine
-# dismissal and cold-process setup. Remaining scenarios require explicit scope.
+# Run #17: prove the group/child activation boundary, then finish the
+# remaining navigation on the same APK only if both positive gates pass.
 DIAGNOSTIC_SUITES = ('positive-channel', 'dedup', 'cold-process', 'positive-dm')
+FOLLOWUP_SUITES = ('positive-group', 'positive-unicode', 'positive-empty', 'cold-activity', 'logout')
+DEFAULT_SUITES = (*DIAGNOSTIC_SUITES, *FOLLOWUP_SUITES)
+DEFAULT_REQUIREMENTS = {name:('positive-channel','positive-dm') for name in FOLLOWUP_SUITES}
 APP = 'com.zulipmobile'
 
 
@@ -40,12 +43,15 @@ def copy_public_modules(source, target):
         copy_dir(top,target/top.name)
 
 
-def run_suites(suites, setup, execute, cleanup, can_start=lambda:True):
+def run_suites(suites, setup, execute, cleanup, can_start=lambda:True, requirements=None):
     results={}
     safe=True
     for name in suites:
         status='NOT RUN'
-        if safe and can_start():
+        unmet=[gate for gate in (requirements or {}).get(name,()) if results.get(gate)!='PASS']
+        if unmet:
+            print(f'QA {name} prerequisite not PASS: '+', '.join(unmet),flush=True)
+        if not unmet and safe and can_start():
             try:
                 setup(name)
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -79,10 +85,12 @@ def main():
     parser.add_argument('qa',type=Path)
     parser.add_argument('bridge_python',type=Path)
     parser.add_argument('serial')
-    parser.add_argument('--suites',nargs='+',choices=ALL_SUITES,default=DIAGNOSTIC_SUITES)
+    parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
     parser.add_argument('--budget-seconds',type=int,default=4800)
     args=parser.parse_args()
-    if args.serial!='emulator-5560' or len(set(args.suites))!=len(args.suites):
+    selected=args.suites or DEFAULT_SUITES
+    requirements=DEFAULT_REQUIREMENTS if args.suites is None else {}
+    if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
     apk=args.run/'zulip/build/app/outputs/flutter-apk/app-debug.apk'
     expected=(args.run/'configured-apk.sha256').read_text().strip()
@@ -168,8 +176,8 @@ def main():
             return False
         return True
 
-    results=run_suites(args.suites,setup,execute,cleanup,can_start)
-    print('QA SELECTED SCOPE: '+', '.join(args.suites),flush=True)
+    results=run_suites(selected,setup,execute,cleanup,can_start,requirements)
+    print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
     print('QA selected-scope exit is not full PARK-NTF acceptance; aggregate with exact prior evidence.',flush=True)
     return 0 if all(status=='PASS' for status in results.values()) else 1
