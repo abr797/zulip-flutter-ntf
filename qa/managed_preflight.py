@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Exercise the exact synthetic managed TLS server and bridge before APK build."""
+import base64
+import json
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# Never emit the ephemeral topic or URL in a traceback.
+sys.excepthook = lambda typ, value, tb: print(
+    f"Managed preflight failed: {typ.__name__} at line {traceback.extract_tb(tb)[-1].lineno}",
+    file=sys.stderr)
+
+fixture, certdir = map(Path, sys.argv[1:])
+raw = json.loads(fixture.read_text())
+realm, ntfy, control = 'https://127.0.0.1:18765', 'https://127.0.0.1:18766', 'http://127.0.0.1:18767'
+context = ssl.create_default_context(cafile=str(certdir / 'ca.pem'))
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+
+
+def request(url, *, auth=None, form=None, body=None, status=200):
+    headers = {}
+    if auth is not None:
+        headers['Authorization'] = auth
+    data = None
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode()
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers['Content-Type'] = 'application/json'
+    req = urllib.request.Request(url, data=data, headers=headers)
+    try:
+        with opener.open(req, timeout=10) as response:
+            assert response.status == status
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        assert error.code == status, 'Unexpected synthetic HTTP status'
+        return json.load(error)
+
+
+def history(auth, uid):
+    query = urllib.parse.urlencode({'narrow':json.dumps([{'operator':'dm','operand':[77,uid]}]),
+        'anchor':'newest','num_before':100,'num_after':0,'apply_markdown':'false'})
+    return request(realm + '/api/v1/messages?' + query, auth=auth)['messages']
+
+
+with (fixture.parent / 'managed-preflight.log').open('w') as log:
+    server = subprocess.Popen([sys.executable, str(Path(__file__).with_name('managed_server.py')),
+        str(fixture), str(certdir/'ca.pem'), str(certdir/'server.pem'), str(certdir/'server.key')],
+        stdout=log, stderr=subprocess.STDOUT)
+    try:
+        for i in range(30):
+            if server.poll() is not None:
+                raise RuntimeError('Synthetic managed server exited during startup')
+            try:
+                state = request(control+'/stats')
+                if state['history_count'] == {'101':3, '102':0}:
+                    break
+            except (OSError, urllib.error.URLError):
+                pass
+            time.sleep(1)
+        else:
+            raise RuntimeError('Synthetic managed server startup or bridge history not confirmed')
+        assert request(realm+'/api/v1/server_settings')['result'] == 'success'
+        request(realm+'/api/v1/register', auth='Basic invalid', form={},status=401)
+        for account in raw['accounts']:
+            login = account['login']; uid = login['user_id']
+            returned = request(realm+'/api/v1/fetch_api_key', form={'username':login['email'],'password':'qa-login-only'})
+            assert returned['user_id'] == uid and returned['api_key'] == login['api_key']
+            auth = 'Basic '+base64.b64encode((login['email']+':'+login['api_key']).encode()).decode()
+            register = request(realm+'/api/v1/register', auth=auth, form={})
+            assert register['unread_msgs']['count'] == 2
+            rows = history(auth,uid)
+            if uid == 102:
+                assert not rows
+                request(realm+'/api/v1/messages',auth=auth,form={'type':'direct','to':json.dumps([77,uid]),'content':'Подключить уведомления Custom Zulip'})
+                rows = history(auth,uid)
+                assert len(rows)==4 and rows[0]['sender_id']==uid
+            else:
+                assert len(rows)==3
+            triple = rows[-3:]
+            assert all(m['sender_id']==77 and {u['id'] for u in m['display_recipient']}=={77,uid} for m in triple)
+            assert triple[1]['content']==ntfy
+            topic = triple[2]['content']
+            with opener.open(ntfy+'/'+topic+'/json?since=none',timeout=10) as stream:
+                assert json.loads(stream.readline())['event']=='open'
+                for kind in range(1,6):
+                    result = request(control+'/publish',body={'user':uid,'kind':kind})
+                    assert result['sent']==1 and result['failed']==0
+                    event = json.loads(stream.readline())
+                    assert event['event']=='message' and event['topic']==topic
+                    assert event['message']==f'**QA Sender:** QA bridge {uid} {kind}'
+                    assert event['click'].startswith(realm+'/#narrow/') and event['click'].endswith('/near/'+str(result['message_id']))
+                    assert event['priority']==({1:2,2:4,3:3,4:2,5:2}[kind])
+            print('Synthetic managed exact bridge and TLS fixture preflight PASS for account',uid,flush=True)
+        assert request(control+'/stats')['posts']=={'101':0,'102':1}
+        print('Managed two-account raw history/request/bridge/TLS preflight PASS (not device evidence)',flush=True)
+    finally:
+        server.terminate()
+        try: server.wait(timeout=10)
+        except subprocess.TimeoutExpired: server.kill(); server.wait(timeout=5)

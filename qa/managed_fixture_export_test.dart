@@ -1,0 +1,71 @@
+// QA-only synthetic account snapshots and messages, exported from pinned constructors.
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zulip/api/model/initial_snapshot.dart';
+import 'package:zulip/api/model/model.dart';
+import 'package:zulip/api/route/account.dart';
+import 'example_data.dart' as eg;
+
+void main() {
+  test('export two managed synthetic accounts', () {
+    final realm = Uri.parse('https://127.0.0.1:18765');
+    final first = eg.user(userId: 101, deliveryEmail: 'qa-first@example.invalid', fullName: 'QA First');
+    final second = eg.user(userId: 102, deliveryEmail: 'qa-second@example.invalid', fullName: 'QA Second');
+    final bot = eg.user(userId: 77, deliveryEmail: 'qa-bot@example.invalid', fullName: 'QA Bot', isBot: true);
+    final other = eg.user(userId: 103, deliveryEmail: 'qa-other@example.invalid', fullName: 'QA Sender');
+    final channel = eg.stream(streamId: 42, name: 'qa-channel', firstMessageId: 201);
+    final settings = eg.serverSettings(realmUrl: realm, realmName: 'QA Managed',
+      realmIcon: realm.resolve('/static/icon.png'), pushNotificationsEnabled: false);
+    final accounts = [first, second].map((self) {
+      final account = eg.account(user: self, apiKey: 'synthetic-api-${self.userId}');
+      final id = self.userId * 100;
+      final channelMessage = eg.streamMessage(id: id + 1, sender: other,
+        stream: channel, topic: 'qa-topic', content: '<p>QA channel ${self.userId}</p>');
+      final dm = eg.dmMessage(id: id + 2, from: other, to: [self],
+        content: '<p>QA DM ${self.userId}</p>');
+      final group = eg.dmMessage(id: id + 3, from: other, to: [first, second],
+        content: '<p>QA group ${self.userId}</p>');
+      final unicodeTopic = eg.streamMessage(id: id + 4, sender: other,
+        stream: channel, topic: 'Темa QA', content: '<p>QA Unicode ${self.userId}</p>');
+      final emptyTopic = eg.streamMessage(id: id + 5, sender: other,
+        stream: channel, topic: '', content: '<p>QA empty ${self.userId}</p>');
+      final botReply = eg.dmMessage(id: id + 80, from: bot, to: [self], content: '<p>placeholder</p>');
+      final botRequest = eg.dmMessage(id: id + 79, from: self, to: [bot], content: '<p>placeholder</p>');
+      final snapshot = eg.initialSnapshot(queueId: 'qa-${self.userId}', realmName: 'QA Managed',
+        realmIconUrl: realm.resolve('/static/icon.png'),
+        serverEmojiDataUrl: realm.resolve('/static/emoji.json'),
+        realmPresenceDisabled: true, realmUsers: [first, second, bot, other],
+        streams: [channel], subscriptions: [eg.subscription(channel)],
+        recentPrivateConversations: [RecentDmConversation(
+          userIds: [other.userId], maxMessageId: dm.id)],
+        unreadMsgs: eg.unreadMsgs(count: 2,
+          channels: [eg.unreadChannelMsgs(topic: 'qa-topic', streamId: 42,
+            unreadMessageIds: [id + 1])],
+          dms: [UnreadDmSnapshot(otherUserId: other.userId, unreadMessageIds: [id + 2])]));
+      final register = jsonDecode(jsonEncode(snapshot.toJson())) as Map<String, dynamic>;
+      for (final item in register['subscriptions'] as List<dynamic>) {
+        final sub = item as Map<String, dynamic>;
+        final color = sub['color'] as int;
+        sub['color'] = '#${(color & 0xffffff).toRadixString(16).padLeft(6, '0')}';
+      }
+      final parsed = InitialSnapshot.fromJson(register);
+      expect(parsed.subscriptions.single.color, snapshot.subscriptions.single.color);
+      expect(parsed.recentPrivateConversations.single.userIds, [other.userId]);
+      expect(parsed.recentPrivateConversations.single.maxMessageId, dm.id);
+      expect(parsed.unreadMsgs.count, 2);
+      for (final m in [channelMessage, dm, group, unicodeTopic, emptyTopic, botReply, botRequest]) {
+        final wire = jsonDecode(jsonEncode(m.toJson())) as Map<String, dynamic>;
+        expect(Message.fromJson(wire).id, m.id);
+      }
+      return {'login': FetchApiKeyResult(apiKey: account.apiKey, email: account.email,
+          userId: account.userId).toJson(), 'register': register,
+        'messages': [channelMessage, dm, group, unicodeTopic, emptyTopic].map((m) => m.toJson()).toList(),
+        'bot_reply': botReply.toJson(), 'bot_request': botRequest.toJson()};
+    }).toList();
+    File(Platform.environment['QA_MANAGED_FIXTURE_PATH']!).writeAsStringSync(jsonEncode({
+      'settings': settings.toJson(), 'accounts': accounts,
+      'emoji': eg.serverEmojiDataPopular.toJson(),
+    }));
+  });
+}

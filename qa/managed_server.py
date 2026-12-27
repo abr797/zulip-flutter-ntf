@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Disposable TLS synthetic Zulip/ntfy endpoints with exact bridge bot and poller.
+
+No real secrets, database, network upstream, or application source modifications.
+This is a synthetic API compatibility fixture, not a real Zulip/ntfy deployment.
+"""
+import argparse
+import asyncio
+import base64
+import copy
+from datetime import datetime, timezone
+import html
+import json
+from pathlib import Path
+import secrets
+import ssl
+import threading
+import time
+
+from aiohttp import web, ClientSession, TCPConnector
+from ntfy4zulip.bot import EnrollmentBot
+from ntfy4zulip.models import NotificationCandidate
+from ntfy4zulip.ntfy import NtfyClient
+from ntfy4zulip.poller import NotificationPoller
+from ntfy4zulip.topics import topic_for_user
+
+ZULIP = 'https://127.0.0.1:18765'
+NTFY = 'https://127.0.0.1:18766'
+PASSWORD = 'qa-login-only'
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')
+
+
+def api(**fields):
+    return web.json_response({'result': 'success', 'msg': '', **fields})
+
+
+def error(status=404):
+    return web.json_response({'result': 'error', 'msg': 'unsupported synthetic request'}, status=status)
+
+
+class Fixture:
+    def __init__(self, data):
+        self.data = data
+        self.accounts = {a['login']['user_id']: a for a in data['accounts']}
+        assert set(self.accounts) == {101, 102}
+        self.secret = secrets.token_urlsafe(32)
+        self.topic_ids = {topic_for_user(uid, self.secret, 'qa'):uid for uid in self.accounts}
+        self.messages = {uid: [] for uid in self.accounts}
+        self.posts = {uid: 0 for uid in self.accounts}
+        self.logins = {uid: 0 for uid in self.accounts}
+        self.subscriptions = {uid: 0 for uid in self.accounts}
+        self.publishes = {uid: 0 for uid in self.accounts}
+        self.active_streams = {uid: set() for uid in self.accounts}
+        self.ntf_history = {uid: [] for uid in self.accounts}
+        self.lock = threading.Lock()
+        self.next_id = 1
+
+    def as_account(self, request):
+        for uid, a in self.accounts.items():
+            value = a['login']['email'] + ':' + a['login']['api_key']
+            if request.headers.get('Authorization') == 'Basic ' + base64.b64encode(value.encode()).decode():
+                return uid
+        return None
+
+    def add_bot_message(self, uid, content):
+        with self.lock:
+            msg = copy.deepcopy(self.accounts[uid]['bot_reply'])
+            msg['id'] += len(self.messages[uid]) + 1
+            msg['content'] = content
+            msg['content_type'] = 'text/x-markdown'
+            self.messages[uid].append(msg)
+        return {'result': 'success'}
+
+    def send_message(self, value):
+        # EnrollmentBot's real sender client contract, backed by synthetic history.
+        recipients = value['to']
+        uid = next(uid for uid, a in self.accounts.items() if recipients == [a['login']['email']])
+        assert value['type'] == 'private'
+        self.add_bot_message(uid, value['content'])
+        return {'result': 'success'}
+
+    async def publish(self, request):
+        value = await request.json()
+        uid = self.topic_ids.get(value.get('topic'))
+        if uid is None or 'message' not in value:
+            return error(400)
+        self.next_id += 1
+        event = {**value, 'event':'message', 'id': f'QA{self.next_id:010d}', 'time':int(time.time())}
+        self.publishes[uid] += 1
+        self.ntf_history[uid].append(event)
+        for queue in self.active_streams[uid]:
+            queue.put_nowait(event)
+        print(f'Observed synthetic bridge publish for account {uid}', flush=True)
+        return web.json_response(event)
+
+    async def stream(self, request):
+        topic = request.match_info['topic']
+        uid = self.topic_ids.get(topic)
+        if uid is None:
+            return error(404)
+        since = request.query.get('since')
+        if since is None:
+            return error(400)
+        queue = asyncio.Queue()
+        self.subscriptions[uid] += 1
+        self.active_streams[uid].add(queue)
+        print(f'Observed synthetic HTTPS subscription for account {uid}', flush=True)
+        history = self.ntf_history[uid]
+        if since.isdigit() and len(since) == 10:
+            for event in history:
+                if event['time'] >= int(since):
+                    queue.put_nowait(event)
+        elif since != 'none':
+            for i, event in enumerate(history):
+                if event['id'] == since:
+                    for later in history[i+1:]:
+                        queue.put_nowait(later)
+                    break
+        response = web.StreamResponse(headers={'Content-Type':'application/x-ndjson'})
+        await response.prepare(request)
+        async def send(value):
+            await response.write(json.dumps(value).encode() + b'\n')
+        try:
+            await send({'event':'open','topic':topic})
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), 15)
+                except TimeoutError:
+                    event = {'event':'keepalive','topic':topic}
+                await send(event)
+        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
+            pass
+        finally:
+            self.active_streams[uid].discard(queue)
+        return response
+
+    async def zulip(self, request):
+        path = request.path
+        print(request.method, path, flush=True)
+        if path == '/api/v1/server_settings': return api(**self.data['settings'])
+        if path == '/static/icon.png': return web.Response(body=PNG, content_type='image/png')
+        if path == '/static/emoji.json': return web.json_response(self.data['emoji'])
+        form = await request.post() if request.method == 'POST' else {}
+        if path == '/api/v1/fetch_api_key':
+            for uid, account in self.accounts.items():
+                if form.get('username') == account['login']['email'] and form.get('password') == PASSWORD:
+                    self.logins[uid] += 1
+                    print(f'Observed real synthetic authentication for account {uid}', flush=True)
+                    return api(**account['login'])
+            return error(401)
+        uid = self.as_account(request)
+        if uid is None: return error(401)
+        account = self.accounts[uid]
+        if path == '/api/v1/register': return api(**account['register'])
+        if path == '/api/v1/events':
+            await asyncio.sleep(2)
+            return api(events=[], queue_id=account['register']['queue_id'])
+        if path == '/api/v1/register_client_device': return api(device_id=uid)
+        if request.method == 'DELETE' and path in {'/api/v1/events','/api/v1/register_client_device'}: return api()
+        if path == '/api/v1/messages/flags': return api(messages=json.loads(form.get('messages','[]')))
+        if path == '/api/v1/messages/flags/narrow': return api(processed_count=0, updated_count=0, found_oldest=True, found_newest=True, first_processed_id=None, last_processed_id=None)
+        if path in {'/api/v1/typing','/api/v1/users/me/typing'}: return api()
+        if path == '/api/v1/messages' and request.method == 'POST':
+            # Exact automatic request only; never simulate auth or infer enrollment.
+            if (form.get('type') != 'direct' or set(json.loads(form.get('to','[]'))) != {77,uid}
+                or form.get('content') != 'Подключить уведомления Custom Zulip'):
+                return error(400)
+            self.posts[uid] += 1
+            msg = copy.deepcopy(account['bot_request'])
+            msg['id'] += len(self.messages[uid])
+            msg['content'] = form['content']
+            msg['content_type'] = 'text/x-markdown'
+            self.messages[uid].append(msg)
+            print(f'Observed real enrollment request for account {uid}', flush=True)
+            await self.bot._handle_dm(message_id=msg['id'], user_id=uid, sender_email=account['login']['email'])
+            return api(id=msg['id'])
+        if path == '/api/v1/messages' and request.method == 'GET':
+            terms = json.loads(request.query.get('narrow','[]'))
+            all_messages = [*account['messages'], *copy.deepcopy(self.messages[uid])]
+            for term in terms:
+                op, operand = term['operator'], term.get('operand')
+                if op in {'dm','pm-with'}:
+                    ids = set(operand if isinstance(operand,list) else [int(i) for i in operand.split(',')]) | {uid}
+                    all_messages = [m for m in all_messages if isinstance(m['display_recipient'], list)
+                                    and {u['id'] for u in m['display_recipient']} == ids]
+                elif op in {'channel','stream'}:
+                    all_messages = [m for m in all_messages if m.get('stream_id') == int(operand)]
+                elif op == 'topic':
+                    all_messages = [m for m in all_messages if m.get('subject') == operand]
+                else: return error(400)
+            all_messages.sort(key=lambda m:m['id'])
+            raw = request.query.get('apply_markdown') == 'false'
+            for m in all_messages:
+                if not raw and m.get('content_type') == 'text/x-markdown':
+                    m['content'] = '<p>' + html.escape(m['content']) + '</p>'
+                    m['content_type'] = 'text/html'
+            anchor = request.query.get('anchor','newest')
+            anchor_id = {'newest':10**16,'oldest':0,'first_unread':all_messages[0]['id'] if all_messages else 0}.get(anchor)
+            if anchor_id is None: anchor_id = int(anchor)
+            return api(anchor=anchor_id, found_anchor=any(m['id']==anchor_id for m in all_messages), found_oldest=True, found_newest=True, history_limited=False, messages=all_messages)
+        return error()
+
+    async def stats(self, request):
+        # Control binds host loopback only and is not forwarded to Android.
+        return web.json_response({'posts': self.posts, 'logins': self.logins,
+            'subscriptions':self.subscriptions,'publishes':self.publishes,
+            'active':{uid:len(q) for uid,q in self.active_streams.items()},
+            'history_count':{uid:len(m) for uid,m in self.messages.items()}})
+
+    async def control_publish(self, request):
+        params = await request.json()
+        uid = int(params['user'])
+        kind = int(params['kind'])
+        if uid not in self.accounts or not 1 <= kind <= 5: return error(400)
+        message = self.accounts[uid]['messages'][kind-1]
+        channel = message['type'] == 'stream'
+        candidate = NotificationCandidate(message_id=message['id'], date_sent=datetime.now(timezone.utc),
+            sender_id=103, sender_full_name='QA Sender', target_user_id=uid, target_full_name='QA',
+            content=f'QA bridge {uid} {kind}', topic_name=message['subject'], is_channel_message=channel,
+            stream_id=42 if channel else None, stream_name='qa-channel' if channel else None,
+            dm_user_ids=tuple(sorted(u['id'] for u in message['display_recipient'])) if not channel else ())
+        class DB:
+            def fetch_candidates(self): return [candidate]
+            def recheck_unread(self, keys): return set(keys)
+        poller = NotificationPoller(database=DB(), ntfy=self.ntfy, zulip_site=ZULIP,
+            topic_secret=self.secret, topic_prefix='qa')
+        sent, failed = await poller.scan_once()
+        return web.json_response({'sent':sent,'failed':failed,'message_id':message['id']})
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ('fixture','ca','cert','key'): parser.add_argument(arg,type=Path)
+    args = parser.parse_args()
+    state = Fixture(json.loads(args.fixture.read_text()))
+    server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_tls.load_cert_chain(args.cert,args.key)
+    client_tls = ssl.create_default_context(cafile=args.ca)
+    async with ClientSession(connector=TCPConnector(ssl=client_tls)) as session:
+        state.ntfy = NtfyClient(session=session,host=NTFY,auth_token=None)
+        state.bot = EnrollmentBot(zuliprc_path=Path('/unused-synthetic'),ntfy=state.ntfy,ntfy_public_url=NTFY,
+            topic_secret=state.secret,topic_prefix='qa',loop=asyncio.get_running_loop())
+        state.bot.sender_client = state
+        zulip = web.Application(); zulip.router.add_route('*','/{tail:.*}',state.zulip)
+        ntfy = web.Application(); ntfy.router.add_post('/',state.publish); ntfy.router.add_get('/{topic}/json',state.stream)
+        control = web.Application(); control.router.add_get('/stats',state.stats); control.router.add_post('/publish',state.control_publish)
+        runners = []
+        try:
+            for app, port, tls in ((ntfy,18766,server_tls),(zulip,18765,server_tls),(control,18767,None)):
+                runner = web.AppRunner(app,access_log=None)
+                await runner.setup(); runners.append(runner)
+                await web.TCPSite(runner,'127.0.0.1',port,ssl_context=tls).start()
+            # First account has exact bridge-produced three replies before login.
+            await state.bot._handle_dm(message_id=1,user_id=101,sender_email=state.accounts[101]['login']['email'])
+            assert len(state.messages[101]) == 3 and not state.messages[102]
+            print('Managed synthetic fixture ready',flush=True)
+            await asyncio.Event().wait()
+        finally:
+            for runner in reversed(runners): await runner.cleanup()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
