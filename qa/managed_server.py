@@ -24,8 +24,8 @@ from ntfy4zulip.ntfy import NtfyClient
 from ntfy4zulip.poller import NotificationPoller
 from ntfy4zulip.topics import topic_for_user
 
-ZULIP = 'https://127.0.0.1:18765'
-NTFY = 'https://127.0.0.1:18766'
+ZULIP = {101:'https://127.0.0.1:18765',102:'https://127.0.0.1:18768'}
+NTFY = {101:'https://127.0.0.1:18766',102:'https://127.0.0.1:18766/other'}
 PASSWORD = 'qa-login-only'
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')
 
@@ -47,6 +47,7 @@ class Fixture:
         self.topic_ids = {topic_for_user(uid, self.secret, 'qa'):uid for uid in self.accounts}
         self.messages = {uid: [] for uid in self.accounts}
         self.posts = {uid: 0 for uid in self.accounts}
+        self.post_attempts = {uid: 0 for uid in self.accounts}
         self.logins = {uid: 0 for uid in self.accounts}
         self.subscriptions = {uid: 0 for uid in self.accounts}
         self.publishes = {uid: 0 for uid in self.accounts}
@@ -60,6 +61,9 @@ class Fixture:
         self.since_history = {uid: [] for uid in self.accounts}
         self.hold_enrollment = False
         self.pending_enrollment = None
+        self.registers = {uid:0 for uid in self.accounts}
+        self.events = {uid:[] for uid in self.accounts}
+        self.catalog_ack = {uid:-1 for uid in self.accounts}
 
     def as_account(self, request):
         for uid, a in self.accounts.items():
@@ -88,7 +92,7 @@ class Fixture:
     async def publish(self, request):
         value = await request.json()
         uid = self.topic_ids.get(value.get('topic'))
-        if uid is None or 'message' not in value:
+        if uid is None or request.path.rstrip('/') != ('/other' if uid==102 else '') or 'message' not in value:
             return error(400)
         self.next_id += 1
         event = {**value, 'event':'message', 'id': f'QA{self.next_id:010d}', 'time':int(time.time())}
@@ -102,7 +106,7 @@ class Fixture:
     async def stream(self, request):
         topic = request.match_info['topic']
         uid = self.topic_ids.get(topic)
-        if uid is None:
+        if uid is None or request.path.startswith('/other/') != (uid==102):
             return error(404)
         if uid in self.paused_streams:
             return error(503)
@@ -148,25 +152,32 @@ class Fixture:
     async def zulip(self, request):
         path = request.path
         print(request.method, path, flush=True)
-        if path == '/api/v1/server_settings': return api(**self.data['settings'])
+        realm_uid = next((uid for uid, origin in ZULIP.items() if request.host == origin.removeprefix('https://')), None)
+        if realm_uid is None: return error(404)
+        if path == '/api/v1/server_settings': return api(**self.accounts[realm_uid]['settings'])
         if path == '/static/icon.png': return web.Response(body=PNG, content_type='image/png')
         if path == '/static/emoji.json': return web.json_response(self.data['emoji'])
         form = await request.post() if request.method == 'POST' else {}
         if path == '/api/v1/fetch_api_key':
             for uid, account in self.accounts.items():
-                if form.get('username') == account['login']['email'] and form.get('password') == PASSWORD:
+                if uid == realm_uid and form.get('username') == account['login']['email'] and form.get('password') == PASSWORD:
                     self.logins[uid] += 1
                     print(f'Observed real synthetic authentication for account {uid}', flush=True)
                     return api(**account['login'])
             return error(401)
         uid = self.as_account(request)
-        if uid is None: return error(401)
+        if uid is None or uid != realm_uid: return error(401)
         account = self.accounts[uid]
-        if path == '/api/v1/register': return api(**account['register'])
+        if path == '/api/v1/register':
+            self.registers[uid] += 1
+            return api(**account['register'])
         if path == '/api/v1/events' and request.method == 'DELETE': return api()
         if path == '/api/v1/events' and request.method == 'GET':
             await asyncio.sleep(2)
-            return api(events=[], queue_id=account['register']['queue_id'])
+            last=int(request.query.get('last_event_id',-1))
+            if self.events[uid] and last>=0:
+                self.catalog_ack[uid]=max(self.catalog_ack[uid],last)
+            return api(events=[event for event in self.events[uid] if event['id']>last], queue_id=account['register']['queue_id'])
         if path == '/api/v1/register_client_device': return api(device_id=uid)
         if path == '/api/v1/remove_client_device' and request.method == 'POST': return api()
         if request.method == 'DELETE' and path in {'/api/v1/events','/api/v1/register_client_device'}: return api()
@@ -174,9 +185,10 @@ class Fixture:
         if path == '/api/v1/messages/flags/narrow': return api(processed_count=0, updated_count=0, found_oldest=True, found_newest=True, first_processed_id=None, last_processed_id=None)
         if path in {'/api/v1/typing','/api/v1/users/me/typing'}: return api()
         if path == '/api/v1/messages' and request.method == 'POST':
+            self.post_attempts[uid] += 1
             # Exact automatic request only; never simulate auth or infer enrollment.
-            if (form.get('type') != 'direct' or set(json.loads(form.get('to','[]'))) != {77,uid}
-                or form.get('content') != 'Подключить уведомления Custom Zulip'):
+            if (form.get('type') != 'direct' or set(json.loads(form.get('to','[]'))) != {account['bot_id'],uid}
+                or form.get('content') != 'Подключить уведомления pulse'):
                 return error(400)
             self.posts[uid] += 1
             msg = copy.deepcopy(account['bot_request'])
@@ -189,7 +201,7 @@ class Fixture:
                 if self.pending_enrollment is not None: return error(400)
                 self.pending_enrollment=(msg['id'],account['login']['email'])
             else:
-                await self.bot._handle_dm(message_id=msg['id'], user_id=uid, sender_email=account['login']['email'])
+                await self.bots[uid]._handle_dm(message_id=msg['id'], user_id=uid, sender_email=account['login']['email'])
             return api(id=msg['id'])
         if path == '/api/v1/messages' and request.method == 'GET':
             terms = json.loads(request.query.get('narrow','[]'))
@@ -231,7 +243,10 @@ class Fixture:
     async def stats(self, request):
         # Control binds host loopback only and is not forwarded to Android.
         return web.json_response({'posts': self.posts, 'logins': self.logins,
-            'subscriptions':self.subscriptions,'publishes':self.publishes,
+            'subscriptions':self.subscriptions,'publishes':self.publishes,'registers':self.registers,
+            'post_attempts':self.post_attempts,
+            'catalog_event_count':{uid:len(events) for uid,events in self.events.items()},'catalog_ack':self.catalog_ack,
+            'catalog_last':{uid:events[-1]['id'] if events else -1 for uid,events in self.events.items()},
             'active':{uid:len(q) for uid,q in self.active_streams.items()},
             'history_count':{uid:len(m) for uid,m in self.messages.items()},
             'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial, 'since_history':self.since_history})
@@ -253,14 +268,14 @@ class Fixture:
                 msg['display_recipient'].append(copy.deepcopy(other))
             self.messages[uid].append(msg)
         def separator(): add('QA separator',spoof=True)
-        add(instruction); add(NTFY); separator()  # incomplete
-        add(NTFY); add(instruction); add(topic); separator()  # wrong order
-        for value in (instruction,NTFY,topic): add(value,spoof=True)
+        add(instruction); add(NTFY[uid]); separator()  # incomplete
+        add(NTFY[uid]); add(instruction); add(topic); separator()  # wrong order
+        for value in (instruction,NTFY[uid],topic): add(value,spoof=True)
         separator()
-        for value in (instruction,NTFY,topic): add(value,group=True)
+        for value in (instruction,NTFY[uid],topic): add(value,group=True)
         separator()
-        add(instruction); add('https://wrong.invalid'); add(topic); separator()
-        add(instruction); add(NTFY); add('not-a-valid-topic'); separator()
+        add(instruction); add('http://wrong.invalid'); add(topic); separator()
+        add(instruction); add(NTFY[uid]); add('not-a-valid-topic'); separator()
         add('Привет! Персональная подписка создана, но публичный адрес ntfy пока не настроен. Подключить мобильный клиент сейчас нельзя. Тестовое уведомление уже отправлено.'); separator()
         self.hold_enrollment=True
         return web.json_response({'count':len(self.messages[uid])})
@@ -269,8 +284,41 @@ class Fixture:
         if not self.hold_enrollment or self.pending_enrollment is None or self.subscriptions[102]!=0: return error(409)
         message_id,email=self.pending_enrollment
         self.pending_enrollment=None; self.hold_enrollment=False
-        await self.bot._handle_dm(message_id=message_id,user_id=102,sender_email=email)
+        await self.bots[102]._handle_dm(message_id=message_id,user_id=102,sender_email=email)
         return web.json_response({'ok':True,'count':len(self.messages[102])})
+
+    async def control_catalog(self, request):
+        # Host-only control mutates the actual authenticated directory. No app
+        # injection; login/register or ordinary realm_user events expose it.
+        mode=(await request.json()).get('mode')
+        uid=102
+        account=self.accounts[uid]
+        users=account['register']['realm_users']
+        bot=next((u for u in users if u['user_id']==account['bot_id']),None)
+        if bot is None or mode not in {'absent','ambiguous','inactive','human','replacement'}:
+            return error(400)
+        if mode=='replacement':
+            if not self.active_streams[uid] or self.events[uid]: return error(409)
+            replacement=copy.deepcopy(bot); replacement['user_id']=89
+            replacement['email']='qa-replacement@example.invalid'; replacement['delivery_email']=replacement['email']
+            bot['is_active']=False
+            users.append(replacement)
+            previous=account['register']['last_event_id']
+            self.events[uid].extend([
+                {'id':previous+1,'type':'realm_user','op':'update','person':{'user_id':account['bot_id'],'is_active':False}},
+                {'id':previous+2,'type':'realm_user','op':'add','person':replacement},
+            ])
+            account['register']['last_event_id']=previous+2
+        else:
+            if self.logins[uid] or self.post_attempts[uid] or self.subscriptions[uid]: return error(409)
+            if mode=='absent': users.remove(bot)
+            if mode=='inactive': bot['is_active']=False
+            if mode=='human': bot.update(is_bot=False,bot_type=None)
+            if mode=='ambiguous':
+                clone=copy.deepcopy(bot); clone['user_id']=89
+                clone['email']='qa-duplicate@example.invalid'; clone['delivery_email']=clone['email']
+                users.append(clone)
+        return web.json_response({'ok':True,'mode':mode})
 
     async def control_stream(self, request):
         params = await request.json()
@@ -296,7 +344,7 @@ class Fixture:
     async def control_audit(self, request):
         # Host-only synthetic canaries; never printed or written to device logs.
         events=[event for history in self.ntf_history.values() for event in history]
-        return web.json_response({'topics':list(self.topic_ids), 'endpoint':NTFY,
+        return web.json_response({'topics':list(self.topic_ids), 'endpoint':NTFY[101], 'endpoints':list(NTFY.values()),
             'clicks':sorted({e['click'] for e in events if e.get('click')}),
             'previews':sorted({e['message'] for e in events if e.get('message','').startswith(('**QA Sender:** QA bridge ','QA negative '))}),
             'credentials':[PASSWORD,*[a['login']['api_key'] for a in self.accounts.values()]]})
@@ -316,7 +364,7 @@ class Fixture:
         class DB:
             def fetch_candidates(self): return [candidate]
             def recheck_unread(self, keys): return set(keys)
-        poller = NotificationPoller(database=DB(), ntfy=self.ntfy, zulip_site=ZULIP,
+        poller = NotificationPoller(database=DB(), ntfy=self.ntfy[uid], zulip_site=ZULIP[uid],
             topic_secret=self.secret, topic_prefix='qa')
         sent, failed = await poller.scan_once()
         event_id = self.ntf_history[uid][-1]['id'] if sent==1 else None
@@ -334,12 +382,12 @@ class Fixture:
             return error(400)
         missing = uid * 100 + 99
         links = {'absent': None, 'wrong': 'https://wrong.invalid/#narrow/channel/42-qa-channel/topic/qa-topic/near/10101',
-            'wrong-account': f'{ZULIP}/#narrow/dm/{102 if uid==101 else 101},103/near/{missing}',
-            'malformed': f'{ZULIP}/#narrow/channel/42-qa-channel/topic/qa-topic/near/0',
-            'deleted': f'{ZULIP}/#narrow/channel/42-qa-channel/topic/qa-topic/near/{missing}',
-            'inaccessible': f'{ZULIP}/#narrow/channel/4242-unavailable/topic/qa-topic/near/{missing}'}
+            'wrong-account': f'{ZULIP[uid]}/#narrow/dm/{102 if uid==101 else 101},103/near/{missing}',
+            'malformed': f'{ZULIP[uid]}/#narrow/channel/42-qa-channel/topic/qa-topic/near/0',
+            'deleted': f'{ZULIP[uid]}/#narrow/channel/42-qa-channel/topic/qa-topic/near/{missing}',
+            'inaccessible': f'{ZULIP[uid]}/#narrow/channel/4242-unavailable/topic/qa-topic/near/{missing}'}
         topic = topic_for_user(uid, self.secret, 'qa')
-        sent = await self.ntfy.send(topic=topic,title='QA negative', message=f'QA negative {case}',click=links[case])
+        sent = await self.ntfy[uid].send(topic=topic,title='QA negative', message=f'QA negative {case}',click=links[case])
         return web.json_response({'sent':sent,'event_id':self.ntf_history[uid][-1]['id'] if sent else None,'message_id':missing})
 
 
@@ -352,26 +400,29 @@ async def main():
     server_tls.load_cert_chain(args.cert,args.key)
     client_tls = ssl.create_default_context(cafile=args.ca)
     async with ClientSession(connector=TCPConnector(ssl=client_tls)) as session:
-        state.ntfy = NtfyClient(session=session,host=NTFY,auth_token=None)
-        state.bot = EnrollmentBot(zuliprc_path=Path('/unused-synthetic'),ntfy=state.ntfy,ntfy_public_url=NTFY,
-            topic_secret=state.secret,topic_prefix='qa',loop=asyncio.get_running_loop())
-        state.bot.sender_client = state
+        state.ntfy = {uid:NtfyClient(session=session,host=origin,auth_token=None) for uid,origin in NTFY.items()}
+        state.bots = {uid:EnrollmentBot(zuliprc_path=Path('/unused-synthetic'),ntfy=state.ntfy[uid],ntfy_public_url=origin,
+            topic_secret=state.secret,topic_prefix='qa',loop=asyncio.get_running_loop()) for uid,origin in NTFY.items()}
+        for bot in state.bots.values(): bot.sender_client = state
         zulip = web.Application(); zulip.router.add_route('*','/{tail:.*}',state.zulip)
+        second = web.Application(); second.router.add_route('*','/{tail:.*}',state.zulip)
         ntfy = web.Application(); ntfy.router.add_post('/',state.publish); ntfy.router.add_get('/{topic}/json',state.stream)
+        ntfy.router.add_post('/other',state.publish); ntfy.router.add_post('/other/',state.publish); ntfy.router.add_get('/other/{topic}/json',state.stream)
         control = web.Application(); control.router.add_get('/stats',state.stats); control.router.add_post('/publish',state.control_publish)
         control.router.add_post('/stream-control',state.control_stream); control.router.add_post('/replay',state.control_replay)
         control.router.add_get('/audit',state.control_audit)
         control.router.add_post('/negative',state.control_negative)
         control.router.add_post('/seed-invalid-enrollment',state.control_seed_invalid_enrollment)
         control.router.add_post('/release-enrollment',state.control_release_enrollment)
+        control.router.add_post('/catalog',state.control_catalog)
         runners = []
         try:
-            for app, port, tls in ((ntfy,18766,server_tls),(zulip,18765,server_tls),(control,18767,None)):
+            for app, port, tls in ((ntfy,18766,server_tls),(zulip,18765,server_tls),(second,18768,server_tls),(control,18767,None)):
                 runner = web.AppRunner(app,access_log=None)
                 await runner.setup(); runners.append(runner)
                 await web.TCPSite(runner,'127.0.0.1',port,ssl_context=tls).start()
             # First account has exact bridge-produced three replies before login.
-            await state.bot._handle_dm(message_id=1,user_id=101,sender_email=state.accounts[101]['login']['email'])
+            await state.bots[101]._handle_dm(message_id=1,user_id=101,sender_email=state.accounts[101]['login']['email'])
             assert len(state.messages[101]) == 3 and not state.messages[102]
             print('Managed synthetic fixture ready',flush=True)
             await asyncio.Event().wait()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated QA packages, one verified debug APK, no upload or production."""
+"""Isolated QA packages, one verified signed release APK, no upload or production."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -14,14 +14,15 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
           'positive-dm', 'positive-group', 'positive-unicode', 'positive-empty',
           'cold-activity', 'negative-wrong', 'negative-wrong-account',
           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
-ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit')
+ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
+              'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement')
 # Run #17: prove the group/child activation boundary, then finish the
 # remaining navigation on the same APK only if both positive gates pass.
 DIAGNOSTIC_SUITES = ('positive-channel', 'dedup', 'cold-process', 'positive-dm')
 FOLLOWUP_SUITES = ('positive-group', 'positive-unicode', 'positive-empty', 'cold-activity', 'logout')
-DEFAULT_SUITES = (*DIAGNOSTIC_SUITES, *FOLLOWUP_SUITES)
-DEFAULT_REQUIREMENTS = {name:('positive-channel','positive-dm') for name in FOLLOWUP_SUITES}
-APP = 'com.zulipmobile'
+DEFAULT_SUITES = ALL_SUITES
+DEFAULT_REQUIREMENTS = {}
+APP = 'io.github.abr797.pulse'
 
 
 def copy_public_modules(source, target):
@@ -92,7 +93,7 @@ def main():
     requirements=DEFAULT_REQUIREMENTS if args.suites is None else {}
     if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
-    apk=args.run/'zulip/build/app/outputs/flutter-apk/app-debug.apk'
+    apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
     expected=(args.run/'configured-apk.sha256').read_text().strip()
     fixture=args.run/'managed-fixture.json'
     tls=args.run/'synthetic-tls'
@@ -179,7 +180,8 @@ def main():
     results=run_suites(selected,setup,execute,cleanup,can_start,requirements)
     print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
-    print('QA selected-scope exit is not full PARK-NTF acceptance; aggregate with exact prior evidence.',flush=True)
+    print('QA selected-scope exit is not full PARK-NTF-UNI acceptance; release requires every required suite and independent gates.',flush=True)
+    if args.suites is None and set(results)!=set(ALL_SUITES): return 1
     return 0 if all(status=='PASS' for status in results.values()) else 1
 
 

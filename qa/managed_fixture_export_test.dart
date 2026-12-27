@@ -9,16 +9,17 @@ import 'example_data.dart' as eg;
 
 void main() {
   test('export two managed synthetic accounts', () {
-    final realm = Uri.parse('https://127.0.0.1:18765');
     final first = eg.user(userId: 101, deliveryEmail: 'qa-first@example.invalid', fullName: 'QA First');
     final second = eg.user(userId: 102, deliveryEmail: 'qa-second@example.invalid', fullName: 'QA Second');
-    final bot = eg.user(userId: 77, deliveryEmail: 'qa-bot@example.invalid', fullName: 'QA Bot', isBot: true);
     final other = eg.user(userId: 103, deliveryEmail: 'qa-other@example.invalid', fullName: 'QA Sender');
     final channel = eg.stream(streamId: 42, name: 'qa-channel', firstMessageId: 201);
-    final settings = eg.serverSettings(realmUrl: realm, realmName: 'QA Managed',
-      realmIcon: realm.resolve('/static/icon.png'), pushNotificationsEnabled: false);
     final accounts = [first, second].map((self) {
-      final account = eg.account(user: self, apiKey: 'synthetic-api-${self.userId}');
+      final realm = Uri.parse(self.userId == 101 ? 'https://127.0.0.1:18765' : 'https://127.0.0.1:18768');
+      final bot = eg.user(userId: self.userId == 101 ? 77 : 88,
+        deliveryEmail: 'qa-bot@example.invalid', fullName: 'ntfy4zulip', isBot: true, botType: 1);
+      final settings = eg.serverSettings(realmUrl: realm, realmName: 'QA Managed',
+        realmIcon: realm.resolve('/static/icon.png'), pushNotificationsEnabled: false);
+      final account = eg.account(user: self, realmUrl: realm, apiKey: 'synthetic-api-${self.userId}');
       final id = self.userId * 100;
       final channelMessage = eg.streamMessage(id: id + 1, sender: other,
         stream: channel, topic: 'qa-topic', content: '<p>QA channel ${self.userId}</p>');
@@ -65,13 +66,13 @@ void main() {
         final wire = jsonDecode(jsonEncode(m.toJson())) as Map<String, dynamic>;
         expect(Message.fromJson(wire).id, m.id);
       }
-      return {'login': FetchApiKeyResult(apiKey: account.apiKey, email: account.email,
+      return {'realm': realm.toString(), 'bot_id': bot.userId, 'settings': settings.toJson(), 'login': FetchApiKeyResult(apiKey: account.apiKey, email: account.email,
           userId: account.userId).toJson(), 'register': register,
         'messages': messages.map((m) => m.toJson()).toList(),
         'bot_reply': botReply.toJson(), 'bot_request': botRequest.toJson()};
     }).toList();
     File(Platform.environment['QA_MANAGED_FIXTURE_PATH']!).writeAsStringSync(jsonEncode({
-      'settings': settings.toJson(), 'accounts': accounts,
+      'accounts': accounts,
       'emoji': eg.serverEmojiDataPopular.toJson(),
     }));
   });

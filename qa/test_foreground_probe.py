@@ -2,9 +2,9 @@
 import unittest
 from foreground_probe import parse_state
 
-SERVICE = '  * ServiceRecord{abc u0 com.zulipmobile/com.zulip.flutter.ntf.NtfSubscriberService}\n    isForeground=true foregroundId=5133395\n'
+SERVICE = '  * ServiceRecord{abc u0 io.github.abr797.pulse/com.zulip.flutter.ntf.NtfSubscriberService}\n    isForeground=true foregroundId=5133395\n'
 OTHER = '  * ServiceRecord{def u0 other/other.Service}\n    isForeground=true\n'
-NOTICE = '0|com.zulipmobile|5133395|null|10101\n'
+NOTICE = '0|io.github.abr797.pulse|5133395|null|10101\n'
 
 class ForegroundProbeTest(unittest.TestCase):
     def test_exact(self): self.assertEqual(parse_state(SERVICE, NOTICE),(True,True,True))

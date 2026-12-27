@@ -23,7 +23,7 @@ class LoginSelectorTest(unittest.TestCase):
                 cls.smoke = staticmethod(module["smoke"])
 
     def form(self, marks=("false", "true")):
-        pkg = "com.zulipmobile"
+        pkg = "io.github.abr797.pulse"
         def entry(kind, **attrs):
             return ET.Element("node", {"package": pkg, "class": kind, **attrs})
         return [

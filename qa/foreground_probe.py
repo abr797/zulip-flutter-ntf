@@ -4,7 +4,7 @@ import argparse
 import re
 import subprocess
 
-APP = 'com.zulipmobile'
+APP = 'io.github.abr797.pulse'
 SERVICE = 'com.zulip.flutter.ntf.NtfSubscriberService'
 SERVICE_ID = '5133395'
 

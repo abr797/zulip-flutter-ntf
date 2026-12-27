@@ -10,7 +10,7 @@ def label(node):
 
 
 class ManagedSelectorTest(unittest.TestCase):
-    def node(self, value, package='com.zulipmobile', kind='android.view.View'):
+    def node(self, value, package='io.github.abr797.pulse', kind='android.view.View'):
         return Element('node', {'package':package,'class':kind,'content-desc':value})
 
     def test_exact_observed_header(self):
@@ -32,7 +32,7 @@ class TapDiagnosticTest(unittest.TestCase):
     def test_select_text_over_large_parent(self):
         title=self.node('QA bridge 101 1','[10,40][110,60]')
         parent=self.node('','[0,0][300,500]',desc='QA bridge 101 1')
-        other=self.node('QA bridge 101 1','[1,2][3,4]',package='com.zulipmobile')
+        other=self.node('QA bridge 101 1','[1,2][3,4]',package='io.github.abr797.pulse')
         self.assertIs(notification_target([parent,other,title],'QA bridge 101 1',label),title)
 
     def test_reject_partial_and_bad_bounds(self):
@@ -136,9 +136,9 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertIsNone(managed_smoke.clear_all_geometry([button],(1080,1920)))
 
     def test_exact_package_process_ownership(self):
-        self.assertEqual(managed_smoke.exact_package_uid('package:com.zulipmobile uid:10123\n'),10123)
-        self.assertIsNone(managed_smoke.exact_package_uid('package:com.zulipmobile.fake uid:10123\n'))
-        self.assertEqual(managed_smoke.exact_process_uid('Name: com.zulipmobile\nUid:\t10123\t10123\t10123\t10123\n'),10123)
+        self.assertEqual(managed_smoke.exact_package_uid('package:io.github.abr797.pulse uid:10123\n'),10123)
+        self.assertIsNone(managed_smoke.exact_package_uid('package:io.github.abr797.pulse.fake uid:10123\n'))
+        self.assertEqual(managed_smoke.exact_process_uid('Name: io.github.abr797.pulse\nUid:\t10123\t10123\t10123\t10123\n'),10123)
         self.assertIsNone(managed_smoke.exact_process_uid('Uid:\t0\t0\t0\t0\n'))
         self.assertIsNone(managed_smoke.exact_process_uid('Uid:\t10123\t0\t0\t0\n'))
 
@@ -161,16 +161,16 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertIsNone(managed_smoke.notice_geometry([row,body],marker,label,(1080,1920)))
 
     def test_other_click_classifies_known_service_and_message_without_keys(self):
-        target='0|com.zulipmobile|5133382|ntf-message:'+'a'*64+':QA0000000001|10001'
-        service='0|com.zulipmobile|100|null|10001'
+        target='0|io.github.abr797.pulse|5133382|ntf-message:'+'a'*64+':QA0000000001|10001'
+        service='0|io.github.abr797.pulse|100|null|10001'
         other=target.replace('QA0000000001','QA0000000002')
         report='\n'.join('NotificationClicker CLICK '+key for key in (target,service,other))
         self.assertEqual(managed_smoke.other_click_categories('',report,target,{service:'ntf-service',other:'ntf-message'}),
                          {'ntf-service':1,'ntf-message':1,'other-app-owned':0,'other-app':0})
 
     def test_channel_categories_match_only_exact_keys_and_never_expose_them(self):
-        a='0|com.zulipmobile|123|null|10001'
-        b='0|com.zulipmobile|456|ntf-message:synthetic|10001'
+        a='0|io.github.abr797.pulse|123|null|10001'
+        b='0|io.github.abr797.pulse|456|ntf-message:synthetic|10001'
         report=f'NotificationRecord(key={a})\n  channel=ntf-service\nNotificationRecord(key={b})\n  channel=ntf-message-2\n'
         self.assertEqual(managed_smoke.active_notice_categories(report,[a,b]),{a:'ntf-service',b:'ntf-message'})
         self.assertEqual(managed_smoke.active_notice_categories(report,['unrelated']),{})
@@ -185,21 +185,21 @@ class TapDiagnosticTest(unittest.TestCase):
 
     def test_focus_reports_only_category(self):
         self.assertEqual(focused_window('  mCurrentFocus=Window{abc u0 NotificationShade}'),'systemui')
-        self.assertEqual(focused_window('mCurrentFocus=Window{abc u0 com.zulipmobile/.MainActivity}'),'app')
+        self.assertEqual(focused_window('mCurrentFocus=Window{abc u0 io.github.abr797.pulse/.MainActivity}'),'app')
         self.assertEqual(focused_window('mCurrentFocus=Window{abc u0 com.android.launcher3/.Launcher}'),'launcher')
         self.assertEqual(focused_window('mCurrentFocus=null'),'unreported')
 
     def test_other_click_counts_distinguish_own_service(self):
-        target='0|com.zulipmobile|123|ntf-message:synthetic|10001'
+        target='0|io.github.abr797.pulse|123|ntf-message:synthetic|10001'
         prefix='NotificationClicker CLICK '
-        old=prefix+'0|com.zulipmobile|1|service|10001'
+        old=prefix+'0|io.github.abr797.pulse|1|service|10001'
         after='\n'.join([old,prefix+target,old,prefix+'0|other.app|2|tag|10002'])
         self.assertEqual(other_click_counts(old,after,target),{'other_app_owned_clicks':1,'other_clicks':1})
 
     def test_cold_process_pid_parser_exact_package(self):
-        report='PID NAME\n1 com.zulipmobile\n42 com.zulipmobile\n43 com.zulipmobile:other\n44 com.zulipmobile.fake\n45 system_server\nnot-a-pid com.zulipmobile\n'
+        report='PID NAME\n1 io.github.abr797.pulse\n42 io.github.abr797.pulse\n43 io.github.abr797.pulse:other\n44 io.github.abr797.pulse.fake\n45 system_server\nnot-a-pid io.github.abr797.pulse\n'
         self.assertEqual(exact_app_pids(report),[42])
-        self.assertEqual(exact_app_pids('PID NAME\n43 com.zulipmobile:other'),[])
+        self.assertEqual(exact_app_pids('PID NAME\n43 io.github.abr797.pulse:other'),[])
 
     def test_display_size_uses_override(self):
         self.assertEqual(display_size('Physical size: 1080x1920\nOverride size: 720x1280\n'),(720,1280))
@@ -207,13 +207,13 @@ class TapDiagnosticTest(unittest.TestCase):
 
     def test_pending_activity_state_scoped(self):
         event='QA0000000001'
-        record='  #0: PendingIntentRecord{abc com.zulipmobile startActivity}\n requestIntent=act=android.intent.action.VIEW dat=zulip://notification/ntf/'+('a'*64)+'/'+event+'\n sent=false canceled=false\n'
+        record='  #0: PendingIntentRecord{abc io.github.abr797.pulse startActivity}\n requestIntent=act=android.intent.action.VIEW dat=zulip://notification/ntf/'+('a'*64)+'/'+event+'\n sent=false canceled=false\n'
         self.assertEqual(pending_activity_state(record,event),{'sent':'false','canceled':'false'})
         self.assertEqual(pending_activity_state(record.replace('sent=false','sent=true'),event)['sent'],'true')
         self.assertEqual(pending_activity_state(record,'QA0000000002')['sent'],'record_missing')
 
     def test_interaction_log_fresh_exact_key_only(self):
-        key='0|com.zulipmobile|5133382|ntf-message:'+'a'*64+':QA0000000001|10001'
+        key='0|io.github.abr797.pulse|5133382|ntf-message:'+'a'*64+':QA0000000001|10001'
         other=key.replace('QA0000000001','QA0000000002')
         old='12:00 NotificationClicker CLICK '+key
         fresh=['BUFFER NotifInteractionLog', old,
@@ -227,7 +227,7 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertEqual(interaction_delta(old,old,key)['clicks'],0)
 
     def test_expansion_requires_observed_interaction_buffer_and_no_fresh_click(self):
-        key='0|com.zulipmobile|123|ntf-message:synthetic|10001'
+        key='0|io.github.abr797.pulse|123|ntf-message:synthetic|10001'
         before='BUFFER NotifInteractionLog'
         managed_smoke.verify_selection_interactions(before,before,key,True)
         for unavailable in ('', 'unexpected output'):
@@ -236,7 +236,7 @@ class TapDiagnosticTest(unittest.TestCase):
             with self.assertRaises(managed_smoke.QaBlocked):
                 managed_smoke.verify_selection_interactions(unavailable,before,key,True)
         for click in ('NotificationClicker CLICK '+key,
-                      'NotificationClicker CLICK 0|com.zulipmobile|1|service|10001',
+                      'NotificationClicker CLICK 0|io.github.abr797.pulse|1|service|10001',
                       'NotifActivityStarter (1/5) onNotificationClicked: '+key):
             with self.assertRaises(RuntimeError):
                 managed_smoke.verify_selection_interactions(before,before+'\n'+click,key,True)
@@ -249,7 +249,7 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertEqual(trace['stages'],[])
 
     def test_pending_intent_state_scoped(self):
-        rec='NotificationRecord(com.zulipmobile ntf-message:'+('a'*64)+':QA0000000001)\n  contentIntent=PendingIntent{abc}\n'
+        rec='NotificationRecord(io.github.abr797.pulse ntf-message:'+('a'*64)+':QA0000000001)\n  contentIntent=PendingIntent{abc}\n'
         self.assertEqual(pending_intent_state(rec,'QA0000000001'),'present')
         self.assertEqual(pending_intent_state(rec.replace('PendingIntent{abc}','null'),'QA0000000001'),'absent')
         self.assertEqual(pending_intent_state(rec,'QA0000000002'),'record_missing')

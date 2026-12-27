@@ -18,7 +18,6 @@ from foreground_probe import probe
 from sequential_qa import ALL_SUITES
 
 CONTROL = 'http://127.0.0.1:18767'
-REALM = 'https://127.0.0.1:18765'
 
 
 class QaBlocked(RuntimeError):
@@ -52,7 +51,7 @@ def wait_state(predicate, label, timeout=90):
 def is_realm_header(node, label):
     # Pinned _MainMenuHeader is a GestureDetector with the realm name and
     # avatar semantics, not an accessibility button labelled Switch account.
-    return (node.get('package') == 'com.zulipmobile'
+    return (node.get('package') == 'io.github.abr797.pulse'
             and node.get('class') == 'android.view.View'
             and label(node).splitlines()[-1:] == ['QA Managed'])
 
@@ -204,7 +203,7 @@ def clear_all_geometry(candidates,size):
 
 
 def exact_package_uid(report):
-    matches=re.findall(r'(?m)^package:com\.zulipmobile uid:(\d+)\s*$',report)
+    matches=re.findall(r'(?m)^package:io\.github\.abr797\.pulse uid:(\d+)\s*$',report)
     return int(matches[0]) if len(matches)==1 and int(matches[0])>=10000 else None
 
 
@@ -223,7 +222,7 @@ def other_click_categories(before,after,key,active_categories):
         if len(matched)==1:
             category=matched[0]
         else:
-            category='other-app-owned' if '|com.zulipmobile|' in line else 'other-app'
+            category='other-app-owned' if '|io.github.abr797.pulse|' in line else 'other-app'
         result[category]+=1
     return result
 
@@ -232,7 +231,7 @@ def active_notice_categories(report, keys):
     records=re.split(r'(?m)^\s*NotificationRecord\(',report)[1:]
     result={}
     for key in keys:
-        if '|com.zulipmobile|' not in key: continue
+        if '|io.github.abr797.pulse|' not in key: continue
         categories=[]
         for record in records:
             if key not in record: continue
@@ -258,7 +257,7 @@ def focused_window(report):
     if not match: return 'unreported'
     value=match[1]
     if 'NotificationShade' in value or 'StatusBar' in value or 'com.android.systemui/' in value: return 'systemui'
-    if 'com.zulipmobile/' in value: return 'app'
+    if 'io.github.abr797.pulse/' in value: return 'app'
     if 'launcher' in value.lower(): return 'launcher'
     if value.strip()=='null': return 'unreported'
     return 'other'
@@ -267,8 +266,8 @@ def focused_window(report):
 def other_click_counts(before,after,key):
     fresh=list((Counter(after.splitlines())-Counter(before.splitlines())).elements())
     clicks=[line for line in fresh if 'NotificationClicker' in line and 'CLICK ' in line and key not in line]
-    return {'other_app_owned_clicks':sum('|com.zulipmobile|' in line for line in clicks),
-            'other_clicks':sum('|com.zulipmobile|' not in line for line in clicks)}
+    return {'other_app_owned_clicks':sum('|io.github.abr797.pulse|' in line for line in clicks),
+            'other_clicks':sum('|io.github.abr797.pulse|' not in line for line in clicks)}
 
 
 def display_size(report):
@@ -291,7 +290,7 @@ def verify_selection_interactions(before,after,key,expanded):
 def pending_activity_state(report,event_id):
     records=re.split(r'(?m)^\s*(?:#\d+:\s*)?PendingIntentRecord\{',report)
     for record in records[1:]:
-        if 'com.zulipmobile' not in record or not re.search(r'/ntf/[0-9a-f]{64}/'+re.escape(event_id)+r'\b',record):
+        if 'io.github.abr797.pulse' not in record or not re.search(r'/ntf/[0-9a-f]{64}/'+re.escape(event_id)+r'\b',record):
             continue
         state={}
         for field in ('sent','canceled'):
@@ -321,13 +320,13 @@ def exact_app_pids(report):
     """Only exact QA app process names, never app-like/system process names."""
     return [int(parts[0]) for line in report.splitlines()
             if len(parts:=line.split())==2 and parts[0].isdigit()
-            and int(parts[0])>1 and parts[1]=='com.zulipmobile']
+            and int(parts[0])>1 and parts[1]=='io.github.abr797.pulse']
 
 
 def pending_intent_state(report,event_id):
     records=re.split(r'(?m)^\s*NotificationRecord\(',report)
     for record in records[1:]:
-        if not re.search(r'ntf-message:[0-9a-f]{64}:'+re.escape(event_id)+r'\b',record) or 'com.zulipmobile' not in record:
+        if not re.search(r'ntf-message:[0-9a-f]{64}:'+re.escape(event_id)+r'\b',record) or 'io.github.abr797.pulse' not in record:
             continue
         match=re.search(r'\bcontentIntent\s*=\s*(\S+)',record)
         return 'unreported' if not match else 'absent' if match[1]=='null' else 'present' if match[1].startswith('PendingIntent') else 'unreported'
@@ -356,8 +355,8 @@ def main():
     def login(account):
         g['EMAIL']=account['login']['email']; g['data']={'login':account['login']}
         tap(button('Add an account'))
-        url=wait_for(lambda n:n.get('package')=='com.zulipmobile' and n.get('class')=='android.widget.EditText','managed realm URL')
-        tap(url); adb('shell','input','text',REALM)
+        url=wait_for(lambda n:n.get('package')=='io.github.abr797.pulse' and n.get('class')=='android.widget.EditText','managed realm URL')
+        tap(url); adb('shell','input','text',account['realm'])
         tap(button('Continue'))
         field(0,'username',g['EMAIL']); field(1,'password',g['PASSWORD'])
         tap(button('Log in')); visible('Inbox',90)
@@ -392,7 +391,7 @@ def main():
     def notice_keys(event_id):
         # Only count currently active notification keys; do not print raw OS output.
         keys = adb('shell','cmd','notification','list').splitlines()
-        return [key for key in keys if 'com.zulipmobile' in key and event_id in key]
+        return [key for key in keys if 'io.github.abr797.pulse' in key and event_id in key]
 
     def wait_notice(event_id, expected, timeout=40):
         deadline=time.monotonic()+timeout
@@ -409,7 +408,7 @@ def main():
         report=adb('shell','dumpsys','notification','--noredact')
         records=re.split(r'(?m)^\s*NotificationRecord\(', report)
         expected_importance=min(priority,4)
-        if not notice_keys(event_id) or not any(event_id in rec and 'com.zulipmobile' in rec
+        if not notice_keys(event_id) or not any(event_id in rec and 'io.github.abr797.pulse' in rec
                 and f'ntf-message-{priority}' in rec
                 and re.search(r'\b(?:mImportance|importance)\s*=\s*'+str(expected_importance)+r'\b', rec)
                 for rec in records[1:]):
@@ -472,14 +471,14 @@ def main():
     def home():
         report=adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
         components=re.findall(r'(?m)^([a-zA-Z0-9_.]+)/[^\s]+$',report)
-        if not components or components[-1]=='com.zulipmobile': raise RuntimeError('Actual HOME activity not resolved')
+        if not components or components[-1]=='io.github.abr797.pulse': raise RuntimeError('Actual HOME activity not resolved')
         adb('shell','input','keyevent','KEYCODE_HOME')
         wait_for(lambda n:n.get('package')==components[-1],'resolved Android launcher foreground',30)
 
     def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id, require_cold=False):
         before_serial=control('/stats')['numeric_serial']
         marker=f'QA bridge {uid} {kind}'
-        has_dispatch=lambda data: any(current_event_id in line and 'com.zulipmobile' in line
+        has_dispatch=lambda data: any(current_event_id in line and 'io.github.abr797.pulse' in line
             and ('new_intent' in line or 'create_activity' in line) for line in data.splitlines())
         try:
             for attempt in range(2):
@@ -534,7 +533,7 @@ def main():
                     break
                 current=g['nodes']()
                 print('After physical touch: SystemUI nodes='+str(sum(n.get('package')=='com.android.systemui' for n in current))+
-                      ', app nodes='+str(sum(n.get('package')=='com.zulipmobile' for n in current))+
+                      ', app nodes='+str(sum(n.get('package')=='io.github.abr797.pulse' for n in current))+
                       ', clickable marker='+str(notification_target(current,marker,label) is not None),flush=True)
                 # Never re-tap a notice after any evidence of real dispatch.
                 if attempt or correlated or reads or any(alternatives.values()) or trace['clicks'] or trace['stages'] or after_pending['sent']=='true' or after_pending['canceled']=='true' or (before_pending['sent']!='record_missing' and after_pending['sent']=='record_missing') or len(notice_keys(current_event_id))!=1:
@@ -559,26 +558,26 @@ def main():
         # Explicitly exercise real Android permission state on the disposable device.
         # This is pm grant/revoke QA, not proof of the user-facing permission dialog.
         before=control('/stats')
-        adb('shell','pm','revoke','com.zulipmobile','android.permission.POST_NOTIFICATIONS')
+        adb('shell','pm','revoke','io.github.abr797.pulse','android.permission.POST_NOTIFICATIONS')
         try:
-            package_state=adb('shell','dumpsys','package','com.zulipmobile')
+            package_state=adb('shell','dumpsys','package','io.github.abr797.pulse')
             if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
                 raise RuntimeError('Real notification permission denial not observed')
             adb('shell','am','start','-W','-n',g['APP'])
             wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,'receiver active after real permission revoke',120)
-            package_state=adb('shell','dumpsys','package','com.zulipmobile')
+            package_state=adb('shell','dumpsys','package','io.github.abr797.pulse')
             if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
                 raise RuntimeError('Permission was no longer denied before publish')
             event=publish(101,1)
             for _ in range(8):
                 if notice_keys(event['event_id']): raise RuntimeError('Notification displayed with denied permission')
                 time.sleep(1)
-            package_state=adb('shell','dumpsys','package','com.zulipmobile')
+            package_state=adb('shell','dumpsys','package','io.github.abr797.pulse')
             if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
                 raise RuntimeError('Permission denial not retained during publish')
         finally:
-            adb('shell','pm','grant','com.zulipmobile','android.permission.POST_NOTIFICATIONS')
-        package_state=adb('shell','dumpsys','package','com.zulipmobile')
+            adb('shell','pm','grant','io.github.abr797.pulse','android.permission.POST_NOTIFICATIONS')
+        package_state=adb('shell','dumpsys','package','io.github.abr797.pulse')
         if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',package_state):
             raise RuntimeError('Real notification permission regrant not observed')
         adb('shell','am','start','-W','-n',g['APP'])
@@ -644,7 +643,7 @@ def main():
         # device logs; no raw logcat, topic or URL is emitted or retained.
         canaries=control('/audit')
         log=adb('logcat','-d',timeout=25)
-        secrets=[*canaries['topics'],canaries['endpoint'],*canaries['clicks'],*canaries['previews'],*canaries['credentials']]
+        secrets=[*canaries['topics'],*canaries['endpoints'],*canaries['clicks'],*canaries['previews'],*canaries['credentials']]
         if not all(canaries[k] for k in ('topics','clicks','previews','credentials')):
             raise RuntimeError('Incomplete synthetic security audit canaries')
         if any(secret in log for secret in secrets):
@@ -652,7 +651,7 @@ def main():
         # The notification preview belongs in Android notification records, not in
         # its PendingIntent request data. Inspect intent records only, in memory.
         intents=adb('shell','dumpsys','activity','intents',timeout=25)
-        if 'com.zulipmobile' not in intents: raise RuntimeError('App PendingIntent records not observed for audit')
+        if 'io.github.abr797.pulse' not in intents: raise RuntimeError('App PendingIntent records not observed for audit')
         if any(secret in intents for secret in secrets):
             raise RuntimeError('Synthetic topic/endpoint/click/preview/credential in PendingIntent records')
         print('Device log and PendingIntent exact synthetic capability/click/preview/credential canary scan: zero matches',flush=True)
@@ -713,33 +712,35 @@ def main():
             if len(matches)!=1: raise RuntimeError('Account-specific native notification tag not observed')
             keys[uid]=matches[0]
         if keys[101]==keys[102]: raise RuntimeError('Account keys not isolated')
+        if adb('shell','getprop','ro.kernel.qemu').strip()!='1' or adb('shell','id','-u').strip()!='0':
+            raise QaBlocked('Encrypted storage inspection requires already-rooted disposable emulator')
         def encrypted_files(account_key):
             records={}
             for directory in ('ntf','ntf-delivery'):
                 path='no_backup/'+directory+'/'+account_key
-                raw=subprocess.run(['adb','-s',args.serial,'exec-out','run-as','com.zulipmobile','cat',path],
+                raw=subprocess.run(['adb','-s',args.serial,'exec-out','cat','/data/user/0/io.github.abr797.pulse/'+path],
                                    capture_output=True,timeout=10,check=False)
                 if raw.returncode==0 and len(raw.stdout)>28: records[directory]=raw.stdout
             return records
         def files_absent(account_key):
             for directory in ('ntf','ntf-delivery'):
                 for suffix in ('','.bak','.new'):
-                    result=subprocess.run(['adb','-s',args.serial,'shell','run-as','com.zulipmobile','test','!','-e',
-                                           'no_backup/'+directory+'/'+account_key+suffix],capture_output=True,timeout=10)
+                    result=subprocess.run(['adb','-s',args.serial,'shell','test','!','-e',
+                                           '/data/user/0/io.github.abr797.pulse/no_backup/'+directory+'/'+account_key+suffix],capture_output=True,timeout=10)
                     if result.returncode!=0: return False
             return True
         audit=control('/audit')
         initial={uid:encrypted_files(key) for uid,key in keys.items()}
         for records in initial.values():
             if set(records)!={'ntf','ntf-delivery'}: raise RuntimeError('Encrypted enrollment/checkpoint files not observed')
-            if any(v.encode() in raw for raw in records.values() for v in [*audit['topics'],audit['endpoint']]):
+            if any(v.encode() in raw for raw in records.values() for v in [*audit['topics'],*audit['endpoints']]):
                 raise RuntimeError('Plaintext synthetic capability in native account files')
         chooser()
         row=wait_for(lambda n:accounts[0]['login']['email'] in label(n),'first synthetic account row')
         def center_y(n):
             a=[int(x) for x in re.findall(r'\d+',n.get('bounds',''))]
             return (a[1]+a[3])//2
-        menus=[n for n in g['nodes']() if n.get('package')=='com.zulipmobile' and label(n)=='Show menu' and n.get('clickable')=='true']
+        menus=[n for n in g['nodes']() if n.get('package')=='io.github.abr797.pulse' and label(n)=='Show menu' and n.get('clickable')=='true']
         if not menus: raise RuntimeError('Account menu not observed')
         menu=min(menus,key=lambda n:abs(center_y(n)-center_y(row)))
         if abs(center_y(menu)-center_y(row))>80: raise RuntimeError('Account menu not aligned to target row')
@@ -773,7 +774,7 @@ def main():
             wait_notice(fresh['event_id'],False)
             print('Actual notification tap after re-login PASS',flush=True)
 
-    def enroll():
+    def enroll(*, first_only=False):
         adb('shell','am','start','-W','-n',g['APP'])
         # Fresh permission state: observe and grant through the actual OS dialog.
         permission=wait_for(lambda n:n.get('package') in {'com.android.permissioncontroller','com.google.android.permissioncontroller'}
@@ -782,7 +783,7 @@ def main():
         tap(permission)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
-            if re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',adb('shell','dumpsys','package','com.zulipmobile')): break
+            if re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',adb('shell','dumpsys','package','io.github.abr797.pulse')): break
             time.sleep(1)
         else: raise RuntimeError('Android permission grant not observed after real prompt')
         visible('Choose account',90)
@@ -790,6 +791,7 @@ def main():
         wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==0,
                    'first account uses real bot history without new DM')
         wait_foreground('one managed account')
+        if first_only: return
         seeded=control('/seed-invalid-enrollment',{})['count']
         if seeded<20: raise RuntimeError('Negative enrollment fixture not seeded')
         chooser(); login(accounts[1])
@@ -810,8 +812,8 @@ def main():
         # Reopen normally after force-stop; both stored enrollments must restore
         # without any repeated enrollment request. This is not a cold tap test.
         before=control('/stats')
-        adb('shell','am','force-stop','com.zulipmobile')
-        stopped=adb('shell','dumpsys','package','com.zulipmobile')
+        adb('shell','am','force-stop','io.github.abr797.pulse')
+        stopped=adb('shell','dumpsys','package','io.github.abr797.pulse')
         if not re.search(r'\bstopped=true\b',stopped): raise RuntimeError('Force-stopped OS state not observed')
         wait_state(lambda s:s['active']=={'101':0,'102':0},'both streams closed after real force-stop',60)
         queued=publish(102,2)
@@ -860,7 +862,7 @@ def main():
 
     def foreground_app():
         activity=adb('shell','dumpsys','activity','activities')
-        return any('com.zulipmobile/' in line for line in activity.splitlines()
+        return any('io.github.abr797.pulse/' in line for line in activity.splitlines()
                    if 'topResumedActivity' in line or 'mResumedActivity' in line)
 
     def background_activity():
@@ -872,7 +874,7 @@ def main():
         report=adb('shell','dumpsys','activity','activities')
         launcher=any(('com.android.launcher3/' in line or 'com.google.android.apps.nexuslauncher/' in line)
             for line in report.splitlines() if 'topResumedActivity' in line or 'mResumedActivity' in line)
-        cold_activity=launcher and not any('ActivityRecord{' in line and 'com.zulipmobile/' in line
+        cold_activity=launcher and not any('ActivityRecord{' in line and 'io.github.abr797.pulse/' in line
             for line in report.splitlines())
         if not cold_activity:
             raise QaBlocked('Actual launcher without live app ActivityRecord not observed')
@@ -886,7 +888,7 @@ def main():
         # A real cold process tap requires a posted OS notice and no live app
         # process before tapping. Never force-stop: Android then removes notices
         # and disallows delivery until explicit launch. Only the disposable API33
-        # emulator and exact debuggable app process are eligible for this probe.
+        # emulator and exact app process are eligible for this probe.
         if args.serial!='emulator-5560' or adb('shell','getprop','ro.build.version.sdk').strip()!='33':
             raise RuntimeError('Cold process probe requires the isolated API33 QA device')
         def cold_observe(name, observe):
@@ -918,11 +920,11 @@ def main():
         if not qemu or not rooted:
             raise QaBlocked('Cold process signal requires already-rooted disposable emulator')
         pid=str(pids[0])
-        package_uid=exact_package_uid(cold_step('verify-package-uid','shell','cmd','package','list','packages','-U','com.zulipmobile'))
+        package_uid=exact_package_uid(cold_step('verify-package-uid','shell','cmd','package','list','packages','-U','io.github.abr797.pulse'))
         process_uid=exact_process_uid(cold_step('verify-process-uid','shell','cat','/proc/'+pid+'/status'))
         process_name=cold_step('verify-process-name','shell','cat','/proc/'+pid+'/cmdline').split('\x00',1)[0].strip()
         owned=package_uid is not None and process_uid==package_uid
-        named=process_name=='com.zulipmobile'
+        named=process_name=='io.github.abr797.pulse'
         unchanged=app_pids()==pids
         print(f'Cold process ownership guards: package_uid_observed={package_uid is not None}, uid_match={owned}, name_match={named}, pid_unchanged={unchanged}',flush=True)
         if not owned or not named or not unchanged:
@@ -936,7 +938,7 @@ def main():
             time.sleep(1)
         else: raise RuntimeError('QA app process did not stop')
         print('Cold process prerequisite: app PID absent after signal',flush=True)
-        if re.search(r'\bstopped=true\b',cold_step('verify-not-force-stopped','shell','dumpsys','package','com.zulipmobile')):
+        if re.search(r'\bstopped=true\b',cold_step('verify-not-force-stopped','shell','dumpsys','package','io.github.abr797.pulse')):
             raise RuntimeError('Cold process test unexpectedly force-stopped the package')
         cold_observe('observe-retained-notice',lambda:wait_notice(cold['event_id'],True))
         print('Cold process prerequisite: target notice retained without force-stop',flush=True)
@@ -1014,6 +1016,50 @@ def main():
         event=publish(101,1)
         wait_notice(event['event_id'],True)
         security_audit()
+
+    def catalog_rejection(mode):
+        enroll(first_only=True)
+        if control('/catalog',{'mode':mode})!={'ok':True,'mode':mode}:
+            raise RuntimeError('Catalog fixture setup not observed')
+        chooser(); login(accounts[1])
+        wait_state(lambda s:s['logins']['102']>=1 and s['registers']['102']>=1,
+                   'second account authenticated and actual directory returned',60)
+        # Wait across the bounded initial and slow policy-refresh periods.
+        for _ in range(75):
+            state=control('/stats')
+            if state['post_attempts']['102'] or state['posts']['102'] or state['subscriptions']['102'] or state['active']['102']:
+                raise RuntimeError('Unsafe enrollment in non-unique or untrusted catalog')
+            if state['active']['101']<1: raise RuntimeError('Other managed account lost subscription')
+            time.sleep(1)
+        stale=publish(102,1)
+        other=publish(101,1)
+        wait_notice(other['event_id'],True)
+        if notice_keys(stale['event_id']): raise RuntimeError('Unmanaged account received NTF notice')
+        print('Actual login and catalog rejection '+mode+' PASS',flush=True)
+
+    def catalog_replacement():
+        enroll()
+        before=control('/stats')
+        if control('/catalog',{'mode':'replacement'})!={'ok':True,'mode':'replacement'}:
+            raise RuntimeError('Authenticated catalog replacement not configured')
+        wait_state(lambda s:s['catalog_event_count']['102']==2 and s['catalog_ack']['102']>=s['catalog_last']['102'] and s['active']['102']==0 and s['active']['101']>=1,
+                   'old bot revoked and other realm unaffected',150)
+        for _ in range(75):
+            state=control('/stats')
+            if state['post_attempts']['102']!=before['post_attempts']['102'] or state['posts']['102']!=before['posts']['102'] or state['active']['102'] or state['subscriptions']['102']!=before['subscriptions']['102']:
+                raise RuntimeError('Replacement bot accepted for same lifetime')
+            time.sleep(1)
+        stale=publish(102,1); other=publish(101,1)
+        wait_notice(other['event_id'],True)
+        if notice_keys(stale['event_id']): raise RuntimeError('Revoked account received stale NTF notice')
+        print('Actual catalog replacement revoked prior subscription without replacement DM PASS',flush=True)
+
+    if args.suite.startswith('catalog-'):
+        mode=args.suite.removeprefix('catalog-')
+        if mode=='replacement': catalog_replacement()
+        else: catalog_rejection(mode)
+        if foreground_failures: raise RuntimeError('Foreground prerequisite failed')
+        return 0
 
     try:
         enroll()

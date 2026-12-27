@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Release QA candidate only. Called AFTER exact source/toolchain and lint/JVM gates.
+# No uploads, cache writes or release operations; no debug fallback.
+set +x
+set -euo pipefail
+umask 077
+export LC_ALL=C
+run="$(realpath "$1")"
+flutter="$(realpath "$2")/bin/flutter"
+workspace="$run/zulip"
+apk="$workspace/build/app/outputs/flutter-apk/app-release.apk"
+props="$workspace/android/release-keystore.properties"
+fingerprint=edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6
+test -x "$flutter"
+test -d "$run/home"
+test "$(git -C "$workspace" rev-parse HEAD^{tree})" = 2da91b5b75f99fe2adfc6dd69fb158708885f494
+test -z "$(git -C "$workspace" status --porcelain --untracked-files=all)"
+test ! -e "$props"
+test ! -e "$apk"
+: "${PULSE_KEYSTORE_B64:?Missing approved signing secret}"
+: "${PULSE_KEYSTORE_PASSWORD:?Missing approved signing secret}"
+[[ "$PULSE_KEYSTORE_PASSWORD" =~ ^[0-9a-f]{64}$ ]]
+secret_dir="$(mktemp -d "$run/.sign.XXXXXXXX")"
+cleanup() {
+  rm -f -- "$props"
+  rm -rf -- "$secret_dir"
+}
+trap cleanup EXIT
+trap 'exit 3' TERM INT
+printf '%s' "$PULSE_KEYSTORE_B64" | base64 --decode > "$secret_dir/pulse.p12"
+printf '%s' "$PULSE_KEYSTORE_PASSWORD" > "$secret_dir/pass"
+unset PULSE_KEYSTORE_B64 PULSE_KEYSTORE_PASSWORD
+test -s "$secret_dir/pulse.p12"
+actual="$("$JAVA_HOME/bin/keytool" -list -v -storetype PKCS12 -keystore "$secret_dir/pulse.p12" -storepass:file "$secret_dir/pass" -alias pulse | awk '/^[[:space:]]*SHA256:/{gsub(":","",$2); print tolower($2)}')"
+[[ "$actual" == "$fingerprint" ]]
+printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=pulse\nkeyPassword=%s\n' \
+  "$secret_dir/pulse.p12" "$(cat "$secret_dir/pass")" "$(cat "$secret_dir/pass")" > "$props"
+export HOME="$run/home" PUB_CACHE="$run/home/pub-cache" GRADLE_USER_HOME="$run/home/gradle"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
+export TMPDIR="$HOME/tmp" ANDROID_USER_HOME="$HOME/.android"
+export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
+cd "$workspace"
+# The upstream flag requires the release key. Never assemble without it.
+ORG_GRADLE_PROJECT_signed=true "$flutter" build apk --release --no-pub
+test -s "$apk"
+apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+"$apksigner" verify --verbose --print-certs "$apk" > "$run/apksigner.txt"
+grep -Fxq "Signer #1 certificate SHA-256 digest: $fingerprint" "$run/apksigner.txt"
+test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/apksigner.txt")" = 1
+"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$run/apk-badging.txt"
+grep -q "^package: name='io.github.abr797.pulse' versionCode='275' versionName='30.0.275'" "$run/apk-badging.txt"
+grep -Fxq "application-label:'pulse'" "$run/apk-badging.txt"
+grep -Fxq "sdkVersion:'26'" "$run/apk-badging.txt"
+if grep -q '^application-debuggable' "$run/apk-badging.txt"; then echo 'Debuggable APK rejected'; exit 1; fi
+grep -q "^native-code:.*'arm64-v8a'" "$run/apk-badging.txt"
+grep -q "^native-code:.*'x86_64'" "$run/apk-badging.txt"
+# Inspect actual archive contents, not only file names or build flags.
+python3 - "$apk" "$secret_dir" <<'PY'
+import base64, pathlib, sys, zipfile
+apk, secret = map(pathlib.Path, sys.argv[1:])
+key = (secret/'pulse.p12').read_bytes()
+password = (secret/'pass').read_bytes()
+needles = [key, base64.b64encode(key), password, base64.b64encode(password),
+           b'synthetic-api-', b'127.0.0.1:18765', b'127.0.0.1:18766',
+           b'127.0.0.1:18768', b'qa-login-only']
+with zipfile.ZipFile(apk) as archive:
+    for info in archive.infolist():
+        if info.is_dir(): continue
+        if pathlib.PurePosixPath(info.filename).name in {
+            'pulse.p12','release-keystore.properties','keystore.pass','managed-fixture.json',
+            'server.key','ca.key'}:
+            raise SystemExit('Forbidden file in release APK')
+        data = archive.read(info)
+        if any(needle in data or (len(needle)<1024 and needle.decode('ascii',errors='ignore').encode('utf-16le') in data)
+               for needle in needles):
+            raise SystemExit('Signing or synthetic fixture canary in release APK')
+print('APK signing/fixture canary scan PASS')
+PY
+cleanup
+trap - EXIT
+test -z "$(git status --porcelain --untracked-files=all)"
+sha256sum "$apk" | awk '{print $1}' > "$run/configured-apk.sha256"
+cat "$run/configured-apk.sha256"
+cat "$run/apksigner.txt"
+sed -n '1,15p' "$run/apk-badging.txt"
+echo 'Verified release candidate (Android QA NOT RUN by signing helper)'

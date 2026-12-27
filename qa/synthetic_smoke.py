@@ -16,7 +16,7 @@ with open(FIXTURE, encoding="utf-8") as f:
 EMAIL = data["login"]["email"]
 PASSWORD = "qa-login-only"
 SERIAL = "emulator-5556"
-APP = "com.zulipmobile/com.zulip.flutter.MainActivity"
+APP = "io.github.abr797.pulse/com.zulip.flutter.MainActivity"
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
     "/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
@@ -244,12 +244,12 @@ def wait_for(predicate, name, seconds=60):
 
 
 def visible(value, seconds=60):
-    return wait_for(lambda node: node.get("package") == "com.zulipmobile"
+    return wait_for(lambda node: node.get("package") == "io.github.abr797.pulse"
                     and value.casefold() in label(node).casefold(), value, seconds)
 
 
 def button(value, seconds=60):
-    return wait_for(lambda node: node.get("package") == "com.zulipmobile"
+    return wait_for(lambda node: node.get("package") == "io.github.abr797.pulse"
                     and node.get("clickable") == "true"
                     and value.casefold() in label(node).casefold(),
                     value + " button", seconds)
@@ -270,7 +270,7 @@ def login_fields(current):
     pinned form puts username above password; only use this fallback on
     the observed login screen, never on a generic two-field screen.
     """
-    app_nodes = [n for n in current if n.get("package") == "com.zulipmobile"]
+    app_nodes = [n for n in current if n.get("package") == "io.github.abr797.pulse"]
     if not any(n.get("clickable") == "true" and label(n).casefold() == "log in"
                for n in app_nodes):
         return None
@@ -321,7 +321,7 @@ def smoke():
     print(adb("shell", "am", "start", "-W", "-n", APP), flush=True)
     visible("Choose account", 90)
     tap(button("Add an account"))
-    url = wait_for(lambda n: n.get("package") == "com.zulipmobile"
+    url = wait_for(lambda n: n.get("package") == "io.github.abr797.pulse"
                    and "EditText" in n.get("class", ""), "realm URL")
     tap(url)
     adb("shell", "input", "text", "http://127.0.0.1:18765")
@@ -342,11 +342,11 @@ def smoke():
     visible("QA DM marker")
     adb("shell", "input", "keyevent", "4")
     visible("Inbox")
-    adb("shell", "am", "force-stop", "com.zulipmobile")
+    adb("shell", "am", "force-stop", "io.github.abr797.pulse")
     print(adb("shell", "am", "start", "-W", "-n", APP), flush=True)
     # A single persisted account should go directly into the app. If the
     # account chooser appears instead, verify that the same realm is present.
-    node = wait_for(lambda n: n.get("package") == "com.zulipmobile" and any(s in label(n).casefold()
+    node = wait_for(lambda n: n.get("package") == "io.github.abr797.pulse" and any(s in label(n).casefold()
                     for s in ("inbox", "http://127.0.0.1:18765")), "persisted Inbox or QA account", 90)
     if "inbox" not in label(node).casefold():
         tap(node)

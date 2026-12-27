@@ -21,7 +21,11 @@ fixture, certdir = map(Path, sys.argv[1:3])
 negative_enrollment = len(sys.argv)==4 and sys.argv[3]=='--negative-enrollment'
 assert len(sys.argv)==3 or negative_enrollment
 raw = json.loads(fixture.read_text())
-realm, ntfy, control = 'https://127.0.0.1:18765', 'https://127.0.0.1:18766', 'http://127.0.0.1:18767'
+realms={101:'https://127.0.0.1:18765',102:'https://127.0.0.1:18768'}
+endpoints={101:'https://127.0.0.1:18766',102:'https://127.0.0.1:18766/other'}
+bots={101:77,102:88}
+control='http://127.0.0.1:18767'
+realm=realms[101]
 context = ssl.create_default_context(cafile=str(certdir / 'ca.pem'))
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
 
@@ -49,12 +53,13 @@ def request(url, *, auth=None, form=None, body=None, status=200):
 
 
 def history(auth, uid):
-    query = urllib.parse.urlencode({'narrow':json.dumps([{'operator':'dm','operand':[77,uid]}]),
+    query = urllib.parse.urlencode({'narrow':json.dumps([{'operator':'dm','operand':[bots[uid],uid]}]),
         'anchor':'newest','num_before':100,'num_after':0,'apply_markdown':'false'})
-    return request(realm + '/api/v1/messages?' + query, auth=auth)['messages']
+    return request(realms[uid] + '/api/v1/messages?' + query, auth=auth)['messages']
 
 
 def check_negative_enrollment():
+    realm,ntfy=realms[102],endpoints[102]
     seeded=request(control+'/seed-invalid-enrollment',body={})['count']
     assert seeded>=20
     login=next(a['login'] for a in raw['accounts'] if a['login']['user_id']==102)
@@ -63,17 +68,17 @@ def check_negative_enrollment():
     assert returned['user_id']==102
     before=history(auth,102)
     # Group messages do not belong to the requested direct bot conversation.
-    assert len(before)==seeded-3 and all({u['id'] for u in m['display_recipient']}=={77,102} for m in before)
+    assert len(before)==seeded-3 and all({u['id'] for u in m['display_recipient']}=={88,102} for m in before)
     assert all(a['id']<b['id'] for a,b in zip(before,before[1:]))
-    assert any(m['sender_id']==102 for m in before) and any(m['content']=='https://wrong.invalid' for m in before)
-    request(realm+'/api/v1/messages',auth=auth,form={'type':'direct','to':json.dumps([77,102]),'content':'Подключить уведомления Custom Zulip'})
+    assert any(m['sender_id']==102 for m in before) and any(m['content']=='http://wrong.invalid' for m in before)
+    request(realm+'/api/v1/messages',auth=auth,form={'type':'direct','to':json.dumps([88,102]),'content':'Подключить уведомления pulse'})
     state=request(control+'/stats')
     assert state['posts']['102']==1 and state['subscriptions']['102']==0 and state['history_count']['102']==seeded+1
     assert history(auth,102)[-1]['sender_id']==102
     assert request(control+'/release-enrollment',body={})=={'ok':True,'count':seeded+4}
     after=history(auth,102)
     assert len(after)==len(before)+4 and all(a['id']<b['id'] for a,b in zip(after,after[1:]))
-    assert all(m['sender_id']==77 for m in after[-3:]) and after[-2]['content']==ntfy
+    assert all(m['sender_id']==88 for m in after[-3:]) and after[-2]['content']==ntfy
     print('Synthetic invalid enrollment history and held exact bridge reply wire PASS (not device rejection evidence)',flush=True)
 
 
@@ -101,6 +106,7 @@ with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollme
         request(realm+'/api/v1/register', auth='Basic invalid', form={},status=401)
         for account in raw['accounts']:
             login = account['login']; uid = login['user_id']
+            realm,ntfy=realms[uid],endpoints[uid]
             returned = request(realm+'/api/v1/fetch_api_key', form={'username':login['email'],'password':'qa-login-only'})
             assert returned['user_id'] == uid and returned['api_key'] == login['api_key']
             auth = 'Basic '+base64.b64encode((login['email']+':'+login['api_key']).encode()).decode()
@@ -109,13 +115,13 @@ with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollme
             rows = history(auth,uid)
             if uid == 102:
                 assert not rows
-                request(realm+'/api/v1/messages',auth=auth,form={'type':'direct','to':json.dumps([77,uid]),'content':'Подключить уведомления Custom Zulip'})
+                request(realm+'/api/v1/messages',auth=auth,form={'type':'direct','to':json.dumps([bots[uid],uid]),'content':'Подключить уведомления pulse'})
                 rows = history(auth,uid)
                 assert len(rows)==4 and rows[0]['sender_id']==uid
             else:
                 assert len(rows)==3
             triple = rows[-3:]
-            assert all(m['sender_id']==77 and {u['id'] for u in m['display_recipient']}=={77,uid} for m in triple)
+            assert all(m['sender_id']==bots[uid] and {u['id'] for u in m['display_recipient']}=={bots[uid],uid} for m in triple)
             assert triple[1]['content']==ntfy
             topic = triple[2]['content']
             with opener.open(ntfy+'/'+topic+'/json?since=none',timeout=10) as stream:

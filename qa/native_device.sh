@@ -16,8 +16,8 @@ export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 port=5558
 if [[ "$api" == 33 ]]; then port=5560; fi
 serial="emulator-$port"
-app=com.zulipmobile
-apk="$run/zulip/build/app/outputs/flutter-apk/app-debug.apk"
+app=io.github.abr797.pulse
+apk="$run/zulip/build/app/outputs/flutter-apk/app-release.apk"
 [[ -s "$apk" ]]
 certdir="$run/synthetic-tls"
 mkdir -p "$certdir" "$ANDROID_AVD_HOME"
@@ -33,6 +33,7 @@ cleanup() {
   if [[ -f "$fixture" ]] && cmp -s "$fixture" "$qa/managed_fixture_export_test.dart"; then rm -- "$fixture"; fi
   if [[ -n "$emu_pid" ]]; then
     adb -s "$serial" reverse --remove tcp:18766 >/dev/null 2>&1 || true
+    adb -s "$serial" reverse --remove tcp:18768 >/dev/null 2>&1 || true
     adb -s "$serial" reverse --remove tcp:18765 >/dev/null 2>&1 || true
     timeout 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
     kill "$emu_pid" 2>/dev/null || true
@@ -116,6 +117,7 @@ test -s "$QA_MANAGED_FIXTURE_PATH"
 echo "Using managed raw API fixture checked before exact APK build"
 test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
 adbq reverse tcp:18765 tcp:18765
+adbq reverse tcp:18768 tcp:18768
 suite_args=()
 if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
   read -r -a selected <<< "$QA_SELECTED_SUITES"
