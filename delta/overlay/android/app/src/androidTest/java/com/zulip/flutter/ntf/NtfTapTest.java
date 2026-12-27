@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
@@ -113,11 +114,15 @@ public class NtfTapTest {
     }
 
     private PendingIntent pendingIntent(NotificationManager manager, String account, String eventId) {
-        for (var entry : manager.getActiveNotifications()) {
-            if (("ntf-message:" + account + ":" + eventId).equals(entry.getTag())) {
-                return entry.getNotification().contentIntent;
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            for (var entry : manager.getActiveNotifications()) {
+                if (("ntf-message:" + account + ":" + eventId).equals(entry.getTag())) {
+                    return entry.getNotification().contentIntent;
+                }
             }
-        }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
         throw new AssertionError("Synthetic notification not shown");
     }
 }

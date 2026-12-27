@@ -13,7 +13,9 @@ export TMPDIR="$HOME/tmp" PUB_CACHE="$HOME/pub-cache" GRADLE_USER_HOME="$HOME/gr
 export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-serial=emulator-5558
+port=5558
+if [[ "$api" == 33 ]]; then port=5560; fi
+serial="emulator-$port"
 app=com.zulipmobile
 apk="$run/zulip/build/app/outputs/flutter-apk/app-debug.apk"
 mapfile -t test_apks < <(find "$run/zulip/build/app/outputs/apk/androidTest/debug" -maxdepth 1 -name '*.apk' -type f)
@@ -34,8 +36,24 @@ cleanup() {
   if [[ -n "$emu_pid" ]]; then
     adb -s "$serial" reverse --remove tcp:18766 >/dev/null 2>&1 || true
     adb -s "$serial" reverse --remove tcp:18765 >/dev/null 2>&1 || true
-    adb -s "$serial" emu kill >/dev/null 2>&1 || true
+    timeout 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
     kill "$emu_pid" 2>/dev/null || true
+    for _ in $(seq 1 10); do
+      if ! kill -0 "$emu_pid" 2>/dev/null; then break; fi
+      sleep 1
+    done
+    if kill -0 "$emu_pid" 2>/dev/null; then kill -KILL "$emu_pid" 2>/dev/null || true; fi
+    wait "$emu_pid" 2>/dev/null || true
+    gone=false
+    for _ in $(seq 1 45); do
+      if ! devices="$(timeout 5 adb devices)"; then break; fi
+      if ! awk -v s="$serial" '$1==s {found=1} END {exit !found}' <<< "$devices"; then gone=true; break; fi
+      sleep 1
+    done
+    if [[ "$gone" != true ]]; then
+      echo "Disposable emulator serial disappearance not confirmed" >&2
+      status=1
+    fi
   fi
   echo "Native QA API $api exit=$status"
   exit "$status"
@@ -54,7 +72,7 @@ sed -i '/^hw.keyboard=/d' "$config"
 printf '\nhw.keyboard=yes\n' >> "$config"
 args=()
 if [[ "$api" == 33 ]]; then args+=(-writable-system); fi
-emulator -avd "ntf-native-$api" -port 5558 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
+emulator -avd "ntf-native-$api" -port "$port" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
 emu_pid=$!
 boot
 adbq shell getprop ro.build.version.sdk

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import shutil
+import xml.etree.ElementTree as ET
 
 ROOT = Path(os.environ['QA_EXACT_ROOT']).resolve(strict=True)
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -37,14 +38,23 @@ def run_configured(argv, cwd, env, capture=False):
         if '--config-only' not in argv:
             build_count += 1
             baseline.fork.require(build_count == 1, 'Expected exactly one app build')
+            gradle = Path(cwd) / 'tools/gradle'
+            # Refuse to assemble a new app when known native gates fail.
+            # Lint runs after --config-only, not after the APK assembly.
+            try:
+                run_lint([gradle, '-q', ':app:lintDebug', GRADLE_DEFINES], cwd, env)
+            except RuntimeError as error:
+                report = Path(cwd) / 'build/app/reports/lint-results-debug.xml'
+                if report.is_file():
+                    for issue in ET.parse(report).getroot().findall('issue'):
+                        location=issue.find('location')
+                        print(f"LINT {issue.get('id')} line={location.get('line','?') if location is not None else '?'} {issue.get('message')}",flush=True)
+                raise baseline.fork.ForkError(str(error)) from error
+            run_original([gradle, GRADLE_DEFINES, ':app:testDebugUnitTest'], cwd, env)
         argv = [*argv, *RUNTIME_DEFINES]
-    lint_error = None
     if list(argv[1:]) == ['-q', ':app:lintDebug']:
-        try:
-            result = run_lint([*argv, GRADLE_DEFINES], cwd, env)
-        except RuntimeError as error:
-            lint_error = str(error)
-            result = ''
+        # Lint and JVM unit tests have already passed earlier on this tree.
+        result = run_original([argv[0], GRADLE_DEFINES, ':app:assembleDebugAndroidTest'], cwd, env)
     else:
         result = run_original(argv, cwd, env, capture=capture)
     if list(argv[1:]) == ['pub', 'get', '--enforce-lockfile']:
@@ -84,18 +94,11 @@ def run_configured(argv, cwd, env, capture=False):
                       'test/model/push_device_test.dart', 'test/notifications/receive_test.dart',
                       'test/notifications/android_display_test.dart'], cwd, env)
     if list(argv[1:]) == ['-q', ':app:lintDebug']:
-        errors = [lint_error] if lint_error else []
-        for task in (':app:testDebugUnitTest', ':app:assembleDebugAndroidTest'):
-            try:
-                run_original([argv[0], GRADLE_DEFINES, task], cwd, env)
-            except baseline.fork.ForkError as error:
-                errors.append(f'{task}: {error}')
         apk = cwd / 'build/app/outputs/flutter-apk/app-debug.apk'
         with apk.open('rb') as stream:
             after = hashlib.file_digest(stream, 'sha256').hexdigest()
         baseline.fork.require(apk_digest is not None and after == apk_digest,
                               'Configured APK changed during native test preparation')
-        baseline.fork.require(not errors, '; '.join(errors))
     return result
 
 

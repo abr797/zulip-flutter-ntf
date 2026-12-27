@@ -117,7 +117,14 @@ final class NtfDelivery implements AutoCloseable {
         synchronized (lock) { return closed; }
     }
 
-    private final class Recent {
+    private static final class Recent {
+        final String scope;
+        final Checkpoint checkpoint;
+
+        Recent(String scope, Checkpoint checkpoint) {
+            this.scope = scope;
+            this.checkpoint = checkpoint;
+        }
         String watermark;
         boolean watermarkSaved;
         final List<String> ids = new ArrayList<>();
@@ -131,7 +138,7 @@ final class NtfDelivery implements AutoCloseable {
     }
 
     private Recent readRecent() throws Exception {
-        Recent recent = new Recent();
+        Recent recent = new Recent(scope, checkpoint);
         String value = checkpoint.read();
         if (value == null) return recent;
         String[] parts = value.split("\n", -1);

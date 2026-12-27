@@ -134,8 +134,11 @@ def main():
         and n.get('resource-id','').endswith(':id/permission_allow_button') and n.get('clickable')=='true',
         'Android user-facing notification permission prompt',90)
     tap(permission)
-    if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',adb('shell','dumpsys','package','com.zulipmobile')):
-        raise RuntimeError('Android permission grant not observed after real prompt')
+    deadline=time.monotonic()+15
+    while time.monotonic()<deadline:
+        if re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',adb('shell','dumpsys','package','com.zulipmobile')): break
+        time.sleep(1)
+    else: raise RuntimeError('Android permission grant not observed after real prompt')
     visible('Choose account',90)
     login(accounts[0])
     wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==0,

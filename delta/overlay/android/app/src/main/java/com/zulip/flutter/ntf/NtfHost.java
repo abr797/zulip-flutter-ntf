@@ -1,6 +1,7 @@
 package com.zulip.flutter.ntf;
 
 import android.content.Context;
+import androidx.annotation.NonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -23,7 +24,7 @@ public final class NtfHost implements AutoCloseable {
     private final NtfSecureStore deliveryStore;
     private volatile boolean closed;
 
-    public NtfHost(Context context, BinaryMessenger messenger) {
+    public NtfHost(@NonNull Context context, @NonNull BinaryMessenger messenger) {
         this.context = context.getApplicationContext();
         store = new NtfSecureStore(this.context);
         deliveryStore = new NtfSecureStore(this.context, true);

@@ -4,6 +4,8 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.zulip.flutter.MainActivity;
 
@@ -41,13 +43,13 @@ public final class NtfTap {
     }
 
     /** Called only by the existing listener for zulip://notification intents. */
-    public static boolean owns(Uri data) {
+    public static boolean owns(@Nullable Uri data) {
         return data != null && !data.getPathSegments().isEmpty()
             && "ntf".equals(data.getPathSegments().get(0));
     }
 
     /** Convert the extra to the existing Pigeon event's internal data URL. */
-    public static Uri eventUrl(Context context, Intent intent) {
+    @Nullable public static Uri eventUrl(@NonNull Context context, @NonNull Intent intent) {
         Uri data = intent.getData();
         if (!owns(data) || !"zulip".equals(data.getScheme())
             || !"notification".equals(data.getAuthority())

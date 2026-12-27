@@ -22,6 +22,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.zulip.flutter.R;
 
@@ -146,7 +148,7 @@ public final class NtfSubscriberService extends Service {
         refreshStatus();
     }
 
-    @Override public IBinder onBind(Intent intent) { return null; }
+    @Override @Nullable public IBinder onBind(@NonNull Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         synchronized (LOCK) {
@@ -206,7 +208,7 @@ public final class NtfSubscriberService extends Service {
         }
     }
 
-    private void networkChanged() {
+    void networkChanged() {
         synchronized (LOCK) {
             if (running != this) return;
             for (NtfReceiver receiver : receivers.values()) receiver.reconnect();
