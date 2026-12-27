@@ -8,9 +8,9 @@ import sys
 import time
 
 
-def run_lint(argv, cwd, env, *, runner=subprocess.run, sleep=time.sleep):
-    for attempt in range(3):
-        print(f"+ {' '.join(map(str, argv))} (lint attempt {attempt+1}/3)", flush=True)
+def run_lint(argv, cwd, env, *, runner=subprocess.run, sleep=time.sleep, retry_delays=(30, 60)):
+    for attempt in range(len(retry_delays)+1):
+        print(f"+ {' '.join(map(str, argv))} (lint attempt {attempt+1}/{len(retry_delays)+1})", flush=True)
         result = runner(list(map(str, argv)), cwd=cwd, env=env, text=True,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         print(result.stdout, end='', flush=True)
@@ -19,10 +19,10 @@ def run_lint(argv, cwd, env, *, runner=subprocess.run, sleep=time.sleep):
             return result.stdout
         if ('Received status code 429 from server: Too Many Requests' not in result.stdout
             or 'https://repo.maven.apache.org/maven2/' not in result.stdout
-            or attempt == 2):
+            or attempt == len(retry_delays)):
             raise RuntimeError(f'Exact lint failed exit={result.returncode}')
         print('Transient Maven rate limit; retry lint only, no APK rebuild', flush=True)
-        sleep(30 * (attempt+1))
+        sleep(retry_delays[attempt])
 
 
 def main():

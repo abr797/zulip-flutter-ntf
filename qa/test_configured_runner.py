@@ -1,6 +1,8 @@
 """Offline ordering checks: failed lint/JVM gates must not assemble the APK."""
 from pathlib import Path
 import tempfile
+from contextlib import redirect_stdout
+import io
 import unittest
 from unittest.mock import patch
 import configured_runner as runner
@@ -12,7 +14,8 @@ class ConfiguredOrderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cwd=Path(tmp)/'zulip';cwd.mkdir()
             apk=cwd/'build/app/outputs/flutter-apk/app-debug.apk'
-            def lint(*args):
+            def lint(*args, **kwargs):
+                self.assertEqual(kwargs.get('retry_delays'), (120, 240, 480))
                 calls.append('lint')
                 if fail=='lint': raise RuntimeError('synthetic lint failure')
             def run(argv, folder, env, capture=False):
@@ -25,7 +28,7 @@ class ConfiguredOrderTest(unittest.TestCase):
                 else:
                     calls.append('app');apk.parent.mkdir(parents=True);apk.write_bytes(b'synthetic test sentinel, not an APK')
                 return ''
-            with patch.object(runner,'run_lint',lint),patch.object(runner,'run_original',run),patch.object(runner,'build_count',0),patch.object(runner,'apk_digest',None):
+            with redirect_stdout(io.StringIO()), patch.object(runner,'run_lint',lint),patch.object(runner,'run_original',run),patch.object(runner,'build_count',0),patch.object(runner,'apk_digest',None):
                 if fail in {'lint','jvm'}:
                     with self.assertRaises(runner.baseline.fork.ForkError):
                         runner.run_configured(['flutter','build','apk','--debug'],cwd,{})

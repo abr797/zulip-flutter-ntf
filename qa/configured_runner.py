@@ -42,7 +42,7 @@ def run_configured(argv, cwd, env, capture=False):
             # Refuse to assemble a new app when known native gates fail.
             # Lint runs after --config-only, not after the APK assembly.
             try:
-                run_lint([gradle, '-q', ':app:lintDebug', GRADLE_DEFINES], cwd, env)
+                run_lint([gradle, '-q', ':app:lintDebug', GRADLE_DEFINES], cwd, env, retry_delays=(120, 240, 480))
             except RuntimeError as error:
                 report = Path(cwd) / 'build/app/reports/lint-results-debug.xml'
                 if report.is_file():
