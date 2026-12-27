@@ -1,4 +1,6 @@
-# NTF-02 — автоматическое подключение
+# NTF-02 — автоматическое подключение (исторический fixed-deployment контракт)
+
+**2026-12-28:** Owner согласовал универсальное подключение pulse. Ниже зафиксирована реализованная/проверенная fixed-deployment схема, а не целевой release config. [NTF-05](specs/implementation-plan.md#ntf-05--универсальное-автоматическое-подключение-pulse) удаляет три define, автоматически разрешает имя бота в выбранном realm и читает URL + topic из его DM; переиспользует этот secure/lifecycle/history seam. Нельзя выпускать старый configured APK.
 
 Historical slice evidence: NTF-03 now owns the production foreground service,
 reconnect, cursor and dedup. See [NTF-03](ntf-03-foreground.md) for the current
