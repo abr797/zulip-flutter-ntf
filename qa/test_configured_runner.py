@@ -52,5 +52,16 @@ class ConfiguredOrderTest(unittest.TestCase):
         self.assertEqual(self.run_case(),['lint','jvm','app','instrumentation'])
         self.assertEqual(self.run_case('digest'),['lint','jvm','app','instrumentation'])
 
+    def test_reuse_only_identical_source(self):
+        argv=['tools/check','--all','--no-pub','analyze','test']
+        with redirect_stdout(io.StringIO()), patch.object(runner,'run_original') as run:
+            with patch.object(runner.baseline.fork,'git_text',return_value='acb1b0ca4f23903073736c0476a92463c02f2538'):
+                runner.run_configured(argv,Path('.'),{'QA_REUSE_RUN5_FLUTTER':'1'})
+            run.assert_not_called()
+            with patch.object(runner.baseline.fork,'git_text',return_value='other'):
+                with self.assertRaises(runner.baseline.fork.ForkError):
+                    runner.run_configured(argv,Path('.'),{'QA_REUSE_RUN5_FLUTTER':'1'})
+            run.assert_not_called()
+
 
 if __name__=='__main__': unittest.main()

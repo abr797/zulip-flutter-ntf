@@ -83,10 +83,10 @@ if [[ "$api" == 33 ]]; then
   openssl verify -CAfile "$certdir/ca.pem" -verify_ip 127.0.0.1 "$certdir/server.pem"
   hash="$(openssl x509 -subject_hash_old -noout -in "$certdir/ca.pem")"
   [[ "$hash" =~ ^[0-9a-f]{8}$ ]]
-  adbq root; boot
+  bash "$qa/ensure_adb_root.sh" "$serial"; boot
   adbq disable-verity
   adbq reboot; boot
-  adbq root; boot
+  bash "$qa/ensure_adb_root.sh" "$serial"; boot
   adbq remount
   target="/system/etc/security/cacerts/$hash.0"
   adbq shell test ! -e "$target"
