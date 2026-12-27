@@ -12,6 +12,7 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import androidx.annotation.Nullable;
 
 import com.zulip.flutter.R;
 
@@ -46,7 +47,7 @@ public final class NtfNotifications {
     }
 
     /** Keep upstream's channel cleanup and FCM notification queries in their own namespace. */
-    public static boolean ownsChannel(String id) {
+    public static boolean ownsChannel(@Nullable String id) {
         return id != null && (id.startsWith(CHANNEL_PREFIX) || id.equals(SERVICE_CHANNEL));
     }
 

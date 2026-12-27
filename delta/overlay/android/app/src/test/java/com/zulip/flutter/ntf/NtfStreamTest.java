@@ -1,7 +1,5 @@
 package com.zulip.flutter.ntf;
 
-import com.sun.net.httpserver.HttpsConfigurator;
-import com.sun.net.httpserver.HttpsServer;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -15,7 +13,6 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,8 +35,7 @@ public class NtfStreamTest {
         + "\"title\":\"Test channel\",\"message\":\"Hello, мир\",\"priority\":5}";
     private static SSLContext serverTls;
     private static SSLSocketFactory defaultFactory;
-    private HttpsServer server;
-    private java.util.concurrent.ExecutorService pool;
+    private LoopbackHttpsServer server;
     private String baseUrl;
 
     @BeforeClass
@@ -97,18 +93,13 @@ public class NtfStreamTest {
 
     @Before
     public void startServer() throws IOException {
-        server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.setHttpsConfigurator(new HttpsConfigurator(serverTls));
-        pool = java.util.concurrent.Executors.newCachedThreadPool();
-        server.setExecutor(pool);
-        server.start();
-        baseUrl = "https://localhost:" + server.getAddress().getPort();
+        server = new LoopbackHttpsServer(serverTls);
+        baseUrl = "https://localhost:" + server.port();
     }
 
     @After
-    public void stopServer() {
-        server.stop(0);
-        pool.shutdownNow();
+    public void stopServer() throws Exception {
+        if (server != null) server.close();
     }
 
     @Test
@@ -234,11 +225,9 @@ public class NtfStreamTest {
 
     @Test
     public void failedCheckpointDoesNotPostOrAdvanceCursor() throws Exception {
-        AtomicInteger requests = new AtomicInteger();
+        List<String> queries = new java.util.concurrent.CopyOnWriteArrayList<>();
         server.createContext("/", exchange -> {
-            String query = exchange.getRequestURI().getQuery();
-            if (requests.getAndIncrement() == 0) assertEquals("since=none", query);
-            else assertTrue(query.matches("since=[1-9][0-9]{9}"));
+            queries.add(exchange.getRequestURI().getQuery());
             exchange.sendResponseHeaders(200, 0);
             try (OutputStream response = exchange.getResponseBody()) {
                 response.write((MESSAGE + "\n").getBytes(StandardCharsets.UTF_8));
@@ -261,7 +250,13 @@ public class NtfStreamTest {
         }, () -> {}, new long[]{20})) {
             delivery.start();
             assertTrue(receipt.await(5, TimeUnit.SECONDS));
-            assertTrue(requests.get() >= 2);
+            assertTrue(queries.size() >= 2);
+        }
+        List<String> observed = List.copyOf(queries);
+        assertEquals("since=none", observed.get(0));
+        assertTrue(observed.get(1).matches("since=[1-9][0-9]{9}"));
+        for (String query : observed.subList(2, observed.size())) {
+            assertEquals("since=synthetic001", query);
         }
     }
 
@@ -416,7 +411,7 @@ public class NtfStreamTest {
     public void redirectsDoNotTransmitTopicToAnotherEndpoint() throws Exception {
         AtomicInteger redirected = new AtomicInteger();
         server.createContext("/synthetic_topic/json", exchange -> {
-            exchange.getResponseHeaders().set("Location", baseUrl + "/redirected");
+            exchange.responseHeader("Location", baseUrl + "/redirected");
             exchange.sendResponseHeaders(302, -1);
             exchange.close();
         });

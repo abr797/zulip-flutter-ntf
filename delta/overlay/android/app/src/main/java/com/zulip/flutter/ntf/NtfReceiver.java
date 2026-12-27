@@ -1,6 +1,7 @@
 package com.zulip.flutter.ntf;
 
 import android.content.Context;
+import androidx.annotation.NonNull;
 
 /** Android adapter for one account's reconnecting delivery worker. */
 public final class NtfReceiver implements AutoCloseable {
@@ -13,7 +14,7 @@ public final class NtfReceiver implements AutoCloseable {
     }
 
     /** Instrumentation-only synthetic start; no durable synthetic account. */
-    public static NtfReceiver start(Context context, String baseUrl, String topic) {
+    @NonNull public static NtfReceiver start(@NonNull Context context, @NonNull String baseUrl, @NonNull String topic) {
         NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
             private String value;
             public String read() { return value; }

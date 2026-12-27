@@ -30,6 +30,7 @@ class NtfHostIsolationTest {
                 manager.notify(channel, id, AndroidNotification.Builder(context, channel)
                     .setSmallIcon(R.drawable.zulip_notification)
                     .setContentTitle("Synthetic QA")
+                    .setGroup("synthetic-qa-group")
                     .build())
             }
 

@@ -2,6 +2,7 @@ package com.zulip.flutter.ntf;
 
 import android.app.NotificationManager;
 import android.content.Context;
+import android.os.SystemClock;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
 
@@ -90,14 +91,14 @@ public class NtfSecureStoreTest {
             manager.areNotificationsEnabled());
         String first = account();
         String second = account();
-        NtfStream.Message message = new NtfStream.Message("synthetic", "Test", "Test", 3);
+        NtfStream.Message message = new NtfStream.Message("synthetic001", "Test", "Test", 3);
         try {
             new NtfNotifications(context, first).show(message);
             new NtfNotifications(context, second).show(message);
-            assertTrue(hasNotification(manager, first));
-            assertTrue(hasNotification(manager, second));
+            waitForNotification(manager, first, true);
+            waitForNotification(manager, second, true);
             NtfNotifications.removeAccount(context, first);
-            assertFalse(hasNotification(manager, first));
+            waitForNotification(manager, first, false);
             assertTrue(hasNotification(manager, second));
         } finally {
             NtfNotifications.removeAccount(context, first);
@@ -105,9 +106,18 @@ public class NtfSecureStoreTest {
         }
     }
 
+    private void waitForNotification(NotificationManager manager, String account, boolean expected) {
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        do {
+            if (hasNotification(manager, account) == expected) return;
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("Synthetic notification did not reach expected state");
+    }
+
     private boolean hasNotification(NotificationManager manager, String account) {
         for (var entry : manager.getActiveNotifications()) {
-            if (("ntf-message:" + account + ":synthetic").equals(entry.getTag())) return true;
+            if (("ntf-message:" + account + ":synthetic001").equals(entry.getTag())) return true;
         }
         return false;
     }
