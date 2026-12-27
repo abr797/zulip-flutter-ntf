@@ -1,6 +1,6 @@
 import unittest
 from xml.etree.ElementTree import Element
-from managed_smoke import is_realm_header, notification_target, pending_intent_state
+from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids
 
 
 def label(node):
@@ -25,7 +25,7 @@ class ManagedSelectorTest(unittest.TestCase):
 
 class TapDiagnosticTest(unittest.TestCase):
     def node(self, text, bounds, desc='', package='com.android.systemui'):
-        return Element('node', {'package':package,'text':text,'bounds':bounds,'content-desc':desc})
+        return Element('node', {'package':package,'text':text,'bounds':bounds,'content-desc':desc,'clickable':'true'})
 
     def test_select_text_over_large_parent(self):
         title=self.node('QA bridge 101 1','[10,40][110,60]')
@@ -42,6 +42,26 @@ class TapDiagnosticTest(unittest.TestCase):
         body=self.node('**QA Sender:** '+marker,'[10,40][110,60]')
         unrelated=self.node('**QA Sender:** QA bridge 101 10','[1,1][2,2]')
         self.assertIs(notification_target([unrelated,body],marker,label),body)
+
+    def test_click_nearest_actual_row_not_nonclickable_text_or_shade(self):
+        marker='QA bridge 101 1'
+        body=self.node('**QA Sender:** '+marker,'[20,70][190,95]')
+        body.set('clickable','false')
+        row=self.node('','[10,40][220,120]'); row.set('clickable','true'); row.append(body)
+        shade=self.node('','[0,0][300,500]'); shade.set('clickable','true'); shade.append(row)
+        self.assertIs(notification_target(list(shade.iter('node')),marker,label),row)
+        self.assertIsNone(notification_target([body],marker,label))
+
+    def test_reject_broad_shade_with_other_notification(self):
+        body=self.node('**QA Sender:** QA bridge 101 1','[20,70][190,95]'); body.set('clickable','false')
+        other=self.node('**QA Sender:** QA bridge 102 2','[20,130][190,155]'); other.set('clickable','false')
+        shade=self.node('','[0,0][300,500]'); shade.append(body); shade.append(other)
+        self.assertIsNone(notification_target(list(shade.iter('node')),'QA bridge 101 1',label))
+
+    def test_cold_process_pid_parser_exact_package(self):
+        report='PID NAME\n1 com.zulipmobile\n42 com.zulipmobile\n43 com.zulipmobile:other\n44 com.zulipmobile.fake\n45 system_server\nnot-a-pid com.zulipmobile\n'
+        self.assertEqual(exact_app_pids(report),[42])
+        self.assertEqual(exact_app_pids('PID NAME\n43 com.zulipmobile:other'),[])
 
     def test_pending_intent_state_scoped(self):
         rec='NotificationRecord(com.zulipmobile ntf-message:'+('a'*64)+':QA0000000001)\n  contentIntent=PendingIntent{abc}\n'

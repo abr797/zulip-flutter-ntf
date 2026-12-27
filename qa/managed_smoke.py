@@ -47,23 +47,45 @@ def is_realm_header(node, label):
             and label(node).splitlines()[-1:] == ['QA Managed'])
 
 
+def valid_bounds(node):
+    bounds=[int(v) for v in re.findall(r'\d+',node.get('bounds',''))]
+    return bounds if len(bounds)==4 and bounds[2]>bounds[0] and bounds[3]>bounds[1] else None
+
+
 def notification_target(candidates, marker, label):
-    """Choose the observed notification's actual title/body node, not its parent."""
+    """Find exact text, then the innermost clickable SystemUI row containing it."""
     matches=[]
-    # Exact bridge wire body contains the sender prefix; native BigText keeps it.
     accepted={marker, '**QA Sender:** '+marker}
+    parents={child:parent for parent in candidates for child in parent if child.tag=='node'}
     for node in candidates:
         if node.get('package') != 'com.android.systemui':
             continue
         direct=node.get('text','') in accepted
         if not direct and not accepted.intersection(label(node).splitlines()):
             continue
-        bounds=[int(v) for v in re.findall(r'\d+',node.get('bounds',''))]
-        if len(bounds)!=4 or bounds[2]<=bounds[0] or bounds[3]<=bounds[1]:
-            continue
+        bounds=valid_bounds(node)
+        if bounds is None: continue
         area=(bounds[2]-bounds[0])*(bounds[3]-bounds[1])
         matches.append((not direct,area,node))
-    return min(matches,key=lambda item:item[:2])[2] if matches else None
+    for _,_,text in sorted(matches,key=lambda item:item[:2]):
+        candidate=text
+        while candidate is not None and candidate.get('package')=='com.android.systemui':
+            if candidate.get('clickable')=='true' and valid_bounds(candidate):
+                # Never tap a broad group/shade container containing another
+                # synthetic notification in place of this exact event row.
+                markers={m for n in candidate.iter('node') for m in
+                         re.findall(r'QA (?:bridge \d+ \d+|negative [a-z-]+)',label(n))}
+                if markers <= {marker}: return candidate
+                break
+            candidate=parents.get(candidate)
+    return None
+
+
+def exact_app_pids(report):
+    """Only exact QA app process names, never app-like/system process names."""
+    return [int(parts[0]) for line in report.splitlines()
+            if len(parts:=line.split())==2 and parts[0].isdigit()
+            and int(parts[0])>1 and parts[1]=='com.zulipmobile']
 
 
 def pending_intent_state(report,event_id):
@@ -157,7 +179,7 @@ def main():
             raise RuntimeError('Native message priority channel/importance not observed')
         print(f'Observed Android event channel for priority {priority}',flush=True)
 
-    def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id):
+    def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id, require_cold=False):
         before_serial=control('/stats')['numeric_serial']
         # Open the genuine Android notification shade and tap its visible content.
         adb('shell','cmd','statusbar','expand-notifications')
@@ -176,19 +198,29 @@ def main():
                 time.sleep(1)
             else:
                 systemui=[n for n in candidates if n.get('package')=='com.android.systemui']
-                print(f'SystemUI selector diagnostic: nodes={len(systemui)}, '
-                      f'marker_substring_nodes={sum(marker in label(n) for n in systemui)}',flush=True)
-                raise RuntimeError('Exact synthetic SystemUI notification text not observed')
-            print('Observed exact SystemUI notification text; class='+str(node.get('class'))+
-                  ', clickable='+str(node.get('clickable')),flush=True)
+                matching=[n for n in systemui if marker in label(n)]
+                print(f'SystemUI selector diagnostic: nodes={len(systemui)}, marker_substring_nodes={len(matching)}',flush=True)
+                parents={child:parent for parent in candidates for child in parent if child.tag=='node'}
+                node=next((n for n in matching if marker in n.get('text','')),None)
+                while node is not None and node.get('package')=='com.android.systemui':
+                    # No text, content-desc, notification data or app identifiers.
+                    print('SystemUI matching ancestry: class='+str(node.get('class'))+
+                          ', clickable='+str(node.get('clickable'))+', bounds='+str(node.get('bounds')),flush=True)
+                    node=parents.get(node)
+                raise RuntimeError('Exact clickable synthetic SystemUI notification target not observed')
+            print('Observed exact SystemUI notification clickable target; class='+str(node.get('class'))+
+                  ', clickable='+str(node.get('clickable'))+', bounds='+str(node.get('bounds')),flush=True)
             record=adb('shell','dumpsys','notification','--noredact')
             print('Notification contentIntent state: '+pending_intent_state(record,current_event_id),flush=True)
             try: before_dispatch=adb('logcat','-d','-b','events',timeout=15)
             except (OSError, subprocess.SubprocessError): before_dispatch=''
+            if require_cold and exact_app_pids(adb('shell','ps','-A','-o','PID,NAME')):
+                raise RuntimeError('QA app process exists immediately before cold tap')
             tap(node)
             # If routing fails, still distinguish OS auto-cancel and numeric
             # authenticated requests from the merely observed accessibility node.
             try:
+                wait_notice(current_event_id,False,timeout=12)
                 visible(expected,90)
             finally:
                 try: after_dispatch=adb('logcat','-d','-b','events',timeout=15)
@@ -234,49 +266,15 @@ def main():
     wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==4,
                'second account requests once and subscribes after real bridge triple')
     wait_foreground('two managed accounts')
-    def independent_recovery_after_tap_failure():
-        # These checks do not depend on correct navigation. Preserve the tap
-        # failure separately and never credit a tap or dedup from these probes.
-        before=control('/stats')
-        control('/stream-control',{'user':101,'pause':True})
-        try:
-            wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,
-                       'independent outage: first stream stopped, second remains active',30)
-            cached=publish(101,1)
-            if notice_keys(cached['event_id']): raise RuntimeError('Offline notification unexpectedly delivered')
-        finally:
-            control('/stream-control',{'user':101,'pause':False})
-        wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,
-                   'independent HTTPS reconnect',120)
-        wait_notice(cached['event_id'],True)
-        print('Independent cached recovery after transport outage PASS (not tap/dedup evidence)',flush=True)
-        before=control('/stats')
-        adb('shell','am','force-stop','com.zulipmobile')
-        if not re.search(r'\bstopped=true\b',adb('shell','dumpsys','package','com.zulipmobile')):
-            raise RuntimeError('Force-stopped OS state not observed')
-        wait_state(lambda s:s['active']=={'101':0,'102':0},'independent actual force-stop closes both streams',60)
-        queued=publish(102,2)
-        for _ in range(5):
-            if notice_keys(queued['event_id']): raise RuntimeError('Notification displayed while force-stopped')
-            time.sleep(1)
-        adb('shell','am','start','-W','-n',g['APP'])
-        wait_state(lambda s:all(s['subscriptions'][uid]>before['subscriptions'][uid] for uid in ('101','102'))
-                   and s['posts']=={'101':0,'102':1},'independent subscriptions restore without repeat enrollment',120)
-        wait_notice(queued['event_id'],True)
-        print('Independent force-stop/no delivery and cached restoration after reopen PASS (not tap/dedup evidence)',flush=True)
-
-    try:
-        # Distinct accounts, real bridge link generation and native notification tap.
-        for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
-            event = publish(uid,kind)
-            wait_notice(event['event_id'], True)
-            verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
-            tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
-            wait_notice(event['event_id'], False)
-    except (RuntimeError, subprocess.SubprocessError, OSError):
-        print('Managed tap failed; run independent recovery before propagating failure',flush=True)
-        independent_recovery_after_tap_failure()
-        raise
+    # Prior runs #9/#10 proved independent recovery without taps. Do not
+    # repeat on another early tap failure; the later path tests recovery with
+    # actual tap/dedup evidence when navigation works.
+    for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
+        event = publish(uid,kind)
+        wait_notice(event['event_id'], True)
+        verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
+        tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
+        wait_notice(event['event_id'], False)
     # Reopen normally after force-stop; both stored enrollments must restore
     # without any repeated enrollment request. This is not a cold tap test.
     before=control('/stats')
@@ -300,7 +298,7 @@ def main():
     # while the other stays connected. Publish into the synthetic ntfy cache.
     event=publish(102,2)
     wait_notice(event['event_id'],True)
-    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
+    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=True,current_event_id=event['event_id'])
     wait_notice(event['event_id'],False)
     before=control('/stats')
     control('/stream-control',{'user':101,'pause':True})
@@ -410,6 +408,38 @@ def main():
     wait_notice(event['event_id'],False)
     print('Real notification reopened app from background; launcher observed='+str(launcher)+'; cold Activity observed='+str(cold_activity),flush=True)
 
+    # A real cold process tap requires a posted OS notice and no live app
+    # process before tapping. Never force-stop: Android then removes notices
+    # and disallows delivery until explicit launch. Only the disposable API33
+    # emulator and debuggable app's own UID are eligible for this probe.
+    if args.serial!='emulator-5560' or adb('shell','getprop','ro.build.version.sdk').strip()!='33':
+        raise RuntimeError('Cold process probe requires the isolated API33 QA device')
+    adb('shell','input','keyevent','KEYCODE_HOME')
+    cold=publish(102,2)
+    wait_notice(cold['event_id'],True)
+    def app_pids():
+        return exact_app_pids(adb('shell','ps','-A','-o','PID,NAME'))
+    pids=app_pids()
+    if len(pids)!=1: raise RuntimeError('Expected exactly one QA app process before cold tap')
+    # run-as confines the signal to the debuggable application UID; no root,
+    # force-stop or modification of Android security state.
+    adb('shell','run-as','com.zulipmobile','kill','-9',str(pids[0]))
+    deadline=time.monotonic()+15
+    while time.monotonic()<deadline:
+        if not app_pids(): break
+        time.sleep(1)
+    else: raise RuntimeError('QA app process did not stop')
+    if re.search(r'\bstopped=true\b',adb('shell','dumpsys','package','com.zulipmobile')):
+        raise RuntimeError('Cold process test unexpectedly force-stopped the package')
+    wait_notice(cold['event_id'],True)
+    if app_pids(): raise RuntimeError('QA app process restarted before genuine notification tap')
+    tap_notification(102,2,'QA DM 102',cold['message_id'],fresh_read=True,current_event_id=cold['event_id'],require_cold=True)
+    wait_notice(cold['event_id'],False)
+    if not app_pids() or pids[0] in app_pids(): raise RuntimeError('New process not observed after real tap')
+    wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1 and s['posts']=={'101':0,'102':1},
+               'both subscriptions restored after real cold process tap',120)
+    print('Genuine OS notification opens cold app process and exact account/narrow/anchor PASS',flush=True)
+
     # A transport with no retained event cannot recover it; verify that the
     # next live event is still delivered after disconnect/reconnect.
     before=control('/stats')
@@ -440,8 +470,19 @@ def main():
         before=control('/stats')['numeric_serial']
         adb('shell','cmd','statusbar','expand-notifications')
         try:
-            node=wait_for(lambda n:n.get('package')=='com.android.systemui' and f'QA negative {case}' in label(n),
-                          'negative notification '+case,45)
+            marker=f'QA negative {case}'
+            if case=='absent':
+                # No click intent is deliberately non-actionable. Touch its
+                # exact body, not a clickable container for a different notice.
+                node=wait_for(lambda n:n.get('package')=='com.android.systemui' and n.get('text')==marker,
+                              'exact nonactionable negative notification body',45)
+            else:
+                deadline=time.monotonic()+45
+                while time.monotonic()<deadline:
+                    node=notification_target(g['nodes'](),marker,label)
+                    if node is not None: break
+                    time.sleep(1)
+                else: raise RuntimeError('Exact clickable negative notification target not observed')
             tap(node)
             if expected: visible(expected,45)
         finally: adb('shell','cmd','statusbar','collapse')
