@@ -74,3 +74,7 @@
 ## Тестовые seams и KISS
 
 Наиболее высокий доступный seam: fake Zulip account API/DM history + fake ntfy event stream → notification/tap/account routing, реальный Android harness для lifecycle, существующие upstream notification tests для navigation/display. Не добавлять вторую систему навигации, универсальный SDK, отдельное хранилище сообщений или собственный сервер. Сначала удалить лишние integration points, затем только необходимые hooks с регрессиями. Validate origin/account and redact logs обязательно. Точное выбранное место hooks определяется после pinned checkout; если минимальный adapter не достигает accepted guarantees, применить KISS STOP, не срезать продуктовые гарантии.
+
+## PRODUCT-02 — следующий продуктовый этап (без admission)
+
+[Итоговая продуктовая постановка девяти UX-доработок](product-02-ux-plan.md) содержит user stories, сравнение с pinned upstream, границы, ориентиры минимальной реализации, оценки и observable acceptance. Это не допуск на реализацию и не изменение контрактов PRODUCT-01. Единственная очередь и зависимости — [roadmap](../outcome-first-roadmap.md); исполнительные детали каждого source slice уточняются только после явного допуска и повторной проверки upstream/KISS. PARK-UX-02 — будущий обязательный пакет QA; release authority отдельно.

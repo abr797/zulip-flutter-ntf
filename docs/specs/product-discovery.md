@@ -57,3 +57,7 @@ To-be: Zulip Server → ntfy4zulip → ntfy Server → изолированны�
 Референс [ntfy Android](https://github.com/binwiederhier/ntfy-android/tree/294b76b6e76b7d8ed249cb9e328670186af7fa27) (Apache-2.0): reuse минимально необходимых частей SubscriberService, JsonConnection/HTTP subscription, NotificationParser, lifecycle/reconnect. Не переносить приложение целиком, универсальные настройки, FCM и plaintext URL/topic logging. Обязательны происхождение, лицензия, уведомления об изменениях. Нативный Android lifecycle и локальные уведомления внутри Custom Zulip, существующий Zulip open seam; [ADR](../adr/0001-android-direct-ntfy.md).
 
 Delta only / overlay first: собственный модуль по возможности новыми файлами, в upstream — минимальные hooks жизненного цикла, уведомлений и открытия сообщений. Никаких неизменённых копий upstream. Любые новые patches обосновывать стоимостью переносов, проверять ровно тот workspace, который собирается. Реализация должна быть воспроизводима и переносима на следующий upstream.
+
+## Следующий продуктовый этап
+
+[PRODUCT-02 — девять пользовательских UX-доработок Android](product-02-ux-plan.md), 2026-12-27: состав и продуктовый план зафиксированы по выбору Owner. Отдельный этап без допуска к реализации; существующие scope и критерии PRODUCT-01, PARK-NTF и REL-01 не меняются. Порядок и допуск — только [roadmap](../outcome-first-roadmap.md).
