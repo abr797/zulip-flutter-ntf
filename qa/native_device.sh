@@ -118,7 +118,8 @@ if [[ "$api" == 33 ]]; then
   kill "$server_pid"; wait "$server_pid" || true; server_pid=''
   # Same emulator, same APK; clear only the synthetic app data from native QA.
   adbq shell pm clear "$app"
-  adbq shell pm grant "$app" android.permission.POST_NOTIFICATIONS
+  adbq shell pm revoke "$app" android.permission.POST_NOTIFICATIONS
+  adbq shell pm clear-permission-flags "$app" android.permission.POST_NOTIFICATIONS user-set user-fixed
   test ! -e "$fixture"
   test -s "$QA_MANAGED_FIXTURE_PATH"
   echo "Using managed raw API fixture checked before exact APK build"

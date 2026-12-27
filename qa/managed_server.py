@@ -57,6 +57,7 @@ class Fixture:
         self.numeric_reads = []
         self.numeric_serial = 0
         self.paused_streams = set()
+        self.since_history = {uid: [] for uid in self.accounts}
 
     def as_account(self, request):
         for uid, a in self.accounts.items():
@@ -108,6 +109,7 @@ class Fixture:
             return error(400)
         queue = asyncio.Queue()
         self.subscriptions[uid] += 1
+        self.since_history[uid].append('none' if since == 'none' else 'timestamp' if since.isdigit() else 'event')
         self.active_streams[uid].add(queue)
         print(f'Observed synthetic HTTPS subscription for account {uid}', flush=True)
         history = self.ntf_history[uid]
@@ -188,6 +190,13 @@ class Fixture:
             all_messages = [*account['messages'], *copy.deepcopy(self.messages[uid])]
             for term in terms:
                 op, operand = term['operator'], term.get('operand')
+                if op in {'channel','stream'} and int(operand) == 4242:
+                    anchor = request.query.get('anchor','newest')
+                    if anchor.isdigit():
+                        self.numeric_serial += 1
+                        self.numeric_reads.append({'serial':self.numeric_serial,'user':uid,'anchor':int(anchor),'narrow':terms})
+                        self.numeric_reads = self.numeric_reads[-50:]
+                    return error(400)
                 if op in {'dm','pm-with'}:
                     ids = set(operand if isinstance(operand,list) else [int(i) for i in operand.split(',')]) | {uid}
                     all_messages = [m for m in all_messages if isinstance(m['display_recipient'], list)
@@ -219,7 +228,7 @@ class Fixture:
             'subscriptions':self.subscriptions,'publishes':self.publishes,
             'active':{uid:len(q) for uid,q in self.active_streams.items()},
             'history_count':{uid:len(m) for uid,m in self.messages.items()},
-            'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial})
+            'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial, 'since_history':self.since_history})
 
     async def control_stream(self, request):
         params = await request.json()
@@ -264,8 +273,28 @@ class Fixture:
         poller = NotificationPoller(database=DB(), ntfy=self.ntfy, zulip_site=ZULIP,
             topic_secret=self.secret, topic_prefix='qa')
         sent, failed = await poller.scan_once()
+        event_id = self.ntf_history[uid][-1]['id'] if sent==1 else None
+        if sent==1 and params.get('cache') is False:
+            self.ntf_history[uid].pop()
         return web.json_response({'sent':sent,'failed':failed,'message_id':message['id'],
-            'event_id':self.ntf_history[uid][-1]['id'] if sent==1 else None})
+            'event_id':event_id})
+
+    async def control_negative(self, request):
+        # Deliberately malformed synthetic messages, not valid poller output.
+        params = await request.json()
+        uid = int(params['user'])
+        case = params['case']
+        if uid not in self.accounts or case not in {'absent','wrong','wrong-account','malformed','deleted','inaccessible'}:
+            return error(400)
+        missing = uid * 100 + 99
+        links = {'absent': None, 'wrong': 'https://wrong.invalid/#narrow/channel/42-qa-channel/topic/qa-topic/near/10101',
+            'wrong-account': f'{ZULIP}/#narrow/dm/{102 if uid==101 else 101},103/near/{missing}',
+            'malformed': f'{ZULIP}/#narrow/channel/42-qa-channel/topic/qa-topic/near/0',
+            'deleted': f'{ZULIP}/#narrow/channel/42-qa-channel/topic/qa-topic/near/{missing}',
+            'inaccessible': f'{ZULIP}/#narrow/channel/4242-unavailable/topic/qa-topic/near/{missing}'}
+        topic = topic_for_user(uid, self.secret, 'qa')
+        sent = await self.ntfy.send(topic=topic,title='QA negative', message=f'QA negative {case}',click=links[case])
+        return web.json_response({'sent':sent,'event_id':self.ntf_history[uid][-1]['id'] if sent else None,'message_id':missing})
 
 
 async def main():
@@ -286,6 +315,7 @@ async def main():
         control = web.Application(); control.router.add_get('/stats',state.stats); control.router.add_post('/publish',state.control_publish)
         control.router.add_post('/stream-control',state.control_stream); control.router.add_post('/replay',state.control_replay)
         control.router.add_get('/audit',state.control_audit)
+        control.router.add_post('/negative',state.control_negative)
         runners = []
         try:
             for app, port, tls in ((ntfy,18766,server_tls),(zulip,18765,server_tls),(control,18767,None)):

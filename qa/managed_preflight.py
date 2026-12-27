@@ -123,6 +123,36 @@ with (fixture.parent / 'managed-preflight.log').open('w') as log:
                 assert recovered['id']==result['event_id']
                 assert request(control+'/replay',body={'user':uid,'event_id':recovered['id']})['ok']
                 assert json.loads(stream.readline())==recovered
+            last_id=recovered['id']
+            with opener.open(ntfy+'/'+topic+'/json?since=none',timeout=10) as stream:
+                assert json.loads(stream.readline())['event']=='open'
+                for case in ('absent','wrong','wrong-account','malformed','deleted','inaccessible'):
+                    response=request(control+'/negative',body={'user':uid,'case':case})
+                    event=json.loads(stream.readline())
+                    assert response['sent'] and event['id']==response['event_id']
+                    assert event['message']==f'QA negative {case}'
+                    assert ('click' in event)==(case!='absent')
+                    if case=='wrong': assert event['click'].startswith('https://wrong.invalid/')
+                    if case in {'deleted','inaccessible'}:
+                        assert event['click'].endswith('/near/'+str(response['message_id']))
+                        q=urllib.parse.urlencode({'narrow':json.dumps([{'operator':'channel','operand':42 if case=='deleted' else 4242},{'operator':'topic','operand':'qa-topic'}]),
+                            'anchor':response['message_id'],'num_before':20,'num_after':20})
+                        read=request(realm+'/api/v1/messages?'+q,auth=auth,status=200 if case=='deleted' else 400)
+                        if case=='deleted': assert not read['found_anchor'] and len(read['messages'])==2
+                        else: assert read['result']=='error'
+                last_id=event['id']
+                request(control+'/stream-control',body={'user':uid,'pause':True})
+                assert not stream.readline()
+            try:
+                dropped=request(control+'/publish',body={'user':uid,'kind':1,'cache':False})
+                assert dropped['sent']==1 and dropped['event_id']
+            finally:
+                request(control+'/stream-control',body={'user':uid,'pause':False})
+            sentinel=request(control+'/publish',body={'user':uid,'kind':2})
+            with opener.open(ntfy+'/'+topic+'/json?since='+last_id,timeout=10) as stream:
+                assert json.loads(stream.readline())['event']=='open'
+                assert json.loads(stream.readline())['id']==sentinel['event_id']
+            print('Synthetic negative click and unavailable cache wire fixtures PASS for account',uid,flush=True)
             print('Synthetic managed exact bridge and TLS fixture preflight PASS for account',uid,flush=True)
         assert request(control+'/stats')['posts']=={'101':0,'102':1}
         print('Managed two-account raw history/request/bridge/TLS preflight PASS (not device evidence)',flush=True)
