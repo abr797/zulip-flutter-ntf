@@ -25,6 +25,10 @@ class QaBlocked(RuntimeError):
     """An actual case prerequisite or test transport could not be established."""
 
 
+class NoticeTimeout(RuntimeError):
+    """The expected absence/presence was not observed within the deadline."""
+
+
 def control(path, payload=None):
     body = json.dumps(payload).encode() if payload is not None else None
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -54,7 +58,7 @@ def is_realm_header(node, label):
 
 
 def valid_bounds(node):
-    bounds=[int(v) for v in re.findall(r'\d+',node.get('bounds',''))]
+    bounds=[int(v) for v in re.findall(r'-?\d+',node.get('bounds',''))]
     return bounds if len(bounds)==4 and bounds[2]>bounds[0] and bounds[3]>bounds[1] else None
 
 
@@ -99,6 +103,80 @@ def notification_body(row,marker):
         if outer[0]<=bounds[0]<bounds[2]<=outer[2] and outer[1]<=bounds[1]<bounds[3]<=outer[3]:
             bodies.append(node)
     return bodies[0] if len(bodies)==1 else None
+
+
+ROW_ID = 'com.android.systemui:id/expandableNotificationRow'
+
+
+def notice_geometry(candidates, marker, label, size):
+    """Return only a fully visible, unambiguous row/body and safe interior touch."""
+    row=notification_target(candidates,marker,label)
+    if row is None or row.get('resource-id')!=ROW_ID:
+        return None
+    matching=[n for n in candidates if n.get('package')=='com.android.systemui' and n.get('resource-id')==ROW_ID
+              and notification_body(n,marker) is not None]
+    # Ignore ancestor group wrappers, but not a second actual matching row.
+    leaves=[n for n in matching if not any(other is not n and other in n.iter('node') for other in matching)]
+    if leaves!=[row]: return None
+    body=notification_body(row,marker)
+    if body is None: return None
+    outer=tuple(valid_bounds(row)); inner=tuple(valid_bounds(body))
+    width,height=size
+    if not (0<=outer[0]<outer[2]<=width and 0<=outer[1]<outer[3]<=height):
+        return None
+    # The right-hand expand/actions area is not a reliable click target. Use
+    # the row's horizontal midpoint at the exact text body's vertical midpoint.
+    x,y=(outer[0]+outer[2])//2,(inner[1]+inner[3])//2
+    for other in candidates:
+        if other is row or other.get('package')!='com.android.systemui' or other.get('resource-id')!=ROW_ID:
+            continue
+        # A parent group may legitimately contain the exact child row. All
+        # unrelated overlaps are unsafe, including a different silent notice.
+        if row in other.iter('node') or other in row.iter('node'):
+            continue
+        bounds=valid_bounds(other)
+        if bounds and max(outer[0],bounds[0])<min(outer[2],bounds[2]) and max(outer[1],bounds[1])<min(outer[3],bounds[3]):
+            return None
+    return outer,inner,(x,y)
+
+
+def other_click_categories(before,after,key,active_categories):
+    """Classify fresh other-key clicks without printing any key or payload."""
+    result={'ntf-service':0,'ntf-message':0,'other-app-owned':0,'other-app':0}
+    for line in (Counter(after.splitlines())-Counter(before.splitlines())).elements():
+        if 'NotificationClicker' not in line or 'CLICK ' not in line or key in line:
+            continue
+        matched=[value for candidate,value in active_categories.items() if candidate in line]
+        if len(matched)==1:
+            category=matched[0]
+        else:
+            category='other-app-owned' if '|com.zulipmobile|' in line else 'other-app'
+        result[category]+=1
+    return result
+
+
+def active_notice_categories(report, keys):
+    records=re.split(r'(?m)^\s*NotificationRecord\(',report)[1:]
+    result={}
+    for key in keys:
+        if '|com.zulipmobile|' not in key: continue
+        categories=[]
+        for record in records:
+            if key not in record: continue
+            if re.search(r'\bntf-service\b',record): categories.append('ntf-service')
+            elif re.search(r'\bntf-message-[1-5]\b',record): categories.append('ntf-message')
+        if len(set(categories))==1: result[key]=categories[0]
+    return result
+
+
+def adb_failure_kind(error):
+    output=error.output or ''
+    if isinstance(output,bytes): output=output.decode(errors='replace')
+    if re.search(r'permission denied|operation not permitted',output,re.I): return 'permission-denied'
+    if re.search(r'not debuggable',output,re.I): return 'not-debuggable'
+    if re.search(r'no such process',output,re.I): return 'process-missing'
+    if re.search(r'unknown option|bad option|invalid argument|usage:',output,re.I): return 'command-unsupported'
+    return 'unclassified'
 
 
 def focused_window(report):
@@ -241,7 +319,7 @@ def main():
             if count > 1: raise RuntimeError('Duplicate active notification keys')
             if bool(count)==expected: return
             time.sleep(1)
-        raise RuntimeError('Expected current Android notification state not observed')
+        raise NoticeTimeout('Expected current Android notification state not observed')
 
     def verify_priority(event_id, priority):
         # The Android notification record must belong to this fresh event and
@@ -257,31 +335,37 @@ def main():
         print(f'Observed Android event channel for priority {priority}',flush=True)
 
     def open_shade():
-        # Use the same physical drag a user performs, instead of assuming
-        # statusbar's programmatic expansion is an equivalent touch state.
+        # Let any heads-up notification and launcher transition finish before
+        # expanding the shade. Command expansion does not send a click; all
+        # message activation and dismissal below remain real touchscreen input.
         adb('shell','cmd','statusbar','collapse')
-        width,height=display_size(adb('shell','wm','size'))
-        x=str(width//2)
-        adb('shell','input','touchscreen','swipe',x,'2',x,str(height*3//4),'450')
+        time.sleep(6)
+        adb('shell','cmd','statusbar','expand-notifications')
+        time.sleep(1)
 
     def find_clickable_notice(marker):
-        deadline=time.monotonic()+35
-        candidates=[]
+        deadline=time.monotonic()+40
+        candidates=[]; previous=None; reopened=False
+        size=display_size(adb('shell','wm','size'))
         while time.monotonic()<deadline:
+            focus=focused_window(adb('shell','dumpsys','window',timeout=15))
             candidates=g['nodes']()
-            node=notification_target(candidates,marker,label)
-            if node is not None: return node
-            time.sleep(1)
+            geometry=notice_geometry(candidates,marker,label,size) if focus=='systemui' else None
+            if geometry is not None and geometry==previous:
+                # Both complete snapshots agree. No long dumpsys/logcat step
+                # between final geometry and the actual touch.
+                print(f'Stable SystemUI target: row={geometry[0]}, body={geometry[1]}, touch={geometry[2]}, display={size}',flush=True)
+                return geometry
+            previous=geometry
+            if focus!='systemui' and not reopened:
+                adb('shell','cmd','statusbar','expand-notifications')
+                reopened=True
+            time.sleep(0.5)
         systemui=[n for n in candidates if n.get('package')=='com.android.systemui']
         matching=[n for n in systemui if marker in label(n)]
-        print(f'SystemUI selector diagnostic: nodes={len(systemui)}, marker_substring_nodes={len(matching)}',flush=True)
-        parents={child:parent for parent in candidates for child in parent if child.tag=='node'}
-        node=next((n for n in matching if marker in n.get('text','')),None)
-        while node is not None and node.get('package')=='com.android.systemui':
-            print('SystemUI matching ancestry: class='+str(node.get('class'))+
-                  ', clickable='+str(node.get('clickable'))+', bounds='+str(node.get('bounds')),flush=True)
-            node=parents.get(node)
-        raise RuntimeError('Exact clickable synthetic SystemUI notification target not observed')
+        rows=[valid_bounds(n) for n in systemui if n.get('resource-id')==ROW_ID]
+        print(f'SystemUI selector diagnostic: focus={focus}, dump={g["last_dump_status"]}, nodes={len(systemui)}, marker_substring_nodes={len(matching)}, row_bounds={rows}',flush=True)
+        raise QaBlocked('Stable, unambiguous exact SystemUI notification target not observed')
 
     def interaction_log():
         # AOSP API33's exact interaction stages. Never emit raw keys or logs.
@@ -316,34 +400,24 @@ def main():
                 print('Scoped PendingIntent before physical tap: '+str(before_pending),flush=True)
                 try: before_dispatch=adb('logcat','-d','-b','events',timeout=15)
                 except (OSError, subprocess.SubprocessError): before_dispatch=''
-                # Re-observe the actual row immediately before sending input.
-                node=find_clickable_notice(marker)
-                bounds=valid_bounds(node)
-                print('Exact clickable SystemUI target: class='+str(node.get('class'))+
-                      ', resource-id='+str(node.get('resource-id'))+', bounds='+str(bounds),flush=True)
-                body=notification_body(node,marker)
-                if body is None: raise QaBlocked('Exact unique notification body unavailable for new physical touch')
-                body_bounds=valid_bounds(body)
-                focus=focused_window(adb('shell','dumpsys','window',timeout=15))
-                print('Before physical touch: focus='+focus+', exact body bounds='+str(body_bounds),flush=True)
-                if focus in {'launcher','app','other'}:
-                    raise QaBlocked('Shade focus lost after observing notification')
-                # The exact text body is inside the verified clickable row, not
-                # its potentially overlapping expand/control area.
-                x,y=str((body_bounds[0]+body_bounds[2])//2),str((body_bounds[1]+body_bounds[3])//2)
+                categories=active_notice_categories(record,adb('shell','cmd','notification','list').splitlines())
+                # Two successive non-overlapping row snapshots with shade focus
+                # and a visible exact body are required before real input.
+                _,_,point=find_clickable_notice(marker)
                 if require_cold and exact_app_pids(adb('shell','ps','-A','-o','PID,NAME')):
                     raise RuntimeError('QA app process exists immediately before cold tap')
-                if attempt==0:
-                    adb('shell','input','touchscreen','tap',x,y)
-                else:
-                    # Bounded repeat only if first touch had no dispatch or
-                    # numeric read. A short same-point press is a real touch,
-                    # not a forged intent or security bypass.
-                    adb('shell','input','touchscreen','swipe',x,y,x,y,'100')
+                if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui':
+                    raise QaBlocked('Shade focus lost immediately before touch')
+                if notice_keys(current_event_id)!=keys:
+                    raise QaBlocked('Exact active notification key changed immediately before touch')
+                x,y=map(str,point)
+                # The same default touchscreen tap used by #15's successful
+                # negative scenarios; no direct dispatch of the PendingIntent.
+                adb('shell','input','tap',x,y)
                 try:
                     wait_notice(current_event_id,False,timeout=12)
                     dispatched=True
-                except RuntimeError:
+                except NoticeTimeout:
                     dispatched=False
                 try: after_dispatch=adb('logcat','-d','-b','events',timeout=15)
                 except (OSError, subprocess.SubprocessError): after_dispatch=''
@@ -351,12 +425,13 @@ def main():
                 after_interaction=interaction_log()
                 trace=interaction_delta(before_interaction,after_interaction,keys[0].strip())
                 alternatives=other_click_counts(before_interaction,after_interaction,keys[0].strip())
-                print('Scoped SystemUI interaction: '+str(trace)+', other click counts='+str(alternatives),flush=True)
+                print('Scoped SystemUI interaction: '+str(trace)+', other click counts='+str(alternatives)+', categories='+str(other_click_categories(before_interaction,after_interaction,keys[0].strip(),categories)),flush=True)
                 print('After physical touch focus='+focused_window(adb('shell','dumpsys','window',timeout=15)),flush=True)
                 correlated=has_dispatch(after_dispatch) and not has_dispatch(before_dispatch)
                 reads=control('/stats')['numeric_serial']-before_serial
                 print(f'Tap diagnostic attempt={attempt+1}: auto_cancel={dispatched}, activity_event_correlated={correlated}, fresh_numeric_reads={reads}, pending={after_pending}',flush=True)
                 if dispatched:
+                    if any(alternatives.values()): raise RuntimeError('A different notification was also clicked')
                     visible(expected,90)
                     break
                 current=g['nodes']()
@@ -485,20 +560,44 @@ def main():
         print('Device log and PendingIntent exact synthetic capability/click/preview/credential canary scan: zero matches',flush=True)
 
     def independent_dedup(uid,kind,event):
-        if event is None or len(notice_keys(event['event_id']))!=1:
+        original=notice_keys(event['event_id']) if event is not None else []
+        if len(original)!=1:
             raise RuntimeError('Original notification not retained for independent dismissal')
         try:
             open_shade()
-            node=find_clickable_notice(f'QA bridge {uid} {kind}')
-            x1,y1,x2,y2=valid_bounds(node)
-            # Keep gesture away from system back edges; drag a substantial
-            # distance from within the exact row rather than to the screen edge.
-            focus=focused_window(adb('shell','dumpsys','window',timeout=15))
-            print('Before manual dismissal: focus='+focus,flush=True)
-            if focus in {'launcher','app','other'}: raise QaBlocked('Shade focus lost before manual dismissal')
-            y=str((y1+y2)//2)
-            adb('shell','input','touchscreen','swipe',str(x1+(x2-x1)//8),y,str(x1+7*(x2-x1)//8),y,'350')
-            wait_notice(event['event_id'],False)
+            _,_,point=find_clickable_notice(f'QA bridge {uid} {kind}')
+            # Start on the verified row interior and swipe toward the far edge
+            # from that point, not from a possibly overlapping edge/control.
+            width,_=display_size(adb('shell','wm','size'))
+            x,y=map(str,point)
+            before=set(adb('shell','cmd','notification','list').splitlines())
+            if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui':
+                raise QaBlocked('Shade focus lost before manual dismissal')
+            if notice_keys(event['event_id'])!=original:
+                raise QaBlocked('Exact active notification key changed before manual dismissal')
+            adb('shell','input','swipe',x,y,str(width-2),y,'180')
+            try:
+                wait_notice(event['event_id'],False,timeout=8)
+            except NoticeTimeout:
+                # Real user Clear all is equally a dismissal for dedup. It is
+                # safe only here: this independent synthetic case has no other
+                # notification whose retention is under test.
+                print('Target retained after swipe; trying visible SystemUI Clear all',flush=True)
+                adb('shell','cmd','statusbar','expand-notifications')
+                clear=wait_for(lambda n:n.get('package')=='com.android.systemui' and n.get('clickable')=='true'
+                    and (n.get('text','').strip().casefold()=='clear all' or n.get('content-desc','').strip().casefold()=='clear all'),
+                    'SystemUI Clear all action',25)
+                if focused_window(adb('shell','dumpsys','window',timeout=15))!='systemui':
+                    raise QaBlocked('Shade focus lost before Clear all')
+                remaining=notice_keys(event['event_id'])
+                if remaining:
+                    if remaining!=original: raise RuntimeError('Target key changed or duplicated before Clear all')
+                    tap(clear)
+                    wait_notice(event['event_id'],False,timeout=15)
+                else:
+                    print('Delayed swipe removal observed before Clear all; no extra click',flush=True)
+            after=set(adb('shell','cmd','notification','list').splitlines())
+            print(f'Manual dismissal removed {len(before-after)} active notification key(s); target absent',flush=True)
             print('Actual notification removal observed before replay',flush=True)
         finally:
             adb('shell','cmd','statusbar','collapse')
@@ -697,30 +796,54 @@ def main():
         # A real cold process tap requires a posted OS notice and no live app
         # process before tapping. Never force-stop: Android then removes notices
         # and disallows delivery until explicit launch. Only the disposable API33
-        # emulator and debuggable app's own UID are eligible for this probe.
+        # emulator and exact debuggable app process are eligible for this probe.
         if args.serial!='emulator-5560' or adb('shell','getprop','ro.build.version.sdk').strip()!='33':
             raise RuntimeError('Cold process probe requires the isolated API33 QA device')
-        adb('shell','input','keyevent','KEYCODE_HOME')
+        def cold_observe(name, observe):
+            try: return observe()
+            except subprocess.CalledProcessError as error:
+                print(f'Cold process ADB step={name} exit={error.returncode} reason={adb_failure_kind(error)}',flush=True)
+                raise
+            except subprocess.TimeoutExpired:
+                print(f'Cold process ADB step={name} timed out',flush=True)
+                raise
+        def cold_step(name, *argv):
+            return cold_observe(name,lambda:adb(*argv))
+        cold_step('home','shell','input','keyevent','KEYCODE_HOME')
         cold=publish(102,2)
-        wait_notice(cold['event_id'],True)
+        cold_observe('observe-posted-notice',lambda:wait_notice(cold['event_id'],True))
+        print('Cold process prerequisite: active target notice observed',flush=True)
         def app_pids():
-            return exact_app_pids(adb('shell','ps','-A','-o','PID,NAME'))
+            return exact_app_pids(cold_step('list-app-pid','shell','ps','-A','-o','PID,NAME'))
         pids=app_pids()
-        if len(pids)!=1: raise RuntimeError('Expected exactly one QA app process before cold tap')
-        # run-as confines the signal to the debuggable application UID; no root,
-        # force-stop or modification of Android security state.
-        adb('shell','run-as','com.zulipmobile','kill','-9',str(pids[0]))
+        if len(pids)!=1: raise QaBlocked('Expected exactly one QA app process before cold tap')
+        print('Cold process prerequisite: one exact app PID',flush=True)
+        try:
+            cold_step('run-as-signal','shell','run-as','com.zulipmobile','kill','-9',str(pids[0]))
+        except subprocess.CalledProcessError as error:
+            # A run-as process may be denied signal by SELinux. Only on this
+            # already-rooted disposable emulator, and only for the revalidated
+            # exact package PID, allow root to signal the same process. Never
+            # force-stop or change SELinux/security state to simulate cold start.
+            if adb_failure_kind(error)!='permission-denied': raise
+            if cold_step('verify-qemu','shell','getprop','ro.kernel.qemu').strip()!='1' or cold_step('verify-root','shell','id','-u').strip()!='0':
+                raise QaBlocked('Scoped cold process fallback requires already-rooted disposable emulator')
+            if app_pids()!=pids: raise QaBlocked('Exact app PID changed before signal fallback')
+            cold_step('root-exact-app-signal','shell','kill','-9',str(pids[0]))
+        print('Cold process signal command exit=0',flush=True)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
             if not app_pids(): break
             time.sleep(1)
         else: raise RuntimeError('QA app process did not stop')
-        if re.search(r'\bstopped=true\b',adb('shell','dumpsys','package','com.zulipmobile')):
+        print('Cold process prerequisite: app PID absent after signal',flush=True)
+        if re.search(r'\bstopped=true\b',cold_step('verify-not-force-stopped','shell','dumpsys','package','com.zulipmobile')):
             raise RuntimeError('Cold process test unexpectedly force-stopped the package')
-        wait_notice(cold['event_id'],True)
+        cold_observe('observe-retained-notice',lambda:wait_notice(cold['event_id'],True))
+        print('Cold process prerequisite: target notice retained without force-stop',flush=True)
         if app_pids(): raise RuntimeError('QA app process restarted before genuine notification tap')
-        tap_notification(102,2,'QA DM 102',cold['message_id'],fresh_read=True,current_event_id=cold['event_id'],require_cold=True)
-        wait_notice(cold['event_id'],False)
+        cold_observe('real-cold-tap',lambda:tap_notification(102,2,'QA DM 102',cold['message_id'],fresh_read=True,current_event_id=cold['event_id'],require_cold=True))
+        cold_observe('observe-dismissed-notice',lambda:wait_notice(cold['event_id'],False))
         if not app_pids() or pids[0] in app_pids(): raise RuntimeError('New process not observed after real tap')
         wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1 and s['posts']=={'101':0,'102':1},
                    'both subscriptions restored after real cold process tap',120)

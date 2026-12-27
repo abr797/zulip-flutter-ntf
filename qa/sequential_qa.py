@@ -15,6 +15,9 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
           'cold-activity', 'negative-wrong', 'negative-wrong-account',
           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit')
+# Run #16: isolate SystemUI target geometry, high-priority heads-up, genuine
+# dismissal and cold-process setup. Remaining scenarios require explicit scope.
+DIAGNOSTIC_SUITES = ('positive-channel', 'dedup', 'cold-process', 'positive-dm')
 APP = 'com.zulipmobile'
 
 
@@ -76,7 +79,7 @@ def main():
     parser.add_argument('qa',type=Path)
     parser.add_argument('bridge_python',type=Path)
     parser.add_argument('serial')
-    parser.add_argument('--suites',nargs='+',choices=ALL_SUITES,default=SUITES)
+    parser.add_argument('--suites',nargs='+',choices=ALL_SUITES,default=DIAGNOSTIC_SUITES)
     parser.add_argument('--budget-seconds',type=int,default=4800)
     args=parser.parse_args()
     if args.serial!='emulator-5560' or len(set(args.suites))!=len(args.suites):

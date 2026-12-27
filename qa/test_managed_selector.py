@@ -1,4 +1,6 @@
 import unittest
+import managed_smoke
+import subprocess
 from xml.etree.ElementTree import Element
 from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids, display_size, pending_activity_state, interaction_delta, notification_body, focused_window, other_click_counts
 
@@ -69,6 +71,60 @@ class TapDiagnosticTest(unittest.TestCase):
         row.remove(body)
         row[0].set('bounds','[1,10][100,110]')
         self.assertIsNone(notification_body(row,marker))
+
+    def test_actual_geometry_rejects_overlapping_rows(self):
+        marker='QA bridge 101 1'
+        row=self.node('', '[42,741][1038,1032]')
+        row.set('resource-id','com.android.systemui:id/expandableNotificationRow')
+        body=self.node('**QA Sender:** '+marker,'[671,867][1006,918]')
+        body.set('clickable','false'); row.append(body)
+        other=self.node('', '[42,850][1038,1100]')
+        other.set('resource-id','com.android.systemui:id/expandableNotificationRow')
+        self.assertIsNone(managed_smoke.notice_geometry([row,body,other],marker,label,(1080,1920)))
+        other.set('bounds','[42,1032][1038,1300]')
+        self.assertEqual(managed_smoke.notice_geometry([row,body,other],marker,label,(1080,1920)),
+                         ((42,741,1038,1032),(671,867,1006,918),(540,892)))
+
+    def test_geometry_rejects_two_separate_exact_markers(self):
+        marker='QA bridge 101 1'
+        row=self.node('', '[42,741][1038,1032]'); row.set('resource-id',managed_smoke.ROW_ID)
+        body=self.node(marker,'[671,867][1006,918]'); body.set('clickable','false'); row.append(body)
+        other=self.node('', '[42,1040][1038,1330]'); other.set('resource-id',managed_smoke.ROW_ID)
+        other_body=self.node(marker,'[671,1160][1006,1210]'); other_body.set('clickable','false'); other.append(other_body)
+        self.assertIsNone(managed_smoke.notice_geometry([row,body,other,other_body],marker,label,(1080,1920)))
+
+    def test_geometry_rejects_clipped_or_non_systemui_row(self):
+        marker='QA bridge 101 1'
+        row=self.node('', '[42,741][1038,2032]')
+        row.set('resource-id','com.android.systemui:id/expandableNotificationRow')
+        body=self.node(marker,'[671,867][1006,918]'); row.append(body)
+        body.set('clickable','false')
+        self.assertIsNone(managed_smoke.notice_geometry([row,body],marker,label,(1080,1920)))
+        row.set('bounds','[42,741][1038,1032]'); row.set('resource-id','other')
+        self.assertIsNone(managed_smoke.notice_geometry([row,body],marker,label,(1080,1920)))
+
+    def test_other_click_classifies_known_service_and_message_without_keys(self):
+        target='0|com.zulipmobile|5133382|ntf-message:'+'a'*64+':QA0000000001|10001'
+        service='0|com.zulipmobile|100|null|10001'
+        other=target.replace('QA0000000001','QA0000000002')
+        report='\n'.join('NotificationClicker CLICK '+key for key in (target,service,other))
+        self.assertEqual(managed_smoke.other_click_categories('',report,target,{service:'ntf-service',other:'ntf-message'}),
+                         {'ntf-service':1,'ntf-message':1,'other-app-owned':0,'other-app':0})
+
+    def test_channel_categories_match_only_exact_keys_and_never_expose_them(self):
+        a='0|com.zulipmobile|123|null|10001'
+        b='0|com.zulipmobile|456|ntf-message:synthetic|10001'
+        report=f'NotificationRecord(key={a})\n  channel=ntf-service\nNotificationRecord(key={b})\n  channel=ntf-message-2\n'
+        self.assertEqual(managed_smoke.active_notice_categories(report,[a,b]),{a:'ntf-service',b:'ntf-message'})
+        self.assertEqual(managed_smoke.active_notice_categories(report,['unrelated']),{})
+
+    def test_adb_failure_classification_does_not_echo_output(self):
+        for output,expected in [('kill: 123: Operation not permitted','permission-denied'),
+                                ('run-as: package not debuggable','not-debuggable'),
+                                ('kill: 123: No such process','process-missing'),
+                                ('ps: bad option','command-unsupported'),('private synthetic details','unclassified')]:
+            error=subprocess.CalledProcessError(1,['adb'],output=output)
+            self.assertEqual(managed_smoke.adb_failure_kind(error),expected)
 
     def test_focus_reports_only_category(self):
         self.assertEqual(focused_window('  mCurrentFocus=Window{abc u0 NotificationShade}'),'systemui')
