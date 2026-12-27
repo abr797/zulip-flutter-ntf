@@ -122,6 +122,8 @@ jobs:
           test -s "$apk"
           test "$(git -C "$run/zulip" rev-parse HEAD^{tree})" = ddd5dcc8b8c7a195ce866a5d041f343065bf0b24
           test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
+          test -s "$run/configured-apk.sha256"
+          test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$(cat "$run/configured-apk.sha256")"
           sha256sum "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$run/apk-badging.txt"
@@ -136,7 +138,7 @@ jobs:
       - name: Native TLS tracer, foreground and managed synthetic Android on API33
         if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.bridge.outcome == 'success' }}
         shell: bash
-        timeout-minutes: 35
+        timeout-minutes: 45
         run: |
           set -euxo pipefail
           bash "$RUNNER_TEMP/ntf/qa/native_device.sh" "$RUNNER_TEMP/main-exact/.workspace/runner-qa" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter"

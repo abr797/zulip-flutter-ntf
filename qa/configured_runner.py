@@ -76,6 +76,7 @@ def run_configured(argv, cwd, env, capture=False):
         apk = cwd / 'build/app/outputs/flutter-apk/app-debug.apk'
         with apk.open('rb') as stream:
             apk_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        (cwd.parent / 'configured-apk.sha256').write_text(apk_digest + '\n')
         print('Configured APK SHA256 before native tests=' + apk_digest, flush=True)
     if list(argv[1:]) == ['--all', '--no-pub', 'analyze', 'test']:
         flutter = Path(env['PATH'].split(os.pathsep)[0]) / 'flutter'

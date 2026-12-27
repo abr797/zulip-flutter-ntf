@@ -40,7 +40,9 @@ def request(url, *, auth=None, form=None, body=None, status=200):
             assert response.status == status
             return json.load(response)
     except urllib.error.HTTPError as error:
-        assert error.code == status, 'Unexpected synthetic HTTP status'
+        if error.code != status:
+            print('Unexpected synthetic HTTP status:', error.code, flush=True)
+            raise AssertionError('Unexpected synthetic HTTP status') from None
         return json.load(error)
 
 
@@ -94,10 +96,33 @@ with (fixture.parent / 'managed-preflight.log').open('w') as log:
                     result = request(control+'/publish',body={'user':uid,'kind':kind})
                     assert result['sent']==1 and result['failed']==0
                     event = json.loads(stream.readline())
-                    assert event['event']=='message' and event['topic']==topic
+                    assert event['event']=='message' and event['topic']==topic and event['id']==result['event_id']
                     assert event['message']==f'**QA Sender:** QA bridge {uid} {kind}'
-                    assert event['click'].startswith(realm+'/#narrow/') and event['click'].endswith('/near/'+str(result['message_id']))
+                    expected_narrow = {1:'channel/42-qa-channel/topic/qa-topic',
+                        2:f'dm/{uid},103', 3:'dm/101,102,103-group',
+                        4:'channel/42-qa-channel/topic/.D0.A2.D0.B5.D0.BCa.20QA',
+                        5:'channel/42-qa-channel/topic/'}[kind]
+                    assert event['click'] == realm+'/#narrow/'+expected_narrow+'/near/'+str(result['message_id'])
                     assert event['priority']==({1:2,2:4,3:3,4:2,5:2}[kind])
+            # Exercise the real test transport pause/cache/reconnect/replay controls
+            # before building; Android recovery itself is tested on the emulator.
+            previous_id=event['id']
+            with opener.open(ntfy+'/'+topic+'/json?since=none',timeout=10) as stream:
+                assert json.loads(stream.readline())['event']=='open'
+                request(control+'/stream-control',body={'user':uid,'pause':True})
+                assert not stream.readline()
+            try:
+                result=request(control+'/publish',body={'user':uid,'kind':1})
+                assert result['sent']==1 and result['failed']==0
+                request(ntfy+'/'+topic+'/json?since='+previous_id,status=503)
+            finally:
+                request(control+'/stream-control',body={'user':uid,'pause':False})
+            with opener.open(ntfy+'/'+topic+'/json?since='+previous_id,timeout=10) as stream:
+                assert json.loads(stream.readline())['event']=='open'
+                recovered=json.loads(stream.readline())
+                assert recovered['id']==result['event_id']
+                assert request(control+'/replay',body={'user':uid,'event_id':recovered['id']})['ok']
+                assert json.loads(stream.readline())==recovered
             print('Synthetic managed exact bridge and TLS fixture preflight PASS for account',uid,flush=True)
         assert request(control+'/stats')['posts']=={'101':0,'102':1}
         print('Managed two-account raw history/request/bridge/TLS preflight PASS (not device evidence)',flush=True)

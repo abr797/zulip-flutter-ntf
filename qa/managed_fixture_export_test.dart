@@ -55,7 +55,12 @@ void main() {
       expect(parsed.recentPrivateConversations.single.maxMessageId, dm.id);
       expect(parsed.unreadMsgs.count, 2);
       // The mixed channel/DM list otherwise infers Object in pinned Dart.
-      final messages = <Message>[channelMessage, dm, group, unicodeTopic, emptyTopic];
+      final messages = <Message>[channelMessage, dm, group, unicodeTopic, emptyTopic,
+        eg.streamMessage(id: id + 11, sender: other, stream: channel, topic: 'qa-topic', content: '<p>QA neighbor channel</p>'),
+        eg.dmMessage(id: id + 12, from: other, to: [self], content: '<p>QA neighbor DM</p>'),
+        eg.dmMessage(id: id + 13, from: other, to: [first, second], content: '<p>QA neighbor group</p>'),
+        eg.streamMessage(id: id + 14, sender: other, stream: channel, topic: 'Темa QA', content: '<p>QA neighbor Unicode</p>'),
+        eg.streamMessage(id: id + 15, sender: other, stream: channel, topic: '', content: '<p>QA neighbor empty</p>')];
       for (final m in <Message>[...messages, botReply, botRequest]) {
         final wire = jsonDecode(jsonEncode(m.toJson())) as Map<String, dynamic>;
         expect(Message.fromJson(wire).id, m.id);

@@ -54,6 +54,9 @@ class Fixture:
         self.ntf_history = {uid: [] for uid in self.accounts}
         self.lock = threading.Lock()
         self.next_id = 1
+        self.numeric_reads = []
+        self.numeric_serial = 0
+        self.paused_streams = set()
 
     def as_account(self, request):
         for uid, a in self.accounts.items():
@@ -98,6 +101,8 @@ class Fixture:
         uid = self.topic_ids.get(topic)
         if uid is None:
             return error(404)
+        if uid in self.paused_streams:
+            return error(503)
         since = request.query.get('since')
         if since is None:
             return error(400)
@@ -127,6 +132,8 @@ class Fixture:
                     event = await asyncio.wait_for(queue.get(), 15)
                 except TimeoutError:
                     event = {'event':'keepalive','topic':topic}
+                if event is None:
+                    break
                 await send(event)
         except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
             pass
@@ -152,10 +159,12 @@ class Fixture:
         if uid is None: return error(401)
         account = self.accounts[uid]
         if path == '/api/v1/register': return api(**account['register'])
-        if path == '/api/v1/events':
+        if path == '/api/v1/events' and request.method == 'DELETE': return api()
+        if path == '/api/v1/events' and request.method == 'GET':
             await asyncio.sleep(2)
             return api(events=[], queue_id=account['register']['queue_id'])
         if path == '/api/v1/register_client_device': return api(device_id=uid)
+        if path == '/api/v1/remove_client_device' and request.method == 'POST': return api()
         if request.method == 'DELETE' and path in {'/api/v1/events','/api/v1/register_client_device'}: return api()
         if path == '/api/v1/messages/flags': return api(messages=json.loads(form.get('messages','[]')))
         if path == '/api/v1/messages/flags/narrow': return api(processed_count=0, updated_count=0, found_oldest=True, found_newest=True, first_processed_id=None, last_processed_id=None)
@@ -196,7 +205,11 @@ class Fixture:
                     m['content_type'] = 'text/html'
             anchor = request.query.get('anchor','newest')
             anchor_id = {'newest':10**16,'oldest':0,'first_unread':all_messages[0]['id'] if all_messages else 0}.get(anchor)
-            if anchor_id is None: anchor_id = int(anchor)
+            if anchor_id is None:
+                anchor_id = int(anchor)
+                self.numeric_serial += 1
+                self.numeric_reads.append({'serial':self.numeric_serial,'user':uid,'anchor':anchor_id,'narrow':terms})
+                self.numeric_reads = self.numeric_reads[-50:]
             return api(anchor=anchor_id, found_anchor=any(m['id']==anchor_id for m in all_messages), found_oldest=True, found_newest=True, history_limited=False, messages=all_messages)
         return error()
 
@@ -205,7 +218,33 @@ class Fixture:
         return web.json_response({'posts': self.posts, 'logins': self.logins,
             'subscriptions':self.subscriptions,'publishes':self.publishes,
             'active':{uid:len(q) for uid,q in self.active_streams.items()},
-            'history_count':{uid:len(m) for uid,m in self.messages.items()}})
+            'history_count':{uid:len(m) for uid,m in self.messages.items()},
+            'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial})
+
+    async def control_stream(self, request):
+        params = await request.json()
+        uid = int(params['user'])
+        if uid not in self.accounts: return error(400)
+        if params['pause']:
+            self.paused_streams.add(uid)
+            for queue in self.active_streams[uid]: queue.put_nowait(None)
+        else:
+            self.paused_streams.discard(uid)
+        return web.json_response({'ok':True})
+
+    async def control_replay(self, request):
+        params = await request.json()
+        uid = int(params['user'])
+        if uid not in self.accounts: return error(400)
+        event = next((e for e in self.ntf_history[uid] if e['id']==params['event_id']),None)
+        if event is None: return error(404)
+        queued = len(self.active_streams[uid])
+        for queue in self.active_streams[uid]: queue.put_nowait(event)
+        return web.json_response({'ok':queued>0,'queued':queued})
+
+    async def control_audit(self, request):
+        # Host-only synthetic canaries; never printed or written to device logs.
+        return web.json_response({'topics':list(self.topic_ids), 'endpoint':NTFY})
 
     async def control_publish(self, request):
         params = await request.json()
@@ -216,7 +255,7 @@ class Fixture:
         channel = message['type'] == 'stream'
         candidate = NotificationCandidate(message_id=message['id'], date_sent=datetime.now(timezone.utc),
             sender_id=103, sender_full_name='QA Sender', target_user_id=uid, target_full_name='QA',
-            content=f'QA bridge {uid} {kind}', topic_name=message['subject'], is_channel_message=channel,
+            content=f'QA bridge {uid} {kind}', topic_name=message['subject'] if channel else '', is_channel_message=channel,
             stream_id=42 if channel else None, stream_name='qa-channel' if channel else None,
             dm_user_ids=tuple(sorted(u['id'] for u in message['display_recipient'])) if not channel else ())
         class DB:
@@ -225,7 +264,8 @@ class Fixture:
         poller = NotificationPoller(database=DB(), ntfy=self.ntfy, zulip_site=ZULIP,
             topic_secret=self.secret, topic_prefix='qa')
         sent, failed = await poller.scan_once()
-        return web.json_response({'sent':sent,'failed':failed,'message_id':message['id']})
+        return web.json_response({'sent':sent,'failed':failed,'message_id':message['id'],
+            'event_id':self.ntf_history[uid][-1]['id'] if sent==1 else None})
 
 
 async def main():
@@ -244,6 +284,8 @@ async def main():
         zulip = web.Application(); zulip.router.add_route('*','/{tail:.*}',state.zulip)
         ntfy = web.Application(); ntfy.router.add_post('/',state.publish); ntfy.router.add_get('/{topic}/json',state.stream)
         control = web.Application(); control.router.add_get('/stats',state.stats); control.router.add_post('/publish',state.control_publish)
+        control.router.add_post('/stream-control',state.control_stream); control.router.add_post('/replay',state.control_replay)
+        control.router.add_get('/audit',state.control_audit)
         runners = []
         try:
             for app, port, tls in ((ntfy,18766,server_tls),(zulip,18765,server_tls),(control,18767,None)):

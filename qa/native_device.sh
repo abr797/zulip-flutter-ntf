@@ -87,9 +87,12 @@ adbq shell input keyevent KEYCODE_WAKEUP
 adbq shell wm dismiss-keyguard
 adbq shell settings put secure show_ime_with_hard_keyboard 0
 [[ -z "$(adbq shell pm list packages "$app")" ]]
+# The ntfy transport must be inside Custom Zulip, not a separately installed client.
+[[ -z "$(adbq shell pm list packages | grep -Ei '^package:.*ntfy' || true)" ]]
+echo "No standalone ntfy application installed"
 # Standard APK installation, only explicit notification permission granted.
 adbq install "$apk"
-adbq install "${test_apks[0]}"
+adbq install -t "${test_apks[0]}"
 adbq shell pm grant "$app" android.permission.POST_NOTIFICATIONS
 mapfile -t components < <(adbq shell pm list instrumentation | tr -d '\r' | sed -n "s/^instrumentation:\([^ ]*\) (target=$app)$/\1/p")
 [[ "${#components[@]}" == 1 ]]
