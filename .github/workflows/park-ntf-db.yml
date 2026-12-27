@@ -1,0 +1,49 @@
+name: PARK-NTF isolated PostgreSQL QA
+on:
+  push:
+    branches: ['qa/park-ntf-db-20261227']
+permissions:
+  contents: read
+jobs:
+  postgres:
+    if: github.ref == 'refs/heads/qa/park-ntf-db-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ntfy4zulip_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ntfy4zulip_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Disposable GitHub-hosted service only; these are synthetic test identities.
+      TEST_POSTGRES_DSN: postgresql://postgres:postgres@127.0.0.1:5432/ntfy4zulip_test
+      TEST_READONLY_POSTGRES_DSN: postgresql://ntfy4zulip_reader_test:reader-test-password@127.0.0.1:5432/ntfy4zulip_test
+    steps:
+      - name: Exact bridge source and full tests (including PostgreSQL)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git init "$RUNNER_TEMP/bridge"
+          git -C "$RUNNER_TEMP/bridge" remote add origin https://github.com/abr797/ntfy4zulip.git
+          git -C "$RUNNER_TEMP/bridge" fetch --no-tags --depth=1 origin c05e585ce24b0ec2f16fa0b130aeedad1dfe4ee8
+          git -C "$RUNNER_TEMP/bridge" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = c05e585ce24b0ec2f16fa0b130aeedad1dfe4ee8
+          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD^{tree})" = 26ddac0112e5dbbbba9622c94643594a78311f38
+          test -z "$(git -C "$RUNNER_TEMP/bridge" status --porcelain --untracked-files=all)"
+          python3 -m venv "$RUNNER_TEMP/bridge-venv"
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m pip install "$RUNNER_TEMP/bridge"
+          cd "$RUNNER_TEMP/bridge"
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/bridge-test.log"
+          grep -E '^Ran 71 tests in ' "$RUNNER_TEMP/bridge-test.log"
+          grep -x 'OK' "$RUNNER_TEMP/bridge-test.log"
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m compileall -q ntfy4zulip run_db.py
+          echo '71/71 exact bridge tests PASS; no skips; no production DB, build, release or artifact.'
