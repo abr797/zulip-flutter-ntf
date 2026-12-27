@@ -6,7 +6,7 @@ qa="$2"
 bridge_python="$3"
 api="$4"
 flutter="$5"
-[[ "$api" == 33 || "$api" == 35 ]]
+[[ "$api" == 33 ]]
 export HOME="$run/home"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
 export TMPDIR="$HOME/tmp" PUB_CACHE="$HOME/pub-cache" GRADLE_USER_HOME="$HOME/gradle"
@@ -118,20 +118,27 @@ component="${components[0]}"
 run_tests() {
   local classes="$1" expected="$2" suffix="$3"; shift 3
   local report="$run/instrument-$api-$suffix.txt"
-  adbq shell am instrument -w -r -e class "$classes" -e clearPackageData false "$@" "$component" | tr -d '\r' | tee "$report"
+  adbq shell am instrument -w -r -e class "$classes" -e clearPackageData false "$@" "$component" | tr -d '\r' | tee "$report" || return 1
   # adb can exit zero even when tests fail, skip, or crash.
-  grep -Eq "^OK \($expected tests?\)" "$report"
-  [[ "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0$' "$report")" == "$expected" ]]
+  grep -Eq "^OK \($expected tests?\)" "$report" || return 1
+  [[ "$(grep -c '^INSTRUMENTATION_STATUS_CODE: 0$' "$report")" == "$expected" ]] || return 1
   if grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|FAILURES|INSTRUMENTATION_FAILED|Process crashed' "$report"; then return 1; fi
 }
-run_tests 'com.zulip.flutter.ntf.NtfSecureStoreTest,com.zulip.flutter.ntf.NtfTapTest,com.zulip.flutter.NtfHostIsolationTest' 6 secure-tap-isolation
+# Prior exact API33 secure/tap/isolation (6) and live notification tracer (1)
+# passed in run 52100877617. Focus on the outstanding foreground test.
 if [[ "$api" == 33 ]]; then
-  run_tests 'com.zulip.flutter.ntf.NtfNotificationTest' 1 live-tracer -e ntfTestBaseUrl https://127.0.0.1:18766 &
+  foreground_result=0
+  run_tests 'com.zulip.flutter.ntf.NtfForegroundTest' 1 foreground -e ntfTestBaseUrl https://127.0.0.1:18766 &
   tracer_pid=$!
-  timeout 55 bash -c 'until grep -Fq "Observed synthetic HTTPS stream: synthetic_ntf_01" "$1"; do sleep 1; done' _ "$run/native-ntfy.log"
-  "$bridge_python" "$qa/native_publish.py" "$certdir/ca.pem"
-  wait "$tracer_pid"; tracer_pid=''
-  run_tests 'com.zulip.flutter.ntf.NtfForegroundTest' 1 foreground -e ntfTestBaseUrl https://127.0.0.1:18766
+  while kill -0 "$tracer_pid" 2>/dev/null; do
+    python3 "$qa/foreground_probe.py" --serial "$serial"
+    sleep 1
+  done
+  if ! wait "$tracer_pid"; then
+    foreground_result=1
+    echo "Native foreground test FAIL; continue independent managed E2E, retaining failure"
+  fi
+  tracer_pid=''
   cat "$run/native-ntfy.log"
   kill "$server_pid"; wait "$server_pid" || true; server_pid=''
   # Same emulator, same APK; clear only the synthetic app data from native QA.
@@ -148,4 +155,5 @@ if [[ "$api" == 33 ]]; then
   timeout 30 bash -c 'until grep -Fq "Managed synthetic fixture ready" "$1"; do sleep 1; done' _ "$run/managed-server.log"
   python3 "$qa/managed_smoke.py" "$QA_MANAGED_FIXTURE_PATH" "$qa/synthetic_smoke.py" --serial "$serial"
   cat "$run/managed-server.log"
+  [[ "$foreground_result" == 0 ]] || exit 1
 fi

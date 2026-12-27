@@ -34,6 +34,7 @@ jobs:
           python3 "$RUNNER_TEMP/ntf/qa/test_synthetic_smoke.py" -v
           python3 "$RUNNER_TEMP/ntf/qa/test_baseline_retry.py" -v
           python3 "$RUNNER_TEMP/ntf/qa/test_adb_root.py" -v
+          python3 "$RUNNER_TEMP/ntf/qa/test_foreground_probe.py" -v
           git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" acb1b0ca4f23903073736c0476a92463c02f2538
           cd "$RUNNER_TEMP/main-exact"
           python3 scripts/roadmap_gate.py --kiss-cycle
@@ -130,7 +131,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$run/apk-badging.txt"
           sed -n '1,15p' "$run/apk-badging.txt"
       # API35 native tests and ordinary app smoke passed on exact source in run 52098203250.
-      - name: Native TLS tracer, foreground and managed synthetic Android on API33
+      - name: Remaining API33 foreground diagnostic and managed synthetic Android
         if: ${{ !cancelled() && steps.integrity.outcome == 'success' && steps.bridge.outcome == 'success' }}
         shell: bash
         timeout-minutes: 45

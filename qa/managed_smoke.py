@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from foreground_probe import probe
 
 CONTROL = 'http://127.0.0.1:18767'
 REALM = 'https://127.0.0.1:18765'
@@ -67,6 +68,21 @@ def main():
 
     def chooser():
         tap(button('Menu')); tap(button('Switch account')); visible('Choose account')
+
+    foreground_failures=[]
+    def wait_foreground(label, timeout=30):
+        deadline=time.monotonic()+timeout
+        while time.monotonic()<deadline:
+            try:
+                state=probe(adb)
+            except (OSError, subprocess.SubprocessError, RuntimeError):
+                state=None
+            if state==(True,True,True):
+                print("Observed actual foreground service and service notification: "+label,flush=True)
+                return
+            time.sleep(1)
+        foreground_failures.append(label)
+        print("FAIL: managed foreground service/notice not observed: "+label,flush=True)
 
     def publish(uid, kind, *, cache=True):
         response=control('/publish',{'user':uid,'kind':kind,'cache':cache})
@@ -143,9 +159,11 @@ def main():
     login(accounts[0])
     wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==0,
                'first account uses real bot history without new DM')
+    wait_foreground('one managed account')
     chooser(); login(accounts[1])
     wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==4,
                'second account requests once and subscribes after real bridge triple')
+    wait_foreground('two managed accounts')
     # Distinct accounts, real bridge link generation and native notification tap.
     for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
         event = publish(uid,kind)
@@ -392,6 +410,7 @@ def main():
     if abs(center_y(menu)-center_y(row))>80: raise RuntimeError('Account menu not aligned to target row')
     tap(menu); tap(button('Log out')); visible('Log out?'); tap(button('Log out'))
     wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,'first account unsubscribed, second unaffected',90)
+    wait_foreground('one managed account after logout')
     wait_notice(outstanding[101]['event_id'],False)
     wait_notice(outstanding[102]['event_id'],True)
     deadline=time.monotonic()+60
@@ -424,6 +443,8 @@ def main():
         raise RuntimeError('Synthetic ntfy capability or endpoint appeared in device logs')
     print('Device log exact synthetic topic/ntfy endpoint canary scan: zero matches',flush=True)
     print('Remaining scenarios require separate evidence: true cold process if not observed, negative enrollment replies, full storage/log audit, ordinary FCM runtime.',flush=True)
+    if foreground_failures:
+        raise RuntimeError('Managed foreground service/notice gates failed: '+', '.join(foreground_failures))
 
 
 if __name__=='__main__':
