@@ -17,7 +17,9 @@ sys.excepthook = lambda typ, value, tb: print(
     f"Managed preflight failed: {typ.__name__} at line {traceback.extract_tb(tb)[-1].lineno}",
     file=sys.stderr)
 
-fixture, certdir = map(Path, sys.argv[1:])
+fixture, certdir = map(Path, sys.argv[1:3])
+negative_enrollment = len(sys.argv)==4 and sys.argv[3]=='--negative-enrollment'
+assert len(sys.argv)==3 or negative_enrollment
 raw = json.loads(fixture.read_text())
 realm, ntfy, control = 'https://127.0.0.1:18765', 'https://127.0.0.1:18766', 'http://127.0.0.1:18767'
 context = ssl.create_default_context(cafile=str(certdir / 'ca.pem'))
@@ -52,7 +54,30 @@ def history(auth, uid):
     return request(realm + '/api/v1/messages?' + query, auth=auth)['messages']
 
 
-with (fixture.parent / 'managed-preflight.log').open('w') as log:
+def check_negative_enrollment():
+    seeded=request(control+'/seed-invalid-enrollment',body={})['count']
+    assert seeded>=20
+    login=next(a['login'] for a in raw['accounts'] if a['login']['user_id']==102)
+    auth='Basic '+base64.b64encode((login['email']+':'+login['api_key']).encode()).decode()
+    returned=request(realm+'/api/v1/fetch_api_key',form={'username':login['email'],'password':'qa-login-only'})
+    assert returned['user_id']==102
+    before=history(auth,102)
+    # Group messages do not belong to the requested direct bot conversation.
+    assert len(before)==seeded-3 and all({u['id'] for u in m['display_recipient']}=={77,102} for m in before)
+    assert all(a['id']<b['id'] for a,b in zip(before,before[1:]))
+    assert any(m['sender_id']==102 for m in before) and any(m['content']=='https://wrong.invalid' for m in before)
+    request(realm+'/api/v1/messages',auth=auth,form={'type':'direct','to':json.dumps([77,102]),'content':'Подключить уведомления Custom Zulip'})
+    state=request(control+'/stats')
+    assert state['posts']['102']==1 and state['subscriptions']['102']==0 and state['history_count']['102']==seeded+1
+    assert history(auth,102)[-1]['sender_id']==102
+    assert request(control+'/release-enrollment',body={})=={'ok':True,'count':seeded+4}
+    after=history(auth,102)
+    assert len(after)==len(before)+4 and all(a['id']<b['id'] for a,b in zip(after,after[1:]))
+    assert all(m['sender_id']==77 for m in after[-3:]) and after[-2]['content']==ntfy
+    print('Synthetic invalid enrollment history and held exact bridge reply wire PASS (not device rejection evidence)',flush=True)
+
+
+with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollment else 'managed-preflight.log')).open('w') as log:
     server = subprocess.Popen([sys.executable, str(Path(__file__).with_name('managed_server.py')),
         str(fixture), str(certdir/'ca.pem'), str(certdir/'server.pem'), str(certdir/'server.key')],
         stdout=log, stderr=subprocess.STDOUT)
@@ -69,6 +94,9 @@ with (fixture.parent / 'managed-preflight.log').open('w') as log:
             time.sleep(1)
         else:
             raise RuntimeError('Synthetic managed server startup or bridge history not confirmed')
+        if negative_enrollment:
+            check_negative_enrollment()
+            sys.exit(0)
         assert request(realm+'/api/v1/server_settings')['result'] == 'success'
         request(realm+'/api/v1/register', auth='Basic invalid', form={},status=401)
         for account in raw['accounts']:
@@ -155,6 +183,8 @@ with (fixture.parent / 'managed-preflight.log').open('w') as log:
             print('Synthetic negative click and unavailable cache wire fixtures PASS for account',uid,flush=True)
             print('Synthetic managed exact bridge and TLS fixture preflight PASS for account',uid,flush=True)
         assert request(control+'/stats')['posts']=={'101':0,'102':1}
+        audit=request(control+'/audit')
+        assert all(audit[k] for k in ('topics','clicks','previews','credentials'))
         print('Managed two-account raw history/request/bridge/TLS preflight PASS (not device evidence)',flush=True)
     finally:
         server.terminate()

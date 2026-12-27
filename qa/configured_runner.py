@@ -95,6 +95,7 @@ def run_configured(argv, cwd, env, capture=False):
         tls_dir = cwd.parent / 'synthetic-tls'
         run_original(['bash', qa / 'make_tls.sh', tls_dir], cwd, env)
         run_original([os.environ['QA_BRIDGE_PYTHON'], qa / 'managed_preflight.py', managed_path, tls_dir], cwd, env)
+        run_original([os.environ['QA_BRIDGE_PYTHON'], qa / 'managed_preflight.py', managed_path, tls_dir, '--negative-enrollment'], cwd, env)
     if Path(argv[0]).name == 'flutter' and list(argv[1:3]) == ['build', 'apk'] and '--config-only' not in argv:
         apk = cwd / 'build/app/outputs/flutter-apk/app-debug.apk'
         with apk.open('rb') as stream:

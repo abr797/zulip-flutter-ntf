@@ -1,6 +1,6 @@
 import unittest
 from xml.etree.ElementTree import Element
-from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids
+from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids, display_size, pending_activity_state
 
 
 def label(node):
@@ -62,6 +62,17 @@ class TapDiagnosticTest(unittest.TestCase):
         report='PID NAME\n1 com.zulipmobile\n42 com.zulipmobile\n43 com.zulipmobile:other\n44 com.zulipmobile.fake\n45 system_server\nnot-a-pid com.zulipmobile\n'
         self.assertEqual(exact_app_pids(report),[42])
         self.assertEqual(exact_app_pids('PID NAME\n43 com.zulipmobile:other'),[])
+
+    def test_display_size_uses_override(self):
+        self.assertEqual(display_size('Physical size: 1080x1920\nOverride size: 720x1280\n'),(720,1280))
+        with self.assertRaises(RuntimeError): display_size('not a size')
+
+    def test_pending_activity_state_scoped(self):
+        event='QA0000000001'
+        record='  #0: PendingIntentRecord{abc com.zulipmobile startActivity}\n requestIntent=act=android.intent.action.VIEW dat=zulip://notification/ntf/'+('a'*64)+'/'+event+'\n sent=false canceled=false\n'
+        self.assertEqual(pending_activity_state(record,event),{'sent':'false','canceled':'false'})
+        self.assertEqual(pending_activity_state(record.replace('sent=false','sent=true'),event)['sent'],'true')
+        self.assertEqual(pending_activity_state(record,'QA0000000002')['sent'],'record_missing')
 
     def test_pending_intent_state_scoped(self):
         rec='NotificationRecord(com.zulipmobile ntf-message:'+('a'*64)+':QA0000000001)\n  contentIntent=PendingIntent{abc}\n'

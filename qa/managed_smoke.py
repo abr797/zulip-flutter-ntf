@@ -81,6 +81,27 @@ def notification_target(candidates, marker, label):
     return None
 
 
+def display_size(report):
+    sizes=re.findall(r'(?m)^\s*(?:Physical|Override) size:\s*(\d+)x(\d+)\s*$',report)
+    if not sizes: raise RuntimeError('Actual Android display size not observed')
+    width,height=map(int,sizes[-1])
+    if width<200 or height<200: raise RuntimeError('Invalid Android display size')
+    return width,height
+
+
+def pending_activity_state(report,event_id):
+    records=re.split(r'(?m)^\s*(?:#\d+:\s*)?PendingIntentRecord\{',report)
+    for record in records[1:]:
+        if 'com.zulipmobile' not in record or not re.search(r'/ntf/[0-9a-f]{64}/'+re.escape(event_id)+r'\b',record):
+            continue
+        state={}
+        for field in ('sent','canceled'):
+            match=re.search(r'\b'+field+r'=(true|false)\b',record)
+            state[field]=match[1] if match else 'unreported'
+        return state
+    return {'sent':'record_missing','canceled':'record_missing'}
+
+
 def exact_app_pids(report):
     """Only exact QA app process names, never app-like/system process names."""
     return [int(parts[0]) for line in report.splitlines()
@@ -179,57 +200,85 @@ def main():
             raise RuntimeError('Native message priority channel/importance not observed')
         print(f'Observed Android event channel for priority {priority}',flush=True)
 
+    def open_shade():
+        # Use the same physical drag a user performs, instead of assuming
+        # statusbar's programmatic expansion is an equivalent touch state.
+        adb('shell','cmd','statusbar','collapse')
+        width,height=display_size(adb('shell','wm','size'))
+        x=str(width//2)
+        adb('shell','input','touchscreen','swipe',x,'2',x,str(height*3//4),'450')
+
+    def find_clickable_notice(marker):
+        deadline=time.monotonic()+35
+        candidates=[]
+        while time.monotonic()<deadline:
+            candidates=g['nodes']()
+            node=notification_target(candidates,marker,label)
+            if node is not None: return node
+            time.sleep(1)
+        systemui=[n for n in candidates if n.get('package')=='com.android.systemui']
+        matching=[n for n in systemui if marker in label(n)]
+        print(f'SystemUI selector diagnostic: nodes={len(systemui)}, marker_substring_nodes={len(matching)}',flush=True)
+        parents={child:parent for parent in candidates for child in parent if child.tag=='node'}
+        node=next((n for n in matching if marker in n.get('text','')),None)
+        while node is not None and node.get('package')=='com.android.systemui':
+            print('SystemUI matching ancestry: class='+str(node.get('class'))+
+                  ', clickable='+str(node.get('clickable'))+', bounds='+str(node.get('bounds')),flush=True)
+            node=parents.get(node)
+        raise RuntimeError('Exact clickable synthetic SystemUI notification target not observed')
+
     def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id, require_cold=False):
         before_serial=control('/stats')['numeric_serial']
-        # Open the genuine Android notification shade and tap its visible content.
-        adb('shell','cmd','statusbar','expand-notifications')
         marker=f'QA bridge {uid} {kind}'
-        event_ids_before=control('/stats')['numeric_serial']
-        # The unique active notification key for the bridge event is matched by
-        # the caller's exact event id; scan only the matching record, never emit
-        # raw notification, intent or log data.
+        has_dispatch=lambda data: any(current_event_id in line and 'com.zulipmobile' in line
+            and ('new_intent' in line or 'create_activity' in line) for line in data.splitlines())
         try:
-            deadline=time.monotonic()+45
-            candidates=[]
-            while time.monotonic()<deadline:
-                candidates=g['nodes']()
-                node=notification_target(candidates,marker,label)
-                if node is not None: break
-                time.sleep(1)
-            else:
-                systemui=[n for n in candidates if n.get('package')=='com.android.systemui']
-                matching=[n for n in systemui if marker in label(n)]
-                print(f'SystemUI selector diagnostic: nodes={len(systemui)}, marker_substring_nodes={len(matching)}',flush=True)
-                parents={child:parent for parent in candidates for child in parent if child.tag=='node'}
-                node=next((n for n in matching if marker in n.get('text','')),None)
-                while node is not None and node.get('package')=='com.android.systemui':
-                    # No text, content-desc, notification data or app identifiers.
-                    print('SystemUI matching ancestry: class='+str(node.get('class'))+
-                          ', clickable='+str(node.get('clickable'))+', bounds='+str(node.get('bounds')),flush=True)
-                    node=parents.get(node)
-                raise RuntimeError('Exact clickable synthetic SystemUI notification target not observed')
-            print('Observed exact SystemUI notification clickable target; class='+str(node.get('class'))+
-                  ', clickable='+str(node.get('clickable'))+', bounds='+str(node.get('bounds')),flush=True)
-            record=adb('shell','dumpsys','notification','--noredact')
-            print('Notification contentIntent state: '+pending_intent_state(record,current_event_id),flush=True)
-            try: before_dispatch=adb('logcat','-d','-b','events',timeout=15)
-            except (OSError, subprocess.SubprocessError): before_dispatch=''
-            if require_cold and exact_app_pids(adb('shell','ps','-A','-o','PID,NAME')):
-                raise RuntimeError('QA app process exists immediately before cold tap')
-            tap(node)
-            # If routing fails, still distinguish OS auto-cancel and numeric
-            # authenticated requests from the merely observed accessibility node.
-            try:
-                wait_notice(current_event_id,False,timeout=12)
-                visible(expected,90)
-            finally:
+            for attempt in range(2):
+                open_shade()
+                record=adb('shell','dumpsys','notification','--noredact')
+                content=pending_intent_state(record,current_event_id)
+                print('Notification contentIntent state: '+content,flush=True)
+                if content in ('record_missing','absent'): raise RuntimeError('Positive notification has no active contentIntent')
+                before_pending=pending_activity_state(adb('shell','dumpsys','activity','intents'),current_event_id)
+                print('Scoped PendingIntent before physical tap: '+str(before_pending),flush=True)
+                try: before_dispatch=adb('logcat','-d','-b','events',timeout=15)
+                except (OSError, subprocess.SubprocessError): before_dispatch=''
+                # Re-observe the actual row immediately before sending input.
+                node=find_clickable_notice(marker)
+                bounds=valid_bounds(node)
+                print('Exact clickable SystemUI target: class='+str(node.get('class'))+
+                      ', resource-id='+str(node.get('resource-id'))+', bounds='+str(bounds),flush=True)
+                if require_cold and exact_app_pids(adb('shell','ps','-A','-o','PID,NAME')):
+                    raise RuntimeError('QA app process exists immediately before cold tap')
+                x,y=str((bounds[0]+bounds[2])//2),str((bounds[1]+bounds[3])//2)
+                if attempt==0:
+                    adb('shell','input','touchscreen','tap',x,y)
+                else:
+                    # Bounded repeat only if first touch had no dispatch or
+                    # numeric read. A short same-point press is a real touch,
+                    # not a forged intent or security bypass.
+                    adb('shell','input','touchscreen','swipe',x,y,x,y,'100')
+                try:
+                    wait_notice(current_event_id,False,timeout=12)
+                    dispatched=True
+                except RuntimeError:
+                    dispatched=False
                 try: after_dispatch=adb('logcat','-d','-b','events',timeout=15)
                 except (OSError, subprocess.SubprocessError): after_dispatch=''
-                has_dispatch=lambda data: any(current_event_id in line and 'com.zulipmobile' in line
-                    and ('new_intent' in line or 'create_activity' in line) for line in data.splitlines())
-                print('Tap diagnostic: auto_cancel='+str(not notice_keys(current_event_id))+
-                      ', activity_event_correlated='+str(has_dispatch(after_dispatch) and not has_dispatch(before_dispatch))+
-                      ', fresh_numeric_reads='+str(control('/stats')['numeric_serial']-event_ids_before),flush=True)
+                after_pending=pending_activity_state(adb('shell','dumpsys','activity','intents'),current_event_id)
+                correlated=has_dispatch(after_dispatch) and not has_dispatch(before_dispatch)
+                reads=control('/stats')['numeric_serial']-before_serial
+                print(f'Tap diagnostic attempt={attempt+1}: auto_cancel={dispatched}, activity_event_correlated={correlated}, fresh_numeric_reads={reads}, pending={after_pending}',flush=True)
+                if dispatched:
+                    visible(expected,90)
+                    break
+                current=g['nodes']()
+                print('After physical touch: SystemUI nodes='+str(sum(n.get('package')=='com.android.systemui' for n in current))+
+                      ', app nodes='+str(sum(n.get('package')=='com.zulipmobile' for n in current))+
+                      ', clickable marker='+str(notification_target(current,marker,label) is not None),flush=True)
+                # Never re-tap a notice after any evidence of real dispatch.
+                if attempt or correlated or reads or after_pending['sent']=='true' or after_pending['canceled']=='true' or len(notice_keys(current_event_id))!=1:
+                    raise RuntimeError('Actual notification dispatch/auto-cancel not observed')
             def exact_read(state):
                 for read in state['numeric_reads']:
                     if read['serial'] <= before_serial or read['user'] != uid or read['anchor'] != message_id:
@@ -245,6 +294,108 @@ def main():
                 wait_state(exact_read, f'exact authenticated account/narrow/anchor case={kind}',20)
         finally:
             adb('shell','cmd','statusbar','collapse')
+
+    def permission_cycle(with_tap=True):
+        # Explicitly exercise real Android permission state on the disposable device.
+        # This is pm grant/revoke QA, not proof of the user-facing permission dialog.
+        before=control('/stats')
+        adb('shell','pm','revoke','com.zulipmobile','android.permission.POST_NOTIFICATIONS')
+        try:
+            package_state=adb('shell','dumpsys','package','com.zulipmobile')
+            if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
+                raise RuntimeError('Real notification permission denial not observed')
+            adb('shell','am','start','-W','-n',g['APP'])
+            wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,'receiver active after real permission revoke',120)
+            package_state=adb('shell','dumpsys','package','com.zulipmobile')
+            if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
+                raise RuntimeError('Permission was no longer denied before publish')
+            event=publish(101,1)
+            for _ in range(8):
+                if notice_keys(event['event_id']): raise RuntimeError('Notification displayed with denied permission')
+                time.sleep(1)
+            package_state=adb('shell','dumpsys','package','com.zulipmobile')
+            if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
+                raise RuntimeError('Permission denial not retained during publish')
+        finally:
+            adb('shell','pm','grant','com.zulipmobile','android.permission.POST_NOTIFICATIONS')
+        package_state=adb('shell','dumpsys','package','com.zulipmobile')
+        if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',package_state):
+            raise RuntimeError('Real notification permission regrant not observed')
+        adb('shell','am','start','-W','-n',g['APP'])
+        wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1,'both subscriptions after permission regrant',120)
+        event=publish(101,1)
+        wait_notice(event['event_id'],True)
+        if with_tap:
+            tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
+            wait_notice(event['event_id'],False)
+        print('Managed Android permission revoke/regrant and fresh delivery PASS',flush=True)
+
+    def locked_delivery(with_tap=True):
+        # Screen-off / background must be observed before the notification arrives.
+        adb('shell','input','keyevent','KEYCODE_HOME')
+        adb('shell','svc','power','stayon','false')
+        adb('shell','locksettings','set-disabled','false')
+        adb('shell','input','keyevent','KEYCODE_SLEEP')
+        try:
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline:
+                power=adb('shell','dumpsys','power')
+                policy=adb('shell','dumpsys','window','policy')
+                keyguard=policy[policy.rfind('KeyguardServiceDelegate'):]
+                if 'mWakefulness=Asleep' in power and (re.search(r'\bshowing=true\b',keyguard) or 'mShowingLockscreen=true' in policy):
+                    break
+                time.sleep(1)
+            else: raise RuntimeError('Locked-screen state not actually observed')
+            event=publish(102,2)
+            wait_notice(event['event_id'],True)
+            print('Managed notification delivered with actual locked screen/background PASS',flush=True)
+        finally:
+            adb('shell','input','keyevent','KEYCODE_WAKEUP')
+            adb('shell','wm','dismiss-keyguard')
+            adb('shell','svc','power','stayon','true')
+        if with_tap:
+            tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
+            wait_notice(event['event_id'],False)
+
+    def no_cache_recovery(with_tap=True):
+        # A transport with no retained event cannot recover it; verify that the
+        # next live event is still delivered after disconnect/reconnect.
+        before=control('/stats')
+        control('/stream-control',{'user':101,'pause':True})
+        try:
+            wait_state(lambda s:s['active']['101']==0,'no-cache account disconnected')
+            dropped=publish(101,1,cache=False)
+            if notice_keys(dropped['event_id']): raise RuntimeError('Uncached event delivered while disconnected')
+        finally:
+            control('/stream-control',{'user':101,'pause':False})
+        wait_state(lambda s:s['active']['101']>=1 and s['subscriptions']['101']>before['subscriptions']['101'] and s['since_history']['101'][-1]=='event','no-cache account reconnected using event cursor',120)
+        sentinel=publish(101,2)
+        wait_notice(sentinel['event_id'],True)
+        for _ in range(5):
+            if notice_keys(dropped['event_id']): raise RuntimeError('Uncached missed event unexpectedly delivered')
+            time.sleep(1)
+        if with_tap:
+            tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False,current_event_id=sentinel['event_id'])
+            wait_notice(sentinel['event_id'],False)
+        print('Uncached outage loss and fresh live recovery observed',flush=True)
+
+    def security_audit():
+        # Check only counts of exact ephemeral topic/ntfy URL canaries in captured
+        # device logs; no raw logcat, topic or URL is emitted or retained.
+        canaries=control('/audit')
+        log=adb('logcat','-d',timeout=25)
+        secrets=[*canaries['topics'],canaries['endpoint'],*canaries['clicks'],*canaries['previews'],*canaries['credentials']]
+        if not all(canaries[k] for k in ('topics','clicks','previews','credentials')):
+            raise RuntimeError('Incomplete synthetic security audit canaries')
+        if any(secret in log for secret in secrets):
+            raise RuntimeError('Synthetic topic/endpoint/click/preview/credential in device logs')
+        # The notification preview belongs in Android notification records, not in
+        # its PendingIntent request data. Inspect intent records only, in memory.
+        intents=adb('shell','dumpsys','activity','intents',timeout=25)
+        if 'com.zulipmobile' not in intents: raise RuntimeError('App PendingIntent records not observed for audit')
+        if any(secret in intents for secret in secrets):
+            raise RuntimeError('Synthetic topic/endpoint/click/preview/credential in PendingIntent records')
+        print('Device log and PendingIntent exact synthetic capability/click/preview/credential canary scan: zero matches',flush=True)
 
     adb('shell','am','start','-W','-n',g['APP'])
     # Fresh permission state: observe and grant through the actual OS dialog.
@@ -262,19 +413,45 @@ def main():
     wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==0,
                'first account uses real bot history without new DM')
     wait_foreground('one managed account')
+    seeded=control('/seed-invalid-enrollment',{})['count']
+    if seeded<20: raise RuntimeError('Negative enrollment fixture not seeded')
     chooser(); login(accounts[1])
-    wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==4,
-               'second account requests once and subscribes after real bridge triple')
+    wait_state(lambda s:s['logins']['102']>=1 and s['posts']['102']==1 and s['subscriptions']['102']==0 and s['active']['102']==0,
+               'invalid history rejected and one real request pending')
+    for _ in range(7):
+        state=control('/stats')
+        if state['posts']['102']!=1 or state['subscriptions']['102']!=0 or state['active']['102']!=0:
+            raise RuntimeError('Invalid enrollment history activated/repeated request')
+        time.sleep(1)
+    released=control('/release-enrollment',{})
+    if not released['ok'] or released['count']!=seeded+4: raise RuntimeError('Exact bridge reply not released')
+    wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==seeded+4,
+               'second account requests once and subscribes only after valid real bridge triple')
     wait_foreground('two managed accounts')
-    # Prior runs #9/#10 proved independent recovery without taps. Do not
-    # repeat on another early tap failure; the later path tests recovery with
-    # actual tap/dedup evidence when navigation works.
-    for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
-        event = publish(uid,kind)
-        wait_notice(event['event_id'], True)
-        verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
-        tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
-        wait_notice(event['event_id'], False)
+    # Prior runs #9/#10 proved independent ordinary outage/force-stop
+    # recovery. On an early failed tap, still gather independent evidence
+    # for the remaining delivery gates without disguising the tap failure.
+    try:
+        for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
+            event = publish(uid,kind)
+            wait_notice(event['event_id'], True)
+            verify_priority(event['event_id'], {1:2,2:4,3:3,4:2,5:2}[kind])
+            tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
+            wait_notice(event['event_id'], False)
+    except RuntimeError:
+        for name,check in [
+            ('permission revoke/regrant',lambda:permission_cycle(with_tap=False)),
+            ('locked/background delivery',lambda:locked_delivery(with_tap=False)),
+            ('no-cache recovery',lambda:no_cache_recovery(with_tap=False)),
+            ('security canary audit',security_audit),
+        ]:
+            try:
+                check()
+                print('Independent '+name+' PASS (not notification tap evidence)',flush=True)
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                print('Independent '+name+' FAIL',flush=True)
+        raise
+
     # Reopen normally after force-stop; both stored enrollments must restore
     # without any repeated enrollment request. This is not a cold tap test.
     before=control('/stats')
@@ -326,63 +503,9 @@ def main():
     if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced by next live delivery')
     print('Managed transport interruption, cached recovery, same-ID replay and fresh sentinel PASS',flush=True)
 
-    # Explicitly exercise real Android permission state on the disposable device.
-    # This is pm grant/revoke QA, not proof of the user-facing permission dialog.
-    before=control('/stats')
-    adb('shell','pm','revoke','com.zulipmobile','android.permission.POST_NOTIFICATIONS')
-    try:
-        package_state=adb('shell','dumpsys','package','com.zulipmobile')
-        if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
-            raise RuntimeError('Real notification permission denial not observed')
-        adb('shell','am','start','-W','-n',g['APP'])
-        wait_state(lambda s:s['subscriptions']['101']>before['subscriptions']['101'] and s['active']['101']>=1,'receiver active after real permission revoke',120)
-        package_state=adb('shell','dumpsys','package','com.zulipmobile')
-        if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
-            raise RuntimeError('Permission was no longer denied before publish')
-        event=publish(101,1)
-        for _ in range(8):
-            if notice_keys(event['event_id']): raise RuntimeError('Notification displayed with denied permission')
-            time.sleep(1)
-        package_state=adb('shell','dumpsys','package','com.zulipmobile')
-        if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',package_state):
-            raise RuntimeError('Permission denial not retained during publish')
-    finally:
-        adb('shell','pm','grant','com.zulipmobile','android.permission.POST_NOTIFICATIONS')
-    package_state=adb('shell','dumpsys','package','com.zulipmobile')
-    if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',package_state):
-        raise RuntimeError('Real notification permission regrant not observed')
-    adb('shell','am','start','-W','-n',g['APP'])
-    wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1,'both subscriptions after permission regrant',120)
-    event=publish(101,1)
-    wait_notice(event['event_id'],True)
-    tap_notification(101,1,'QA channel 101',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
-    wait_notice(event['event_id'],False)
-    print('Managed Android permission revoke/regrant and fresh delivery PASS',flush=True)
+    permission_cycle()
 
-    # Screen-off / background must be observed before the notification arrives.
-    adb('shell','input','keyevent','KEYCODE_HOME')
-    adb('shell','svc','power','stayon','false')
-    adb('shell','locksettings','set-disabled','false')
-    adb('shell','input','keyevent','KEYCODE_SLEEP')
-    try:
-        deadline=time.monotonic()+20
-        while time.monotonic()<deadline:
-            power=adb('shell','dumpsys','power')
-            policy=adb('shell','dumpsys','window','policy')
-            keyguard=policy[policy.rfind('KeyguardServiceDelegate'):]
-            if 'mWakefulness=Asleep' in power and (re.search(r'\bshowing=true\b',keyguard) or 'mShowingLockscreen=true' in policy):
-                break
-            time.sleep(1)
-        else: raise RuntimeError('Locked-screen state not actually observed')
-        event=publish(102,2)
-        wait_notice(event['event_id'],True)
-        print('Managed notification delivered with actual locked screen/background PASS',flush=True)
-    finally:
-        adb('shell','input','keyevent','KEYCODE_WAKEUP')
-        adb('shell','wm','dismiss-keyguard')
-        adb('shell','svc','power','stayon','true')
-    tap_notification(102,2,'QA DM 102',event['message_id'],fresh_read=False,current_event_id=event['event_id'])
-    wait_notice(event['event_id'],False)
+    locked_delivery()
 
     # Clear one account's open activity from the foreground and check that a
     # real notification can reopen the right account. FGS may keep the process
@@ -440,25 +563,7 @@ def main():
                'both subscriptions restored after real cold process tap',120)
     print('Genuine OS notification opens cold app process and exact account/narrow/anchor PASS',flush=True)
 
-    # A transport with no retained event cannot recover it; verify that the
-    # next live event is still delivered after disconnect/reconnect.
-    before=control('/stats')
-    control('/stream-control',{'user':101,'pause':True})
-    try:
-        wait_state(lambda s:s['active']['101']==0,'no-cache account disconnected')
-        dropped=publish(101,1,cache=False)
-        if notice_keys(dropped['event_id']): raise RuntimeError('Uncached event delivered while disconnected')
-    finally:
-        control('/stream-control',{'user':101,'pause':False})
-    wait_state(lambda s:s['active']['101']>=1 and s['subscriptions']['101']>before['subscriptions']['101'] and s['since_history']['101'][-1]=='event','no-cache account reconnected using event cursor',120)
-    sentinel=publish(101,2)
-    wait_notice(sentinel['event_id'],True)
-    for _ in range(5):
-        if notice_keys(dropped['event_id']): raise RuntimeError('Uncached missed event unexpectedly delivered')
-        time.sleep(1)
-    tap_notification(101,2,'QA DM 101',sentinel['message_id'],fresh_read=False,current_event_id=sentinel['event_id'])
-    wait_notice(sentinel['event_id'],False)
-    print('Uncached outage loss and fresh live recovery observed',flush=True)
+    no_cache_recovery()
 
     # Negative click forms all go through actual ntfy transport, no forged
     # application intents. Native test separately verifies absent click has
@@ -468,7 +573,7 @@ def main():
         if not event['sent']: raise RuntimeError('Negative event publication failed')
         wait_notice(event['event_id'],True)
         before=control('/stats')['numeric_serial']
-        adb('shell','cmd','statusbar','expand-notifications')
+        open_shade()
         try:
             marker=f'QA negative {case}'
             if case=='absent':
@@ -582,14 +687,9 @@ def main():
     tap_notification(101,1,'QA channel 101',fresh['message_id'],fresh_read=True,current_event_id=fresh['event_id'])
     print('Real logout/re-login, account lifetime/ciphertext/checkpoint and other account isolation PASS',flush=True)
 
-    # Check only counts of exact ephemeral topic/ntfy URL canaries in captured
-    # device logs; no raw logcat, topic or URL is emitted or retained.
-    canaries=control('/audit')
-    log=adb('logcat','-d',timeout=25)
-    if any(secret in log for secret in [*canaries['topics'],canaries['endpoint']]):
-        raise RuntimeError('Synthetic ntfy capability or endpoint appeared in device logs')
-    print('Device log exact synthetic topic/ntfy endpoint canary scan: zero matches',flush=True)
-    print('Remaining scenarios require separate evidence: true cold process if not observed, negative enrollment replies, full storage/log audit, ordinary FCM runtime.',flush=True)
+    security_audit()
+
+    print('Full storage/log audit and ordinary FCM runtime require separate evidence if not observed.',flush=True)
     if foreground_failures:
         raise RuntimeError('Managed foreground service/notice gates failed: '+', '.join(foreground_failures))
 

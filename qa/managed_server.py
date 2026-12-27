@@ -58,6 +58,8 @@ class Fixture:
         self.numeric_serial = 0
         self.paused_streams = set()
         self.since_history = {uid: [] for uid in self.accounts}
+        self.hold_enrollment = False
+        self.pending_enrollment = None
 
     def as_account(self, request):
         for uid, a in self.accounts.items():
@@ -178,12 +180,16 @@ class Fixture:
                 return error(400)
             self.posts[uid] += 1
             msg = copy.deepcopy(account['bot_request'])
-            msg['id'] += len(self.messages[uid])
+            msg['id'] = max(msg['id']+len(self.messages[uid]), max((m['id'] for m in self.messages[uid]),default=0)+1)
             msg['content'] = form['content']
             msg['content_type'] = 'text/x-markdown'
             self.messages[uid].append(msg)
             print(f'Observed real enrollment request for account {uid}', flush=True)
-            await self.bot._handle_dm(message_id=msg['id'], user_id=uid, sender_email=account['login']['email'])
+            if uid==102 and self.hold_enrollment:
+                if self.pending_enrollment is not None: return error(400)
+                self.pending_enrollment=(msg['id'],account['login']['email'])
+            else:
+                await self.bot._handle_dm(message_id=msg['id'], user_id=uid, sender_email=account['login']['email'])
             return api(id=msg['id'])
         if path == '/api/v1/messages' and request.method == 'GET':
             terms = json.loads(request.query.get('narrow','[]'))
@@ -230,6 +236,42 @@ class Fixture:
             'history_count':{uid:len(m) for uid,m in self.messages.items()},
             'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial, 'since_history':self.since_history})
 
+    async def control_seed_invalid_enrollment(self, request):
+        # Host-only, disposable fixture. Seed before the second real login;
+        # hold the valid bridge response until the device proves no activation.
+        uid=102
+        if self.messages[uid] or self.posts[uid] or self.logins[uid] or self.subscriptions[uid]: return error(409)
+        account=self.accounts[uid]
+        instruction=self.messages[101][0]['content']
+        topic=topic_for_user(uid,self.secret,'qa')
+        def add(text,*,spoof=False,group=False):
+            msg=copy.deepcopy(account['bot_request' if spoof else 'bot_reply'])
+            msg['id']=account['bot_reply']['id']+len(self.messages[uid])+1
+            msg['content']=text; msg['content_type']='text/x-markdown'
+            if group:
+                other=next(u for u in account['messages'][2]['display_recipient'] if u['id']==103)
+                msg['display_recipient'].append(copy.deepcopy(other))
+            self.messages[uid].append(msg)
+        def separator(): add('QA separator',spoof=True)
+        add(instruction); add(NTFY); separator()  # incomplete
+        add(NTFY); add(instruction); add(topic); separator()  # wrong order
+        for value in (instruction,NTFY,topic): add(value,spoof=True)
+        separator()
+        for value in (instruction,NTFY,topic): add(value,group=True)
+        separator()
+        add(instruction); add('https://wrong.invalid'); add(topic); separator()
+        add(instruction); add(NTFY); add('not-a-valid-topic'); separator()
+        add('Привет! Персональная подписка создана, но публичный адрес ntfy пока не настроен. Подключить мобильный клиент сейчас нельзя. Тестовое уведомление уже отправлено.'); separator()
+        self.hold_enrollment=True
+        return web.json_response({'count':len(self.messages[uid])})
+
+    async def control_release_enrollment(self, request):
+        if not self.hold_enrollment or self.pending_enrollment is None or self.subscriptions[102]!=0: return error(409)
+        message_id,email=self.pending_enrollment
+        self.pending_enrollment=None; self.hold_enrollment=False
+        await self.bot._handle_dm(message_id=message_id,user_id=102,sender_email=email)
+        return web.json_response({'ok':True,'count':len(self.messages[102])})
+
     async def control_stream(self, request):
         params = await request.json()
         uid = int(params['user'])
@@ -253,7 +295,11 @@ class Fixture:
 
     async def control_audit(self, request):
         # Host-only synthetic canaries; never printed or written to device logs.
-        return web.json_response({'topics':list(self.topic_ids), 'endpoint':NTFY})
+        events=[event for history in self.ntf_history.values() for event in history]
+        return web.json_response({'topics':list(self.topic_ids), 'endpoint':NTFY,
+            'clicks':sorted({e['click'] for e in events if e.get('click')}),
+            'previews':sorted({e['message'] for e in events if e.get('message','').startswith(('**QA Sender:** QA bridge ','QA negative '))}),
+            'credentials':[PASSWORD,*[a['login']['api_key'] for a in self.accounts.values()]]})
 
     async def control_publish(self, request):
         params = await request.json()
@@ -316,6 +362,8 @@ async def main():
         control.router.add_post('/stream-control',state.control_stream); control.router.add_post('/replay',state.control_replay)
         control.router.add_get('/audit',state.control_audit)
         control.router.add_post('/negative',state.control_negative)
+        control.router.add_post('/seed-invalid-enrollment',state.control_seed_invalid_enrollment)
+        control.router.add_post('/release-enrollment',state.control_release_enrollment)
         runners = []
         try:
             for app, port, tls in ((ntfy,18766,server_tls),(zulip,18765,server_tls),(control,18767,None)):
