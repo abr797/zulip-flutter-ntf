@@ -4,6 +4,7 @@
 Uses the strict baseline QA UI primitives. No test-only application hooks.
 """
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import runpy
@@ -100,6 +101,22 @@ def pending_activity_state(report,event_id):
             state[field]=match[1] if match else 'unreported'
         return state
     return {'sent':'record_missing','canceled':'record_missing'}
+
+
+def interaction_delta(before, after, key):
+    """Match only the exact active notice key; report no raw SystemUI logs."""
+    fresh=list((Counter(after.splitlines())-Counter(before.splitlines())).elements())
+    matching=[line for line in fresh if key in line and ('NotificationClicker' in line or 'NotifActivityStarter' in line)]
+    results=[]
+    for line in matching:
+        if '(5/5)' in line:
+            result=re.search(r'with result code (-?\d+)',line)
+            if result: results.append(int(result[1]))
+    return {'buffer_observed':'NotifInteractionLog' in after,
+        'clicks':sum('CLICK '+key in line for line in matching),
+        'stages':sorted({int(stage) for line in matching for stage in re.findall(r'\(([1-5])/5\)',line)}),
+        'results':results,'ignored':sum('Ignoring click' in line for line in matching),
+        'unscoped_send_errors':sum('Sending contentIntentFailed:' in line and 'NotifActivityStarter' in line for line in fresh)}
 
 
 def exact_app_pids(report):
@@ -227,6 +244,20 @@ def main():
             node=parents.get(node)
         raise RuntimeError('Exact clickable synthetic SystemUI notification target not observed')
 
+    def interaction_log():
+        # AOSP API33's exact interaction stages. Never emit raw keys or logs.
+        try:
+            return adb('shell','dumpsys','activity','service','com.android.systemui/.SystemUIService','NotifInteractionLog',timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return ''
+
+    def home():
+        report=adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
+        components=re.findall(r'(?m)^([a-zA-Z0-9_.]+)/[^\s]+$',report)
+        if not components or components[-1]=='com.zulipmobile': raise RuntimeError('Actual HOME activity not resolved')
+        adb('shell','input','keyevent','KEYCODE_HOME')
+        wait_for(lambda n:n.get('package')==components[-1],'resolved Android launcher foreground',30)
+
     def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id, require_cold=False):
         before_serial=control('/stats')['numeric_serial']
         marker=f'QA bridge {uid} {kind}'
@@ -239,6 +270,9 @@ def main():
                 content=pending_intent_state(record,current_event_id)
                 print('Notification contentIntent state: '+content,flush=True)
                 if content in ('record_missing','absent'): raise RuntimeError('Positive notification has no active contentIntent')
+                keys=notice_keys(current_event_id)
+                if len(keys)!=1: raise RuntimeError('Exact active notification key not observed')
+                before_interaction=interaction_log()
                 before_pending=pending_activity_state(adb('shell','dumpsys','activity','intents'),current_event_id)
                 print('Scoped PendingIntent before physical tap: '+str(before_pending),flush=True)
                 try: before_dispatch=adb('logcat','-d','-b','events',timeout=15)
@@ -266,6 +300,8 @@ def main():
                 try: after_dispatch=adb('logcat','-d','-b','events',timeout=15)
                 except (OSError, subprocess.SubprocessError): after_dispatch=''
                 after_pending=pending_activity_state(adb('shell','dumpsys','activity','intents'),current_event_id)
+                trace=interaction_delta(before_interaction,interaction_log(),keys[0].strip())
+                print('Scoped SystemUI interaction: '+str(trace),flush=True)
                 correlated=has_dispatch(after_dispatch) and not has_dispatch(before_dispatch)
                 reads=control('/stats')['numeric_serial']-before_serial
                 print(f'Tap diagnostic attempt={attempt+1}: auto_cancel={dispatched}, activity_event_correlated={correlated}, fresh_numeric_reads={reads}, pending={after_pending}',flush=True)
@@ -277,7 +313,7 @@ def main():
                       ', app nodes='+str(sum(n.get('package')=='com.zulipmobile' for n in current))+
                       ', clickable marker='+str(notification_target(current,marker,label) is not None),flush=True)
                 # Never re-tap a notice after any evidence of real dispatch.
-                if attempt or correlated or reads or after_pending['sent']=='true' or after_pending['canceled']=='true' or len(notice_keys(current_event_id))!=1:
+                if attempt or correlated or reads or trace['clicks'] or trace['stages'] or after_pending['sent']=='true' or after_pending['canceled']=='true' or (before_pending['sent']!='record_missing' and after_pending['sent']=='record_missing') or len(notice_keys(current_event_id))!=1:
                     raise RuntimeError('Actual notification dispatch/auto-cancel not observed')
             def exact_read(state):
                 for read in state['numeric_reads']:
@@ -397,6 +433,99 @@ def main():
             raise RuntimeError('Synthetic topic/endpoint/click/preview/credential in PendingIntent records')
         print('Device log and PendingIntent exact synthetic capability/click/preview/credential canary scan: zero matches',flush=True)
 
+    def independent_dedup(uid,kind,event):
+        if event is None or len(notice_keys(event['event_id']))!=1:
+            raise RuntimeError('Original notification not retained for independent dismissal')
+        try:
+            open_shade()
+            node=find_clickable_notice(f'QA bridge {uid} {kind}')
+            x1,y1,x2,y2=valid_bounds(node)
+            x,y=str((x1+x2)//2),str((y1+y2)//2)
+            width,_=display_size(adb('shell','wm','size'))
+            adb('shell','input','touchscreen','swipe',x,y,str(width-2),y,'350')
+            wait_notice(event['event_id'],False)
+        finally:
+            adb('shell','cmd','statusbar','collapse')
+        replay=control('/replay',{'user':uid,'event_id':event['event_id']})
+        if not replay['ok'] or replay['queued']<1: raise RuntimeError('Independent same-ID replay not queued')
+        for _ in range(8):
+            if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced after manual dismissal')
+            time.sleep(1)
+        sentinel=publish(uid,2 if kind!=2 else 1)
+        wait_notice(sentinel['event_id'],True)
+        if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced on next live delivery')
+
+    def logout_isolation(with_tap=True):
+        adb('shell','am','start','-W','-n',g['APP'])
+        visible('Inbox',30)
+        # Capture actual account-specific notification tag keys and encrypted
+        # native files, without printing their bytes or account hashes.
+        outstanding={uid:publish(uid,2) for uid in (101,102)}
+        keys={}
+        for uid,event in outstanding.items():
+            wait_notice(event['event_id'],True)
+            matches=re.findall(r'ntf-message:([0-9a-f]{64}):'+event['event_id'],notice_keys(event['event_id'])[0])
+            if len(matches)!=1: raise RuntimeError('Account-specific native notification tag not observed')
+            keys[uid]=matches[0]
+        if keys[101]==keys[102]: raise RuntimeError('Account keys not isolated')
+        def encrypted_files(account_key):
+            records={}
+            for directory in ('ntf','ntf-delivery'):
+                path='no_backup/'+directory+'/'+account_key
+                raw=subprocess.run(['adb','-s',args.serial,'exec-out','run-as','com.zulipmobile','cat',path],
+                                   capture_output=True,timeout=10,check=False)
+                if raw.returncode==0 and len(raw.stdout)>28: records[directory]=raw.stdout
+            return records
+        def files_absent(account_key):
+            for directory in ('ntf','ntf-delivery'):
+                for suffix in ('','.bak','.new'):
+                    result=subprocess.run(['adb','-s',args.serial,'shell','run-as','com.zulipmobile','test','!','-e',
+                                           'no_backup/'+directory+'/'+account_key+suffix],capture_output=True,timeout=10)
+                    if result.returncode!=0: return False
+            return True
+        audit=control('/audit')
+        initial={uid:encrypted_files(key) for uid,key in keys.items()}
+        for records in initial.values():
+            if set(records)!={'ntf','ntf-delivery'}: raise RuntimeError('Encrypted enrollment/checkpoint files not observed')
+            if any(v.encode() in raw for raw in records.values() for v in [*audit['topics'],audit['endpoint']]):
+                raise RuntimeError('Plaintext synthetic capability in native account files')
+        chooser()
+        row=wait_for(lambda n:accounts[0]['login']['email'] in label(n),'first synthetic account row')
+        def center_y(n):
+            a=[int(x) for x in re.findall(r'\d+',n.get('bounds',''))]
+            return (a[1]+a[3])//2
+        menus=[n for n in g['nodes']() if n.get('package')=='com.zulipmobile' and label(n)=='Show menu' and n.get('clickable')=='true']
+        if not menus: raise RuntimeError('Account menu not observed')
+        menu=min(menus,key=lambda n:abs(center_y(n)-center_y(row)))
+        if abs(center_y(menu)-center_y(row))>80: raise RuntimeError('Account menu not aligned to target row')
+        tap(menu); tap(button('Log out')); visible('Log out?'); tap(button('Log out'))
+        wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,'first account unsubscribed, second unaffected',90)
+        wait_foreground('one managed account after logout')
+        wait_notice(outstanding[101]['event_id'],False)
+        wait_notice(outstanding[102]['event_id'],True)
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            if files_absent(keys[101]) and not any(accounts[0]['login']['email'] in label(n) for n in g['nodes']()): break
+            time.sleep(1)
+        else: raise RuntimeError('Logged-out account record/AtomicFile files not removed')
+        if encrypted_files(keys[102])!=initial[102]: raise RuntimeError('Other account ciphertext/checkpoint changed during logout')
+        offline=publish(101,2)
+        other=publish(102,1)
+        wait_notice(other['event_id'],True)
+        if notice_keys(offline['event_id']): raise RuntimeError('Logged-out account received new event')
+        visible('Choose account'); before=control('/stats')['subscriptions']['101']; login(accounts[0])
+        wait_state(lambda s:s['logins']['101']>=2 and s['active']['101']>=1 and s['posts']=={'101':0,'102':1} and len(s['since_history']['101'])>before and s['since_history']['101'][before]=='none',
+                   're-login uses history, new first subscription, no repeated enrollment DM',120)
+        fresh=publish(101,1)
+        wait_notice(fresh['event_id'],True)
+        match=re.findall(r'ntf-message:([0-9a-f]{64}):'+fresh['event_id'],notice_keys(fresh['event_id'])[0])
+        if len(match)!=1 or match[0] in keys.values() or set(encrypted_files(match[0]))!={'ntf','ntf-delivery'}:
+            raise RuntimeError('Re-login did not create an isolated account lifetime')
+        if notice_keys(outstanding[101]['event_id']) or notice_keys(offline['event_id']): raise RuntimeError('Logged-out notification reappeared')
+        if with_tap:
+            tap_notification(101,1,'QA channel 101',fresh['message_id'],fresh_read=True,current_event_id=fresh['event_id'])
+        print('Real logout/re-login, account lifetime/ciphertext/checkpoint and other account isolation PASS',flush=True)
+
     adb('shell','am','start','-W','-n',g['APP'])
     # Fresh permission state: observe and grant through the actual OS dialog.
     permission=wait_for(lambda n:n.get('package') in {'com.android.permissioncontroller','com.google.android.permissioncontroller'}
@@ -428,9 +557,13 @@ def main():
     wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==seeded+4,
                'second account requests once and subscribes only after valid real bridge triple')
     wait_foreground('two managed accounts')
-    # Prior runs #9/#10 proved independent ordinary outage/force-stop
-    # recovery. On an early failed tap, still gather independent evidence
-    # for the remaining delivery gates without disguising the tap failure.
+    # Prior #12 confirmed invalid enrollment, permission revoke/regrant,
+    # lock-screen delivery, uncached recovery and scoped canary audit.
+    # Start first tap from observed HOME to exercise real background launch,
+    # rather than retrying the same foreground state. Remaining foreground
+    # taps still have full scope and exact account/narrow/anchor gates.
+    home()
+    event=None
     try:
         for uid,kind,expected in [(101,1,'QA channel 101'),(102,2,'QA DM 102'),(101,3,'QA group 101'),(102,4,'QA Unicode 102'),(101,5,'QA empty 101')]:
             event = publish(uid,kind)
@@ -439,11 +572,11 @@ def main():
             tap_notification(uid,kind,expected,event['message_id'],current_event_id=event['event_id'])
             wait_notice(event['event_id'], False)
     except RuntimeError:
+        # Focus only on still-unproved independent cases. Preserve original
+        # tap failure even when unrelated QA gates pass.
         for name,check in [
-            ('permission revoke/regrant',lambda:permission_cycle(with_tap=False)),
-            ('locked/background delivery',lambda:locked_delivery(with_tap=False)),
-            ('no-cache recovery',lambda:no_cache_recovery(with_tap=False)),
-            ('security canary audit',security_audit),
+            ('manual dismissal and same-ID replay',lambda:independent_dedup(uid,kind,event)),
+            ('logout/relogin and ciphertext isolation',lambda:logout_isolation(with_tap=False)),
         ]:
             try:
                 check()
@@ -620,72 +753,7 @@ def main():
         time.sleep(1)
     visible('Inbox',30)
 
-    # Capture actual account-specific notification tag keys and encrypted
-    # native files, without printing their bytes or account hashes.
-    outstanding={uid:publish(uid,2) for uid in (101,102)}
-    keys={}
-    for uid,event in outstanding.items():
-        wait_notice(event['event_id'],True)
-        matches=re.findall(r'ntf-message:([0-9a-f]{64}):'+event['event_id'],notice_keys(event['event_id'])[0])
-        if len(matches)!=1: raise RuntimeError('Account-specific native notification tag not observed')
-        keys[uid]=matches[0]
-    if keys[101]==keys[102]: raise RuntimeError('Account keys not isolated')
-    def encrypted_files(account_key):
-        records={}
-        for directory in ('ntf','ntf-delivery'):
-            path='no_backup/'+directory+'/'+account_key
-            raw=subprocess.run(['adb','-s',args.serial,'exec-out','run-as','com.zulipmobile','cat',path],
-                               capture_output=True,timeout=10,check=False)
-            if raw.returncode==0 and len(raw.stdout)>28: records[directory]=raw.stdout
-        return records
-    def files_absent(account_key):
-        for directory in ('ntf','ntf-delivery'):
-            for suffix in ('','.bak','.new'):
-                result=subprocess.run(['adb','-s',args.serial,'shell','run-as','com.zulipmobile','test','!','-e',
-                                       'no_backup/'+directory+'/'+account_key+suffix],capture_output=True,timeout=10)
-                if result.returncode!=0: return False
-        return True
-    audit=control('/audit')
-    initial={uid:encrypted_files(key) for uid,key in keys.items()}
-    for records in initial.values():
-        if set(records)!={'ntf','ntf-delivery'}: raise RuntimeError('Encrypted enrollment/checkpoint files not observed')
-        if any(v.encode() in raw for raw in records.values() for v in [*audit['topics'],audit['endpoint']]):
-            raise RuntimeError('Plaintext synthetic capability in native account files')
-    chooser()
-    row=wait_for(lambda n:accounts[0]['login']['email'] in label(n),'first synthetic account row')
-    def center_y(n):
-        a=[int(x) for x in re.findall(r'\d+',n.get('bounds',''))]
-        return (a[1]+a[3])//2
-    menus=[n for n in g['nodes']() if n.get('package')=='com.zulipmobile' and label(n)=='Show menu' and n.get('clickable')=='true']
-    if not menus: raise RuntimeError('Account menu not observed')
-    menu=min(menus,key=lambda n:abs(center_y(n)-center_y(row)))
-    if abs(center_y(menu)-center_y(row))>80: raise RuntimeError('Account menu not aligned to target row')
-    tap(menu); tap(button('Log out')); visible('Log out?'); tap(button('Log out'))
-    wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,'first account unsubscribed, second unaffected',90)
-    wait_foreground('one managed account after logout')
-    wait_notice(outstanding[101]['event_id'],False)
-    wait_notice(outstanding[102]['event_id'],True)
-    deadline=time.monotonic()+60
-    while time.monotonic()<deadline:
-        if files_absent(keys[101]) and not any(accounts[0]['login']['email'] in label(n) for n in g['nodes']()): break
-        time.sleep(1)
-    else: raise RuntimeError('Logged-out account record/AtomicFile files not removed')
-    if encrypted_files(keys[102])!=initial[102]: raise RuntimeError('Other account ciphertext/checkpoint changed during logout')
-    offline=publish(101,2)
-    other=publish(102,1)
-    wait_notice(other['event_id'],True)
-    if notice_keys(offline['event_id']): raise RuntimeError('Logged-out account received new event')
-    visible('Choose account'); before=control('/stats')['subscriptions']['101']; login(accounts[0])
-    wait_state(lambda s:s['logins']['101']>=2 and s['active']['101']>=1 and s['posts']=={'101':0,'102':1} and len(s['since_history']['101'])>before and s['since_history']['101'][before]=='none',
-               're-login uses history, new first subscription, no repeated enrollment DM',120)
-    fresh=publish(101,1)
-    wait_notice(fresh['event_id'],True)
-    match=re.findall(r'ntf-message:([0-9a-f]{64}):'+fresh['event_id'],notice_keys(fresh['event_id'])[0])
-    if len(match)!=1 or match[0] in keys.values() or set(encrypted_files(match[0]))!={'ntf','ntf-delivery'}:
-        raise RuntimeError('Re-login did not create an isolated account lifetime')
-    if notice_keys(outstanding[101]['event_id']) or notice_keys(offline['event_id']): raise RuntimeError('Logged-out notification reappeared')
-    tap_notification(101,1,'QA channel 101',fresh['message_id'],fresh_read=True,current_event_id=fresh['event_id'])
-    print('Real logout/re-login, account lifetime/ciphertext/checkpoint and other account isolation PASS',flush=True)
+    logout_isolation()
 
     security_audit()
 

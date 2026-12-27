@@ -1,6 +1,6 @@
 import unittest
 from xml.etree.ElementTree import Element
-from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids, display_size, pending_activity_state
+from managed_smoke import is_realm_header, notification_target, pending_intent_state, exact_app_pids, display_size, pending_activity_state, interaction_delta
 
 
 def label(node):
@@ -73,6 +73,27 @@ class TapDiagnosticTest(unittest.TestCase):
         self.assertEqual(pending_activity_state(record,event),{'sent':'false','canceled':'false'})
         self.assertEqual(pending_activity_state(record.replace('sent=false','sent=true'),event)['sent'],'true')
         self.assertEqual(pending_activity_state(record,'QA0000000002')['sent'],'record_missing')
+
+    def test_interaction_log_fresh_exact_key_only(self):
+        key='0|com.zulipmobile|5133382|ntf-message:'+'a'*64+':QA0000000001|10001'
+        other=key.replace('QA0000000001','QA0000000002')
+        old='12:00 NotificationClicker CLICK '+key
+        fresh=['BUFFER NotifInteractionLog', old,
+               '12:02 NotificationClicker CLICK '+key,
+               '12:02 NotifActivityStarter (1/5) onNotificationClicked: '+key,
+               '12:02 NotifActivityStarter (2/5) handleNotificationClickAfterKeyguardDismissed: '+key,
+               '12:02 NotifActivityStarter (5/5) Started intent redacted for notification '+other+' with result code 99',
+               '12:02 NotifActivityStarter (5/5) Started intent redacted for notification '+key+' with result code 3']
+        self.assertEqual(interaction_delta(old,'\n'.join(fresh),key),
+            {'buffer_observed':True,'clicks':1,'stages':[1,2,5],'results':[3],'ignored':0,'unscoped_send_errors':0})
+        self.assertEqual(interaction_delta(old,old,key)['clicks'],0)
+
+    def test_interaction_ignore_and_unscoped_send_errors(self):
+        key='exact synthetic key'
+        trace=interaction_delta('', 'BUFFER NotifInteractionLog\nNotificationClicker Ignoring click on '+key+'; menu is visible\nNotifActivityStarter Sending contentIntentFailed: synthetic',key)
+        self.assertEqual(trace['ignored'],1)
+        self.assertEqual(trace['unscoped_send_errors'],1)
+        self.assertEqual(trace['stages'],[])
 
     def test_pending_intent_state_scoped(self):
         rec='NotificationRecord(com.zulipmobile ntf-message:'+('a'*64)+':QA0000000001)\n  contentIntent=PendingIntent{abc}\n'
