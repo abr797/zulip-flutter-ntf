@@ -100,6 +100,35 @@ class ConfiguredOrderTest(unittest.TestCase):
                 self.assertEqual(runner.run_configured(['javac','-version'],root,env),'actual gate')
                 run.assert_called_once()
 
+    def test_preflight_seed_imported_before_first_command(self):
+        import hashlib
+        import zipfile
+        from warm_dependency import MODULE, ARTIFACT, verify_seed
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); seed=root/'seed'
+            jar=root/'fixture.jar'
+            with zipfile.ZipFile(jar,'w') as archive: archive.writestr('test.txt','synthetic')
+            sha1=hashlib.sha1(jar.read_bytes()).hexdigest()
+            target=seed/'files-2.1'/MODULE/sha1/ARTIFACT
+            target.parent.mkdir(parents=True); jar.rename(target)
+            env={'QA_PUBLIC_GRADLE_CACHE_DIR':str(root/'full'),'QA_PUBLIC_GRADLE_CACHE_HIT':'false',
+                 'QA_PUBLIC_GRADLE_SEED_DIR':str(seed),'GRADLE_USER_HOME':str(root/'gradle')}
+            def real_gate(*args,**kwargs):
+                self.assertEqual(verify_seed(Path(env['GRADLE_USER_HOME'])/'caches/modules-2'),verify_seed(seed))
+                return 'actual gate'
+            with redirect_stdout(io.StringIO()), patch.object(runner,'run_original',side_effect=real_gate), patch.object(runner,'cache_seeded',False):
+                self.assertEqual(runner.run_configured(['javac','-version'],root,env),'actual gate')
+
+    def test_missing_preflight_seed_stops_before_actual_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            env={'QA_PUBLIC_GRADLE_CACHE_DIR':str(root/'full'),'QA_PUBLIC_GRADLE_CACHE_HIT':'false',
+                 'QA_PUBLIC_GRADLE_SEED_DIR':str(root/'missing'),'GRADLE_USER_HOME':str(root/'gradle')}
+            with redirect_stdout(io.StringIO()), patch.object(runner,'run_original') as run, patch.object(runner,'cache_seeded',False):
+                with self.assertRaises(runner.baseline.fork.ForkError):
+                    runner.run_configured(['javac','-version'],root,env)
+                run.assert_not_called()
+
     def test_reuse_only_identical_source(self):
         argv=['tools/check','--all','--no-pub','analyze','test']
         with redirect_stdout(io.StringIO()), patch.object(runner,'run_original') as run:

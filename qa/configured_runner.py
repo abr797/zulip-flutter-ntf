@@ -14,6 +14,7 @@ import android_baseline as baseline
 from baseline_retry import run_lint
 from foreground_timing_diagnostic import foreground_timing_diagnostic
 from sequential_qa import copy_public_modules
+from warm_dependency import verify_seed
 
 RUNTIME_DEFINES = (
     '--dart-define=NTF_ZULIP_ORIGIN=https://127.0.0.1:18765',
@@ -50,6 +51,20 @@ def run_configured(argv, cwd, env, capture=False):
                 # dependency cache. Never retain a partial failed restore.
                 shutil.rmtree(target,ignore_errors=True)
                 print('QA public dependency cache restore unavailable; use normal pinned downloads',flush=True)
+        elif env.get('QA_PUBLIC_GRADLE_SEED_DIR'):
+            # Independent Gradle preflight already resolved the exact repeatedly
+            # throttled dependency. Import its normal cache before any native
+            # build work; no unverified fallback to the expensive old path.
+            seed=Path(env['QA_PUBLIC_GRADLE_SEED_DIR'])
+            target=Path(env['GRADLE_USER_HOME'])/'caches/modules-2'
+            try:
+                digest=verify_seed(seed)
+                copy_public_modules(seed,target)
+                if verify_seed(target)!=digest:
+                    raise RuntimeError('Exact dependency seed digest mismatch')
+                print('QA warmed public Gradle dependency seed imported: SHA256='+digest,flush=True)
+            except (OSError,RuntimeError) as error:
+                raise baseline.fork.ForkError('INFRA BLOCKED: verified dependency seed import failed') from error
     if list(argv[1:]) == ['--all', '--no-pub', 'analyze', 'test'] and env.get('QA_REUSE_RUN5_FLUTTER') == '1':
         baseline.fork.require(baseline.fork.git_text(ROOT, 'rev-parse', 'HEAD') == 'bdeb78a89fa2e5091e7794d448d2e76d4b0884ea',
                               'Run 5 Flutter evidence applies only to the verified test-only successor')
