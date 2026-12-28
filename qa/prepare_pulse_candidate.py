@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import xml.etree.ElementTree as ET
 
 ROOT=Path(os.environ['QA_EXACT_ROOT']).resolve(strict=True)
 QA=Path(__file__).resolve().parent
@@ -105,6 +106,24 @@ def main():
     for args in ([],['--negative-enrollment']):
         execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',fixture_path,tls,*args])
     print('Reused exact #20 Flutter evidence: analyze PASS, 3918 PASS / 14 SKIP, four policy tests PASS; not repeated',flush=True)
+    # #21 proved the release variant has no testReleaseUnitTest task. The
+    # app's common src/test Java tests use the actual debug JVM target (#18).
+    # Generate its normal tooling without building a debug APK; then restore
+    # release tooling before lint and the sole signed release assembly.
+    execute([flutter,'build','apk','--debug','--config-only'])
+    gradle=workspace/'tools/gradle'
+    version=execute([gradle,'--version'],capture=True)
+    fork.require(re.search(r'^Gradle '+re.escape(pin['gradle'])+r'\s*$',version,re.M),'Gradle pin mismatch')
+    fork.require(re.search(r'^Launcher JVM:\s+'+str(pin['jdk_major'])+r'(?:\.|\s|$)',version,re.M),'Gradle launcher JDK mismatch')
+    fork.require(re.search(r'^Daemon JVM:\s+'+re.escape(str(jdk))+r'(?:\s|$)',version,re.M),'Gradle daemon JDK mismatch')
+    execute([gradle,':app:testDebugUnitTest'])
+    results=workspace/'build/app/test-results/testDebugUnitTest'
+    for name,count in [('NtfStreamTest',15),('NtfEnrollmentRecordTest',1)]:
+        suite=ET.parse(results/f'TEST-com.zulip.flutter.ntf.{name}.xml').getroot()
+        fork.require(int(suite.attrib['tests'])==count
+                     and all(int(suite.attrib[status])==0 for status in ('failures','errors','skipped')),
+                     f'{name} did not execute all {count} JVM tests successfully')
+        print(f'{name}: {count}/{count} JVM tests PASS',flush=True)
     # Pinned Flutter regenerates platform tooling only when shouldRunPub is
     # true; --no-pub left the dev-inclusive registrant from pub get in #20.
     # Allow normal release-mode generation (no APK assembly) after the
@@ -118,13 +137,9 @@ def main():
                  and 'pl.leancode.patrol' not in registrant,
                  'Generated release plugin registrant retains dev plugins or is empty')
     print('Generated release registrant excludes test-only plugins; lock unchanged',flush=True)
-    gradle=workspace/'tools/gradle'
-    version=execute([gradle,'--version'],capture=True)
-    fork.require(re.search(r'^Gradle '+re.escape(pin['gradle'])+r'\s*$',version,re.M),'Gradle pin mismatch')
-    fork.require(re.search(r'^Launcher JVM:\s+'+str(pin['jdk_major'])+r'(?:\.|\s|$)',version,re.M),'Gradle launcher JDK mismatch')
-    fork.require(re.search(r'^Daemon JVM:\s+'+re.escape(str(jdk))+r'(?:\s|$)',version,re.M),'Gradle daemon JDK mismatch')
+    # Repeat release lint because this runner changed generated build mode
+    # for the mandatory JVM tests; the signed app must use restored release tooling.
     run_lint([gradle,'-q',':app:lintRelease'],workspace,env,retry_delays=(120,240,480))
-    execute([gradle,':app:testReleaseUnitTest'])
     # Never cache signing data, and stop before one actual APK assembly.
     if os.environ.get('QA_PUBLIC_GRADLE_CACHE_HIT')!='true':
         copy_public_modules(target,cache)
@@ -134,6 +149,8 @@ def main():
                  'Preflight changed tracked or unknown source files')
     fork.require(not (workspace/'build/app/outputs/flutter-apk/app-release.apk').exists(),
                  'Unexpected premature APK assembly')
+    fork.require(not (workspace/'build/app/outputs/flutter-apk/app-debug.apk').exists(),
+                 'Unexpected debug APK assembly')
     print('Exact FORK, reused Flutter evidence, fresh wire, release lint/JVM gates PASS; APK assembly NOT RUN',flush=True)
 
 if __name__=='__main__':
