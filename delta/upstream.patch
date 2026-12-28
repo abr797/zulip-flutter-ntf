@@ -797,27 +797,93 @@ index 6396fcdb8a43786b0e61bd57f8c5791ab3ddc043..cd87d7cb2ee2a893aea2289e0e3db3e9
      botOwnerId: botOwnerId,
      role: role ?? UserRole.member,
      timezone: 'UTC',
+diff --git a/test/model/actions_test.dart b/test/model/actions_test.dart
+index 5f76d8844fbe538cb08ef9915baeafa31fd3b01f..2c7509ef8de28725445812e3001c5d9c3114a056 100644
+--- a/test/model/actions_test.dart
++++ b/test/model/actions_test.dart
+@@ -1,3 +1,4 @@
++import 'dart:async';
+ import 'dart:io';
+ 
+ import 'package:checks/checks.dart';
+@@ -21,6 +22,17 @@ import '../stdlib_checks.dart';
+ import '../test_images.dart';
+ import 'store_test.dart';
+ 
++class _GatedNtfNative extends NoNtfNative {
++  final prepareRemoveStarted = Completer<void>();
++  final allowPrepareRemove = Completer<void>();
++
++  @override
++  Future<void> prepareRemove(String key) async {
++    prepareRemoveStarted.complete();
++    await allowPrepareRemove.future;
++  }
++}
++
+ void main() {
+   TestZulipBinding.ensureInitialized();
+ 
+@@ -125,9 +137,17 @@ void main() {
+ 
+       check(testBinding.globalStore).accountIds.single.equals(eg.selfAccount.id);
+       final newConnection = separateConnection();
++      final native = _GatedNtfNative();
++      testBinding.debugNtfNative = native;
+ 
+       final future = logOutAccount(testBinding.globalStore, eg.selfAccount.id);
+       check(newConnection.takeRequests()).isEmpty();
++      // The native suspension must finish before deleting the account.
++      await native.prepareRemoveStarted.future;
++      check(testBinding.globalStore.takeDoRemoveAccountCalls()).isEmpty();
++      check(testBinding.globalStore).accountIds.single.equals(eg.selfAccount.id);
++      native.allowPrepareRemove.complete();
++      async.flushMicrotasks();
+       check(testBinding.globalStore.takeDoRemoveAccountCalls())
+         .single.equals(eg.selfAccount.id);
+ 
+@@ -151,6 +171,8 @@ void main() {
+       final future = logOutAccount(testBinding.globalStore, eg.selfAccount.id);
+       // Unregister-token request and account removal dispatched together
+       checkSingleUnregisterRequest(newConnection);
++      // Complete the asynchronous native suspension, not the server request.
++      async.flushMicrotasks();
+       check(testBinding.globalStore.takeDoRemoveAccountCalls())
+         .single.equals(eg.selfAccount.id);
+ 
+@@ -180,6 +202,7 @@ void main() {
+       final future = logOutAccount(testBinding.globalStore, eg.selfAccount.id);
+       // Unregister-token request and account removal dispatched together
+       checkSingleUnregisterRequest(newConnection);
++      async.flushMicrotasks();
+       check(testBinding.globalStore.takeDoRemoveAccountCalls())
+         .single.equals(eg.selfAccount.id);
+ 
 diff --git a/test/model/binding.dart b/test/model/binding.dart
-index a3b7dab37921df0ec3180652b843c3584767105d..230512baf0e279ac0d39614f8d52c2e06fe919c9 100644
+index a3b7dab37921df0ec3180652b843c3584767105d..7172bee29d18ba382a58b8b88ead880836dae40d 100644
 --- a/test/model/binding.dart
 +++ b/test/model/binding.dart
-@@ -18,6 +18,7 @@ import 'package:zulip/host/ios_notifications.g.dart';
+@@ -18,6 +18,8 @@ import 'package:zulip/host/ios_notifications.g.dart';
  import 'package:zulip/host/notifications.dart';
  import 'package:zulip/model/binding.dart';
  import 'package:zulip/model/store.dart';
++import 'package:zulip/ntf/accounts.dart';
 +import 'package:zulip/ntf/native.dart';
  import 'package:zulip/widgets/app.dart';
  
  import '../example_data.dart' as eg;
-@@ -75,6 +76,7 @@ class TestZulipBinding extends ZulipBinding {
+@@ -74,7 +76,10 @@ class TestZulipBinding extends ZulipBinding {
+   /// [addTearDown], like `addTearDown(testBinding.reset);`.
    void reset() {
      ZulipApp.debugReset();
++    // Test stores reuse IDs, unlike the real AUTOINCREMENT account lifetimes.
++    NtfAccounts.debugReset();
      _resetStore();
 +    debugNtfNative = null;
      _resetCanLaunchUrl();
      _resetLaunchUrl();
      _resetCloseInAppWebView();
-@@ -256,6 +258,11 @@ class TestZulipBinding extends ZulipBinding {
+@@ -256,6 +261,11 @@ class TestZulipBinding extends ZulipBinding {
    @override
    DateTime utcNow() => clock.now().toUtc();
  
@@ -829,7 +895,7 @@ index a3b7dab37921df0ec3180652b843c3584767105d..230512baf0e279ac0d39614f8d52c2e0
    @override
    Stopwatch stopwatch() => clock.stopwatch();
  
-@@ -1115,3 +1122,28 @@ typedef CopySoundResourceToMediaStoreCall = ({
+@@ -1115,3 +1125,28 @@ typedef CopySoundResourceToMediaStoreCall = ({
    String targetFileDisplayName,
    String sourceResourceName,
  });
@@ -889,3 +955,27 @@ index 0de4672b97a8b96ead34991c970125b822f363a0..30df3195c572c0206801c3f937109293
            // If the token subsequently changes, send it again.
            testBinding.firebaseMessaging.setToken('456def');
            connection.prepare(json: {});
+diff --git a/test/model/store_test.dart b/test/model/store_test.dart
+index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..ca936f770a8a657eb9e9136c57cacb624d526d6b 100644
+--- a/test/model/store_test.dart
++++ b/test/model/store_test.dart
+@@ -1594,7 +1594,18 @@ void main() {
+         checkNotReported(prepareExpiredEventQueue);
+       });
+ 
+-      test('nicely report handleEvent error', () {
++      testAndroidIos('nicely report handleEvent error', () {
++        // Android may receive secrets before discovery. Check the full,
++        // redacted diagnostic (not just the title), without exposing events.
++        if (defaultTargetPlatform == TargetPlatform.android) {
++          checkReported(prepareHandleEventError).matchesPattern(RegExp(
++            r"^Error handling a Zulip event\. Retrying connection…\n"
++            r"Error handling a Zulip event from \S+; will retry\.\n"
++            r"\n"
++            r"Error: _?AssertionError\n\nEvent: ChannelDeleteEvent$"
++          ));
++          return;
++        }
+         checkReported(prepareHandleEventError).matchesPattern(RegExp(
+           r"Error handling a Zulip event\. Retrying connection…\n"
+           r"Error handling a Zulip event from \S+; will retry\.\n"
