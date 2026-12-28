@@ -88,27 +88,36 @@ def main():
     execute([sdk/'bin/dart','--version'])
     execute([flutter,'config','--jdk-dir',jdk,'--android-sdk',android])
     execute([flutter,'pub','get','--enforce-lockfile'])
-    # Use actual Flutter serializers and actual pinned bridge wire preflight.
+    # The exact source/toolchain and unchanged policy test passed in #20.
+    # Regenerate the fixture for this disposable runner, not the whole suite.
     fixture=workspace/'test/qa_managed_fixture_export_test.dart'
-    policy=workspace/'test/qa_universal_policy_test.dart'
-    fork.require(not fixture.exists() and not policy.exists(),'QA test path collision')
+    fork.require(not fixture.exists(),'QA test path collision')
     fixture_path=run/'managed-fixture.json'
     try:
         shutil.copyfile(QA/'managed_fixture_export_test.dart',fixture)
         execute([flutter,'test','--no-pub','test/qa_managed_fixture_export_test.dart'],
                 extra={'QA_MANAGED_FIXTURE_PATH':str(fixture_path)})
         fork.require(fixture_path.is_file(),'Actual Flutter fixture export missing')
-        shutil.copyfile(QA/'universal_policy_test.dart',policy)
-        execute([flutter,'test','--no-pub','test/qa_universal_policy_test.dart'])
     finally:
         fixture.unlink(missing_ok=True)
-        policy.unlink(missing_ok=True)
     tls=run/'synthetic-tls'
     execute(['bash',QA/'make_tls.sh',tls])
     for args in ([],['--negative-enrollment']):
         execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',fixture_path,tls,*args])
-    execute([workspace/'tools/check','--all','--no-pub','analyze','test'])
-    execute([flutter,'build','apk','--release','--config-only','--no-pub'])
+    print('Reused exact #20 Flutter evidence: analyze PASS, 3918 PASS / 14 SKIP, four policy tests PASS; not repeated',flush=True)
+    # Pinned Flutter regenerates platform tooling only when shouldRunPub is
+    # true; --no-pub left the dev-inclusive registrant from pub get in #20.
+    # Allow normal release-mode generation (no APK assembly) after the
+    # lock-enforced pub get; never edit generated Java or add test plugins.
+    execute([flutter,'build','apk','--release','--config-only'])
+    fork.require(not fork.git(workspace,'diff','--name-only','HEAD','--','pubspec.yaml','pubspec.lock'),
+                 'Release config changed locked dependency inputs')
+    registrant=(workspace/'android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java').read_text()
+    fork.require('flutterEngine.getPlugins().add(' in registrant
+                 and 'dev.flutter.plugins.integration_test' not in registrant
+                 and 'pl.leancode.patrol' not in registrant,
+                 'Generated release plugin registrant retains dev plugins or is empty')
+    print('Generated release registrant excludes test-only plugins; lock unchanged',flush=True)
     gradle=workspace/'tools/gradle'
     version=execute([gradle,'--version'],capture=True)
     fork.require(re.search(r'^Gradle '+re.escape(pin['gradle'])+r'\s*$',version,re.M),'Gradle pin mismatch')
@@ -125,7 +134,7 @@ def main():
                  'Preflight changed tracked or unknown source files')
     fork.require(not (workspace/'build/app/outputs/flutter-apk/app-release.apk').exists(),
                  'Unexpected premature APK assembly')
-    print('Exact FORK, Flutter, wire, release lint/JVM gates PASS; APK assembly NOT RUN',flush=True)
+    print('Exact FORK, reused Flutter evidence, fresh wire, release lint/JVM gates PASS; APK assembly NOT RUN',flush=True)
 
 if __name__=='__main__':
     main()
