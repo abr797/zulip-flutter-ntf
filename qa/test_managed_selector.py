@@ -10,11 +10,22 @@ def label(node):
 
 
 class ManagedSelectorTest(unittest.TestCase):
-    def node(self, value, package='io.github.abr797.pulse', kind='android.view.View'):
-        return Element('node', {'package':package,'class':kind,'content-desc':value})
+    def node(self, value, package='io.github.abr797.pulse', kind='android.view.View', bounds='[30,100][600,180]'):
+        return Element('node', {'package':package,'class':kind,'content-desc':value,'bounds':bounds})
 
     def test_exact_observed_header(self):
         self.assertTrue(is_realm_header(self.node('Exception: Could not decompress image.\nQA Managed'),label))
+
+    def test_run22_image_view_header(self):
+        node=self.node('QA Managed',kind='android.widget.ImageView')
+        self.assertTrue(is_realm_header(node,label))
+        self.assertIs(managed_smoke.realm_header([self.node('Inbox'),node],label),node)
+
+    def test_invalid_or_ambiguous_header_is_not_a_tap_target(self):
+        node=self.node('QA Managed',kind='android.widget.ImageView')
+        self.assertIsNone(managed_smoke.realm_header([node,self.node('QA Managed')],label))
+        for bounds in ('','[0,0][0,0]','[-5,20][40,60]','[50,40][30,60]'):
+            self.assertFalse(is_realm_header(self.node('QA Managed',bounds=bounds),label))
 
     def test_header_without_avatar_error(self):
         self.assertTrue(is_realm_header(self.node('QA Managed'),label))

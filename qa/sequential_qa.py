@@ -25,6 +25,7 @@ EARLY = ('positive-channel','cold-fcm','reinstall')
 DEFAULT_SUITES = (*EARLY,*(name for name in ALL_SUITES if name not in EARLY))
 DEFAULT_REQUIREMENTS = {}
 APP = 'io.github.abr797.pulse'
+INITIAL_CHOOSER_BLOCKED = 4
 
 
 def copy_public_modules(source, target):
@@ -49,12 +50,16 @@ def copy_public_modules(source, target):
 def run_suites(suites, setup, execute, cleanup, can_start=lambda:True, requirements=None):
     results={}
     safe=True
+    chooser_blocked=False
     for name in suites:
         status='NOT RUN'
         unmet=[gate for gate in (requirements or {}).get(name,()) if results.get(gate)!='PASS']
         if unmet:
             print(f'QA {name} prerequisite not PASS: '+', '.join(unmet),flush=True)
-        if not unmet and safe and can_start():
+        if chooser_blocked:
+            status='BLOCKED'
+            print(f'QA {name}: common initial account chooser blocked in earlier suite',flush=True)
+        elif not unmet and safe and can_start():
             try:
                 setup(name)
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -63,7 +68,9 @@ def run_suites(suites, setup, execute, cleanup, can_start=lambda:True, requireme
             else:
                 try:
                     code=execute(name)
-                    status='PASS' if code==0 else 'BLOCKED' if code==3 else 'FAIL'
+                    status='PASS' if code==0 else 'BLOCKED' if code in (3,INITIAL_CHOOSER_BLOCKED) else 'FAIL'
+                    if code==INITIAL_CHOOSER_BLOCKED:
+                        chooser_blocked=True
                     print(f'QA {name} case exit={code}',flush=True)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     status='BLOCKED'

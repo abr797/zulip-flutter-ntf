@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sequential_qa import run_suites, copy_public_modules
+from sequential_qa import run_suites, copy_public_modules, INITIAL_CHOOSER_BLOCKED
 
 
 class SequentialQaTest(unittest.TestCase):
@@ -33,6 +33,16 @@ class SequentialQaTest(unittest.TestCase):
             result=run_suites(['cold','logout'],lambda n:None,execute,cleanup)
         self.assertEqual(result,{'cold':'BLOCKED','logout':'NOT RUN'})
         self.assertEqual(calls,['cold'])
+
+    def test_common_initial_chooser_failure_blocks_rest_without_reinstall(self):
+        calls=[]
+        with redirect_stdout(io.StringIO()):
+            result=run_suites(['positive-channel','cold-fcm','catalog-absent'],
+                              lambda n:calls.append(('setup',n)),
+                              lambda n:INITIAL_CHOOSER_BLOCKED,
+                              lambda n:calls.append(('cleanup',n)))
+        self.assertEqual(result,{'positive-channel':'BLOCKED','cold-fcm':'BLOCKED','catalog-absent':'BLOCKED'})
+        self.assertEqual(calls,[('setup','positive-channel'),('cleanup','positive-channel')])
 
     def test_setup_failure_can_continue_after_confirmed_cleanup(self):
         def setup(name):

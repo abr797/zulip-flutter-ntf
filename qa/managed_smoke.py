@@ -16,13 +16,17 @@ import tempfile
 import time
 import urllib.request
 from foreground_probe import probe
-from sequential_qa import ALL_SUITES
+from sequential_qa import ALL_SUITES, INITIAL_CHOOSER_BLOCKED
 
 CONTROL = 'http://127.0.0.1:18767'
 
 
 class QaBlocked(RuntimeError):
     """An actual case prerequisite or test transport could not be established."""
+
+
+class InitialChooserBlocked(QaBlocked):
+    """The common initial two-account UI transition did not succeed."""
 
 
 class NoticeTimeout(RuntimeError):
@@ -52,9 +56,18 @@ def wait_state(predicate, label, timeout=90):
 def is_realm_header(node, label):
     # Pinned _MainMenuHeader is a GestureDetector with the realm name and
     # avatar semantics, not an accessibility button labelled Switch account.
+    bounds=valid_bounds(node)
     return (node.get('package') == 'io.github.abr797.pulse'
-            and node.get('class') == 'android.view.View'
-            and label(node).splitlines()[-1:] == ['QA Managed'])
+            and node.get('class') in {'android.view.View', 'android.widget.ImageView'}
+            and label(node).splitlines()[-1:] == ['QA Managed']
+            and bounds is not None and min(bounds) >= 0)
+
+
+def realm_header(candidates, label):
+    # Both pinned synthetic realms have the same QA Managed display name.
+    # Do not choose an arbitrary match if a dump exposes duplicate headers.
+    matches = [node for node in candidates if is_realm_header(node, label)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def valid_bounds(node):
@@ -364,8 +377,27 @@ def main():
 
     def chooser():
         tap(button('Menu'))
-        header=wait_for(lambda n:is_realm_header(n,label),'managed realm header (switch account)')
-        tap(header); visible('Choose account')
+        deadline=time.monotonic()+60
+        current=[]
+        while time.monotonic()<deadline:
+            current=g['nodes']()
+            header=realm_header(current,label)
+            if header is not None:
+                print('Observed unique managed realm header:',header.get('class'),flush=True)
+                tap(header)
+                visible('Choose account')
+                print('Observed actual account chooser after header tap',flush=True)
+                return
+            time.sleep(1)
+        g['diagnose'](current)
+        raise RuntimeError('Unique managed realm header not observed')
+
+    def add_second_account():
+        try:
+            chooser()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            raise InitialChooserBlocked('Initial account chooser not observed') from error
+        login(accounts[1])
 
     foreground_failures=[]
     def wait_foreground(label, timeout=30):
@@ -800,7 +832,7 @@ def main():
         if first_only: return
         seeded=control('/seed-invalid-enrollment',{})['count']
         if seeded<20: raise RuntimeError('Negative enrollment fixture not seeded')
-        chooser(); login(accounts[1])
+        add_second_account()
         wait_state(lambda s:s['logins']['102']>=1 and s['posts']['102']==s['post_attempts']['102']==1 and s['subscriptions']['102']==0 and s['active']['102']==0,
                    'invalid history rejected and one real request pending')
         for _ in range(7):
@@ -1050,7 +1082,7 @@ def main():
         enroll(first_only=True)
         if control('/catalog',{'mode':mode})!={'ok':True,'mode':mode}:
             raise RuntimeError('Catalog fixture setup not observed')
-        chooser(); login(accounts[1])
+        add_second_account()
         wait_state(lambda s:s['logins']['102']>=1 and s['registers']['102']>=1,
                    'second account authenticated and actual directory returned',60)
         # Wait across the bounded initial and slow policy-refresh periods.
@@ -1119,7 +1151,7 @@ def main():
         enroll(first_only=True)
         if control('/catalog',{'mode':'absent'})!={'ok':True,'mode':'absent'}:
             raise QaBlocked('Ordinary account fixture not configured')
-        chooser(); login(accounts[1])
+        add_second_account()
         wait_state(lambda s:s['logins']['102']>=1 and s['registers']['102']>=1
                    and s['active']['101']>=1 and s['post_attempts']=={'101':0,'102':0}
                    and s['subscriptions']['102']==0,'managed and ordinary account established',90)
@@ -1256,6 +1288,8 @@ def main():
         enroll()
         if foreground_failures:
             raise RuntimeError('Managed foreground service/notice prerequisite failed')
+    except InitialChooserBlocked:
+        raise
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         print('QA enrollment prerequisite FAIL: '+type(error).__name__,flush=True)
         return 3
@@ -1287,6 +1321,9 @@ def main():
 
 if __name__=='__main__':
     try: sys.exit(main())
+    except InitialChooserBlocked:
+        print('QA common initial account chooser BLOCKED',flush=True)
+        sys.exit(INITIAL_CHOOSER_BLOCKED)
     except (QaBlocked, OSError, subprocess.SubprocessError) as error:
         print('QA case BLOCKED: '+type(error).__name__,flush=True)
         sys.exit(3)

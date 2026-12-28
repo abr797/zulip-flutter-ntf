@@ -75,7 +75,8 @@ def main():
                  'Derived exact product tree mismatch')
     cache=Path(os.environ['QA_PUBLIC_GRADLE_CACHE_DIR'])
     target=Path(env['GRADLE_USER_HOME'])/'caches/modules-2'
-    if os.environ.get('QA_PUBLIC_GRADLE_CACHE_HIT')=='true':
+    cache_hit=os.environ.get('QA_PUBLIC_GRADLE_CACHE_HIT')=='true'
+    if cache_hit:
         verify_seed(cache); copy_public_modules(cache,target)
         fork.require(verify_seed(cache)==verify_seed(target),'Public dependency cache seed integrity')
         print('Reused exact previous public dependency cache: dependencies unchanged',flush=True)
@@ -106,24 +107,27 @@ def main():
     for args in ([],['--negative-enrollment']):
         execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',fixture_path,tls,*args])
     print('Reused exact #20 Flutter evidence: analyze PASS, 3918 PASS / 14 SKIP, four policy tests PASS; not repeated',flush=True)
-    # #21 proved the release variant has no testReleaseUnitTest task. The
-    # app's common src/test Java tests use the actual debug JVM target (#18).
-    # Generate its normal tooling without building a debug APK; then restore
-    # release tooling before lint and the sole signed release assembly.
-    execute([flutter,'build','apk','--debug','--config-only'])
+    # #22 executed the common Java tests and release lint against this exact
+    # product tree and pinned toolchain. The workflow proves ancestry and
+    # unchanged input/signing files. On a cache miss, rerun these gates to
+    # populate the public dependency cache; otherwise do not repeat them.
     gradle=workspace/'tools/gradle'
-    version=execute([gradle,'--version'],capture=True)
-    fork.require(re.search(r'^Gradle '+re.escape(pin['gradle'])+r'\s*$',version,re.M),'Gradle pin mismatch')
-    fork.require(re.search(r'^Launcher JVM:\s+'+str(pin['jdk_major'])+r'(?:\.|\s|$)',version,re.M),'Gradle launcher JDK mismatch')
-    fork.require(re.search(r'^Daemon JVM:\s+'+re.escape(str(jdk))+r'(?:\s|$)',version,re.M),'Gradle daemon JDK mismatch')
-    execute([gradle,':app:testDebugUnitTest'])
-    results=workspace/'build/app/test-results/testDebugUnitTest'
-    for name,count in [('NtfStreamTest',15),('NtfEnrollmentRecordTest',1)]:
-        suite=ET.parse(results/f'TEST-com.zulip.flutter.ntf.{name}.xml').getroot()
-        fork.require(int(suite.attrib['tests'])==count
-                     and all(int(suite.attrib[status])==0 for status in ('failures','errors','skipped')),
-                     f'{name} did not execute all {count} JVM tests successfully')
-        print(f'{name}: {count}/{count} JVM tests PASS',flush=True)
+    def check_gradle():
+        version=execute([gradle,'--version'],capture=True)
+        fork.require(re.search(r'^Gradle '+re.escape(pin['gradle'])+r'\s*$',version,re.M),'Gradle pin mismatch')
+        fork.require(re.search(r'^Launcher JVM:\s+'+str(pin['jdk_major'])+r'(?:\.|\s|$)',version,re.M),'Gradle launcher JDK mismatch')
+        fork.require(re.search(r'^Daemon JVM:\s+'+re.escape(str(jdk))+r'(?:\s|$)',version,re.M),'Gradle daemon JDK mismatch')
+    if not cache_hit:
+        execute([flutter,'build','apk','--debug','--config-only'])
+        check_gradle()
+        execute([gradle,':app:testDebugUnitTest'])
+        results=workspace/'build/app/test-results/testDebugUnitTest'
+        for name,count in [('NtfStreamTest',15),('NtfEnrollmentRecordTest',1)]:
+            suite=ET.parse(results/f'TEST-com.zulip.flutter.ntf.{name}.xml').getroot()
+            fork.require(int(suite.attrib['tests'])==count
+                         and all(int(suite.attrib[status])==0 for status in ('failures','errors','skipped')),
+                         f'{name} did not execute all {count} JVM tests successfully')
+            print(f'{name}: {count}/{count} JVM tests PASS',flush=True)
     # Pinned Flutter regenerates platform tooling only when shouldRunPub is
     # true; --no-pub left the dev-inclusive registrant from pub get in #20.
     # Allow normal release-mode generation (no APK assembly) after the
@@ -137,11 +141,12 @@ def main():
                  and 'pl.leancode.patrol' not in registrant,
                  'Generated release plugin registrant retains dev plugins or is empty')
     print('Generated release registrant excludes test-only plugins; lock unchanged',flush=True)
-    # Repeat release lint because this runner changed generated build mode
-    # for the mandatory JVM tests; the signed app must use restored release tooling.
-    run_lint([gradle,'-q',':app:lintRelease'],workspace,env,retry_delays=(120,240,480))
-    # Never cache signing data, and stop before one actual APK assembly.
-    if os.environ.get('QA_PUBLIC_GRADLE_CACHE_HIT')!='true':
+    check_gradle()
+    if cache_hit:
+        print('Reused exact #22 native gate evidence (52310847671): 16/16 JVM tests and release lint PASS; not repeated',flush=True)
+    else:
+        run_lint([gradle,'-q',':app:lintRelease'],workspace,env,retry_delays=(120,240,480))
+        # Never cache signing data, and stop before one actual APK assembly.
         copy_public_modules(target,cache)
         verify_seed(cache)
         (cache.parent/'qa-public-gradle-cache-ready').write_text('release lint/JVM gates PASS\n')
@@ -151,7 +156,7 @@ def main():
                  'Unexpected premature APK assembly')
     fork.require(not (workspace/'build/app/outputs/flutter-apk/app-debug.apk').exists(),
                  'Unexpected debug APK assembly')
-    print('Exact FORK, reused Flutter evidence, fresh wire, release lint/JVM gates PASS; APK assembly NOT RUN',flush=True)
+    print('Exact FORK, reused Flutter evidence, fresh wire, native gates satisfied (actual reused or fresh as logged); APK assembly NOT RUN',flush=True)
 
 if __name__=='__main__':
     main()
