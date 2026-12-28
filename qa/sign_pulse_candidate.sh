@@ -37,7 +37,10 @@ printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=pulse\nkeyPassword=%s\n' \
   "$secret_dir/pulse.p12" "$(cat "$secret_dir/pass")" "$(cat "$secret_dir/pass")" > "$props"
 export HOME="$run/home" PUB_CACHE="$run/home/pub-cache" GRADLE_USER_HOME="$run/home/gradle"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
-export TMPDIR="$HOME/tmp" ANDROID_USER_HOME="$HOME/.android"
+export TMPDIR="$HOME/tmp" TMP="$HOME/tmp" TEMP="$HOME/tmp" ANDROID_USER_HOME="$HOME/.android"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=\"$TMPDIR\" -Duser.home=\"$HOME\""
+export PATH="$(dirname "$flutter"):$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 cd "$workspace"
 # The upstream flag requires the release key. Never assemble without it.

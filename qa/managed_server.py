@@ -64,6 +64,9 @@ class Fixture:
         self.registers = {uid:0 for uid in self.accounts}
         self.events = {uid:[] for uid in self.accounts}
         self.catalog_ack = {uid:-1 for uid in self.accounts}
+        self.catalog_paused = set()
+        self.catalog_failures = {uid:0 for uid in self.accounts}
+        self.catalog_successes = {uid:0 for uid in self.accounts}
 
     def as_account(self, request):
         for uid, a in self.accounts.items():
@@ -168,6 +171,12 @@ class Fixture:
         uid = self.as_account(request)
         if uid is None or uid != realm_uid: return error(401)
         account = self.accounts[uid]
+        if path in {'/api/v1/register','/api/v1/events'} and request.method!='DELETE':
+            if uid in self.catalog_paused:
+                self.catalog_failures[uid]+=1
+                await asyncio.sleep(1)
+                return error(503)
+            self.catalog_successes[uid]+=1
         if path == '/api/v1/register':
             self.registers[uid] += 1
             return api(**account['register'])
@@ -246,6 +255,7 @@ class Fixture:
             'subscriptions':self.subscriptions,'publishes':self.publishes,'registers':self.registers,
             'post_attempts':self.post_attempts,
             'catalog_event_count':{uid:len(events) for uid,events in self.events.items()},'catalog_ack':self.catalog_ack,
+            'catalog_failures':self.catalog_failures,'catalog_successes':self.catalog_successes,
             'catalog_last':{uid:events[-1]['id'] if events else -1 for uid,events in self.events.items()},
             'active':{uid:len(q) for uid,q in self.active_streams.items()},
             'history_count':{uid:len(m) for uid,m in self.messages.items()},
@@ -320,6 +330,25 @@ class Fixture:
                 users.append(clone)
         return web.json_response({'ok':True,'mode':mode})
 
+    async def control_catalog_availability(self, request):
+        params=await request.json()
+        uid=params.get('user')
+        if uid not in self.accounts: return error(400)
+        if params.get('pause') is True: self.catalog_paused.add(uid)
+        elif params.get('pause') is False: self.catalog_paused.discard(uid)
+        else: return error(400)
+        return web.json_response({'ok':True})
+
+    async def control_legacy_fcm_fixture(self, request):
+        if any(self.logins.values()) or any(self.registers.values()) or any(self.subscriptions.values()):
+            return error(409)
+        # Legacy plaintext FCM is deliberately ignored by FL>=468 accounts.
+        # Test a compatible pre-E2EE realm with real authenticated snapshots.
+        for account in self.accounts.values():
+            account['settings']['zulip_feature_level']=467
+            account['register']['zulip_feature_level']=467
+        return web.json_response({'ok':True,'feature':467})
+
     async def control_stream(self, request):
         params = await request.json()
         uid = int(params['user'])
@@ -378,11 +407,12 @@ class Fixture:
         params = await request.json()
         uid = int(params['user'])
         case = params['case']
-        if uid not in self.accounts or case not in {'absent','wrong','wrong-account','malformed','deleted','inaccessible'}:
+        if uid not in self.accounts or case not in {'absent','wrong','wrong-account','cross-realm','malformed','deleted','inaccessible'}:
             return error(400)
         missing = uid * 100 + 99
         links = {'absent': None, 'wrong': 'https://wrong.invalid/#narrow/channel/42-qa-channel/topic/qa-topic/near/10101',
             'wrong-account': f'{ZULIP[uid]}/#narrow/dm/{102 if uid==101 else 101},103/near/{missing}',
+            'cross-realm': f'{ZULIP[101 if uid==102 else 102]}/#narrow/channel/42-qa-channel/topic/qa-topic/near/{(101 if uid==102 else 102)*100+1}',
             'malformed': f'{ZULIP[uid]}/#narrow/channel/42-qa-channel/topic/qa-topic/near/0',
             'deleted': f'{ZULIP[uid]}/#narrow/channel/42-qa-channel/topic/qa-topic/near/{missing}',
             'inaccessible': f'{ZULIP[uid]}/#narrow/channel/4242-unavailable/topic/qa-topic/near/{missing}'}
@@ -415,6 +445,8 @@ async def main():
         control.router.add_post('/seed-invalid-enrollment',state.control_seed_invalid_enrollment)
         control.router.add_post('/release-enrollment',state.control_release_enrollment)
         control.router.add_post('/catalog',state.control_catalog)
+        control.router.add_post('/catalog-availability',state.control_catalog_availability)
+        control.router.add_post('/legacy-fcm-fixture',state.control_legacy_fcm_fixture)
         runners = []
         try:
             for app, port, tls in ((ntfy,18766,server_tls),(zulip,18765,server_tls),(second,18768,server_tls),(control,18767,None)):

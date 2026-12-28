@@ -112,6 +112,15 @@ with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollme
             auth = 'Basic '+base64.b64encode((login['email']+':'+login['api_key']).encode()).decode()
             register = request(realm+'/api/v1/register', auth=auth, form={})
             assert register['unread_msgs']['count'] == 2
+            other=101 if uid==102 else 102
+            request(realms[other]+'/api/v1/register',auth=auth,form={},status=401)
+            directory=register['realm_users']
+            self_user=next(u for u in directory if u['user_id']==uid)
+            assert self_user['role'] in (100,200,300,400)
+            eligible=[u['user_id'] for u in directory if u['full_name']=='ntfy4zulip'
+                      and u['is_active'] and u['is_bot'] and not u.get('is_system_bot',False)
+                      and u['bot_type']==1 and u['user_id']!=uid]
+            assert eligible==[bots[uid]]
             rows = history(auth,uid)
             if uid == 102:
                 assert not rows
@@ -124,6 +133,7 @@ with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollme
             assert all(m['sender_id']==bots[uid] and {u['id'] for u in m['display_recipient']}=={bots[uid],uid} for m in triple)
             assert triple[1]['content']==ntfy
             topic = triple[2]['content']
+            request(endpoints[other]+'/'+topic+'/json?since=none',status=404)
             with opener.open(ntfy+'/'+topic+'/json?since=none',timeout=10) as stream:
                 assert json.loads(stream.readline())['event']=='open'
                 for kind in range(1,6):

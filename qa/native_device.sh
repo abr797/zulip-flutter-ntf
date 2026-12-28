@@ -19,6 +19,12 @@ serial="emulator-$port"
 app=io.github.abr797.pulse
 apk="$run/zulip/build/app/outputs/flutter-apk/app-release.apk"
 [[ -s "$apk" ]]
+# The exact candidate is verified before any installation. This repeats
+# only integrity, not assembly, and refuses a debug or substitute APK.
+test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$(cat "$run/configured-apk.sha256")"
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$run/device-apksigner.txt"
+grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/device-apksigner.txt"
+
 certdir="$run/synthetic-tls"
 mkdir -p "$certdir" "$ANDROID_AVD_HOME"
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
@@ -110,6 +116,21 @@ adbq shell settings put secure show_ime_with_hard_keyboard 0
 # The ntfy transport must be inside Custom Zulip, not a separately installed client.
 [[ -z "$(adbq shell pm list packages | grep -Ei '^package:.*ntfy' || true)" ]]
 echo "No standalone ntfy application installed"
+# Official public tagged upstream binary; no official app login or launch.
+official="$run/official-zulip-v30.0.275.apk"
+test -s "$official"
+printf '%s  %s\n' 7690bf1bfdb11cb31a7680c23e3bc2fae971ac9606dd149ed0d40ecc49b2b8af "$official" | sha256sum -c -
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$official" > "$run/official-apksigner.txt"
+grep -Fxq 'Signer #1 certificate SHA-256 digest: 504d35e9b9694d5e4331e01baca58505b6d2fc9826f98db33345fbb2c25457c6' "$run/official-apksigner.txt"
+test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/official-apksigner.txt")" = 1
+"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$official" > "$run/official-badging.txt"
+grep -q "^package: name='com.zulipmobile' versionCode='275' versionName='30.0.275'" "$run/official-badging.txt"
+grep -q "^native-code:.*'x86_64'" "$run/official-badging.txt"
+sha256sum "$official"
+adbq install "$official"
+adbq shell pm path com.zulipmobile | grep -q '^package:'
+echo 'Official upstream APK installed without launching it; coexistence checked during signed pulse cases'
+
 # Exactly one verified app APK is reused. Each QA package gets a fresh
 # install and independent synthetic server state on this isolated emulator.
 test ! -e "$fixture"
@@ -123,4 +144,4 @@ if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
   read -r -a selected <<< "$QA_SELECTED_SUITES"
   suite_args=(--suites "${selected[@]}")
 fi
-python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((5400-SECONDS))" "${suite_args[@]}"
+python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${suite_args[@]}"

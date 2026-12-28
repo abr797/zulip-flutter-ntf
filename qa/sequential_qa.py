@@ -15,12 +15,14 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
           'cold-activity', 'negative-wrong', 'negative-wrong-account',
           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
-              'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement')
+              'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
+              'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm')
 # Run #17: prove the group/child activation boundary, then finish the
 # remaining navigation on the same APK only if both positive gates pass.
 DIAGNOSTIC_SUITES = ('positive-channel', 'dedup', 'cold-process', 'positive-dm')
 FOLLOWUP_SUITES = ('positive-group', 'positive-unicode', 'positive-empty', 'cold-activity', 'logout')
-DEFAULT_SUITES = ALL_SUITES
+EARLY = ('positive-channel','cold-fcm','reinstall')
+DEFAULT_SUITES = (*EARLY,*(name for name in ALL_SUITES if name not in EARLY))
 DEFAULT_REQUIREMENTS = {}
 APP = 'io.github.abr797.pulse'
 
@@ -145,6 +147,8 @@ def main():
         else: raise RuntimeError('Synthetic server not ready')
         adb('install',apk)
         if not present(): raise RuntimeError('Exact app installation not observed')
+        if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile',capture=True).splitlines():
+            raise RuntimeError('Official upstream app not co-installed')
         print(f'QA {name}: fresh APK install and synthetic server ready',flush=True)
 
     def execute(name):
@@ -180,7 +184,10 @@ def main():
     results=run_suites(selected,setup,execute,cleanup,can_start,requirements)
     print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
-    print('QA selected-scope exit is not full PARK-NTF-UNI acceptance; release requires every required suite and independent gates.',flush=True)
+    if args.suites is not None:
+        print('QA selected-scope exit is not full PARK-NTF-UNI acceptance; release requires every required suite and independent gates.',flush=True)
+    else:
+        print('QA full suite set requested; all actual statuses must be PASS for release.',flush=True)
     if args.suites is None and set(results)!=set(ALL_SUITES): return 1
     return 0 if all(status=='PASS' for status in results.values()) else 1
 

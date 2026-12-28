@@ -4,6 +4,7 @@
 Uses the strict baseline QA UI primitives. No test-only application hooks.
 """
 import argparse
+import hashlib
 from collections import Counter
 import json
 from pathlib import Path
@@ -699,6 +700,28 @@ def main():
         wait_notice(sentinel['event_id'],True)
         if notice_keys(event['event_id']): raise RuntimeError('Duplicate resurfaced on next live delivery')
 
+    def require_device_root(account_key):
+        if re.fullmatch(r'[0-9a-f]{64}',account_key) is None: raise QaBlocked('Unexpected native tag scope')
+        if adb('shell','getprop','ro.kernel.qemu').strip()!='1' or adb('shell','id','-u').strip()!='0':
+            raise QaBlocked('Encrypted storage inspection requires already-rooted disposable emulator')
+    def encrypted_files(account_key):
+        require_device_root(account_key)
+        records={}
+        for directory in ('ntf','ntf-delivery'):
+            path='no_backup/'+directory+'/'+account_key
+            raw=subprocess.run(['adb','-s',args.serial,'exec-out','cat','/data/user/0/io.github.abr797.pulse/'+path],
+                               capture_output=True,timeout=10,check=False)
+            if raw.returncode==0 and len(raw.stdout)>28: records[directory]=raw.stdout
+        return records
+    def files_absent(account_key):
+        require_device_root(account_key)
+        for directory in ('ntf','ntf-delivery'):
+            for suffix in ('','.bak','.new'):
+                result=subprocess.run(['adb','-s',args.serial,'shell','test','!','-e',
+                                       '/data/user/0/io.github.abr797.pulse/no_backup/'+directory+'/'+account_key+suffix],capture_output=True,timeout=10)
+                if result.returncode!=0: return False
+        return True
+
     def logout_isolation(with_tap=True):
         adb('shell','am','start','-W','-n',g['APP'])
         visible('Inbox',30)
@@ -712,23 +735,6 @@ def main():
             if len(matches)!=1: raise RuntimeError('Account-specific native notification tag not observed')
             keys[uid]=matches[0]
         if keys[101]==keys[102]: raise RuntimeError('Account keys not isolated')
-        if adb('shell','getprop','ro.kernel.qemu').strip()!='1' or adb('shell','id','-u').strip()!='0':
-            raise QaBlocked('Encrypted storage inspection requires already-rooted disposable emulator')
-        def encrypted_files(account_key):
-            records={}
-            for directory in ('ntf','ntf-delivery'):
-                path='no_backup/'+directory+'/'+account_key
-                raw=subprocess.run(['adb','-s',args.serial,'exec-out','cat','/data/user/0/io.github.abr797.pulse/'+path],
-                                   capture_output=True,timeout=10,check=False)
-                if raw.returncode==0 and len(raw.stdout)>28: records[directory]=raw.stdout
-            return records
-        def files_absent(account_key):
-            for directory in ('ntf','ntf-delivery'):
-                for suffix in ('','.bak','.new'):
-                    result=subprocess.run(['adb','-s',args.serial,'shell','test','!','-e',
-                                           '/data/user/0/io.github.abr797.pulse/no_backup/'+directory+'/'+account_key+suffix],capture_output=True,timeout=10)
-                    if result.returncode!=0: return False
-            return True
         audit=control('/audit')
         initial={uid:encrypted_files(key) for uid,key in keys.items()}
         for records in initial.values():
@@ -760,7 +766,7 @@ def main():
         wait_notice(other['event_id'],True)
         if notice_keys(offline['event_id']): raise RuntimeError('Logged-out account received new event')
         visible('Choose account'); before=control('/stats')['subscriptions']['101']; login(accounts[0])
-        wait_state(lambda s:s['logins']['101']>=2 and s['active']['101']>=1 and s['posts']=={'101':0,'102':1} and len(s['since_history']['101'])>before and s['since_history']['101'][before]=='none',
+        wait_state(lambda s:s['logins']['101']>=2 and s['active']['101']>=1 and s['posts']==s['post_attempts']=={'101':0,'102':1} and len(s['since_history']['101'])>before and s['since_history']['101'][before]=='none',
                    're-login uses history, new first subscription, no repeated enrollment DM',120)
         fresh=publish(101,1)
         wait_notice(fresh['event_id'],True)
@@ -788,23 +794,23 @@ def main():
         else: raise RuntimeError('Android permission grant not observed after real prompt')
         visible('Choose account',90)
         login(accounts[0])
-        wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==0,
+        wait_state(lambda s:s['logins']['101']>=1 and s['active']['101']>=1 and s['posts']['101']==s['post_attempts']['101']==0,
                    'first account uses real bot history without new DM')
         wait_foreground('one managed account')
         if first_only: return
         seeded=control('/seed-invalid-enrollment',{})['count']
         if seeded<20: raise RuntimeError('Negative enrollment fixture not seeded')
         chooser(); login(accounts[1])
-        wait_state(lambda s:s['logins']['102']>=1 and s['posts']['102']==1 and s['subscriptions']['102']==0 and s['active']['102']==0,
+        wait_state(lambda s:s['logins']['102']>=1 and s['posts']['102']==s['post_attempts']['102']==1 and s['subscriptions']['102']==0 and s['active']['102']==0,
                    'invalid history rejected and one real request pending')
         for _ in range(7):
             state=control('/stats')
-            if state['posts']['102']!=1 or state['subscriptions']['102']!=0 or state['active']['102']!=0:
+            if state['post_attempts']['102']!=1 or state['posts']['102']!=1 or state['subscriptions']['102']!=0 or state['active']['102']!=0:
                 raise RuntimeError('Invalid enrollment history activated/repeated request')
             time.sleep(1)
         released=control('/release-enrollment',{})
         if not released['ok'] or released['count']!=seeded+4: raise RuntimeError('Exact bridge reply not released')
-        wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==1 and s['history_count']['102']==seeded+4,
+        wait_state(lambda s:s['logins']['102']>=1 and s['active']['102']>=1 and s['posts']['102']==s['post_attempts']['102']==1 and s['history_count']['102']==seeded+4,
                    'second account requests once and subscribes only after valid real bridge triple')
         wait_foreground('two managed accounts')
 
@@ -822,7 +828,7 @@ def main():
             time.sleep(1)
         adb('shell','am','start','-W','-n',g['APP'])
         wait_state(lambda s: all(s['subscriptions'][uid]>before['subscriptions'][uid] for uid in ('101','102'))
-                   and s['posts']=={'101':0,'102':1},'both subscriptions restore without enrollment DM',120)
+                   and s['posts']==s['post_attempts']=={'101':0,'102':1},'both subscriptions restore without enrollment DM',120)
         wait_notice(queued['event_id'],True)
         tap_notification(102,2,'QA DM 102',queued['message_id'],fresh_read=True,current_event_id=queued['event_id'])
         wait_notice(queued['event_id'],False)
@@ -946,7 +952,7 @@ def main():
         cold_observe('real-cold-tap',lambda:tap_notification(102,2,'QA DM 102',cold['message_id'],fresh_read=True,current_event_id=cold['event_id'],require_cold=True))
         cold_observe('observe-dismissed-notice',lambda:wait_notice(cold['event_id'],False))
         if not app_pids() or pids[0] in app_pids(): raise RuntimeError('New process not observed after real tap')
-        wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1 and s['posts']=={'101':0,'102':1},
+        wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1 and s['posts']==s['post_attempts']=={'101':0,'102':1},
                    'both subscriptions restored after real cold process tap',120)
         print('Genuine OS notification opens cold app process and exact account/narrow/anchor PASS',flush=True)
 
@@ -990,7 +996,7 @@ def main():
                 time.sleep(1)
             if case=='absent': wait_notice(event['event_id'],True)
         if not foreground_app(): raise RuntimeError('Negative tap opened an external activity')
-        if case in {'absent','wrong','wrong-account','malformed'}:
+        if case in {'absent','wrong','wrong-account','cross-realm','malformed'}:
             if expected:
                 adb('shell','input','keyevent','KEYCODE_BACK')
             visible('Inbox',20)
@@ -1017,6 +1023,29 @@ def main():
         wait_notice(event['event_id'],True)
         security_audit()
 
+    def catalog_outage():
+        enroll()
+        before=control('/stats')
+        if control('/catalog-availability',{'user':102,'pause':True})!={'ok':True}:
+            raise QaBlocked('Catalog outage control not established')
+        try:
+            wait_state(lambda s:s['catalog_failures']['102']>before['catalog_failures']['102'],
+                       'actual authenticated catalog/events failure',90)
+            for _ in range(60):
+                state=control('/stats')
+                if state['post_attempts']!=before['post_attempts'] or min(state['active'].values())<1:
+                    raise RuntimeError('Cached management lost on temporary catalog outage')
+                time.sleep(1)
+            for uid in (101,102):
+                event=publish(uid,1); wait_notice(event['event_id'],True)
+        finally:
+            frozen=control('/stats')['catalog_successes']['102']
+            control('/catalog-availability',{'user':102,'pause':False})
+        wait_state(lambda s:s['catalog_successes']['102']>frozen
+                   and s['post_attempts']==before['post_attempts'] and min(s['active'].values())>=1,
+                   'authenticated catalog/event service restored without new DM',120)
+        print('Actual catalog unavailability preserves cached managed subscriptions and delivery PASS',flush=True)
+
     def catalog_rejection(mode):
         enroll(first_only=True)
         if control('/catalog',{'mode':mode})!={'ok':True,'mode':mode}:
@@ -1034,16 +1063,37 @@ def main():
         stale=publish(102,1)
         other=publish(101,1)
         wait_notice(other['event_id'],True)
-        if notice_keys(stale['event_id']): raise RuntimeError('Unmanaged account received NTF notice')
+        for _ in range(10):
+            state=control('/stats')
+            if notice_keys(stale['event_id']) or state['post_attempts']['102'] or state['subscriptions']['102']:
+                raise RuntimeError('Unmanaged account received NTF notice or attempted enrollment')
+            time.sleep(1)
         print('Actual login and catalog rejection '+mode+' PASS',flush=True)
 
     def catalog_replacement():
         enroll()
+        old=publish(102,1); sentinel=publish(101,1)
+        wait_notice(old['event_id'],True); wait_notice(sentinel['event_id'],True)
+        tags=notice_keys(old['event_id'])
+        if len(tags)!=1: raise RuntimeError('Exact pre-revocation notification not observed')
+        matches=re.findall(r'ntf-message:([0-9a-f]{64}):'+old['event_id'],tags[0])
+        if len(matches)!=1: raise RuntimeError('Exact pre-revocation scope not observed')
+        account_key=matches[0]
+        prior=encrypted_files(account_key)
+        if set(prior)!={'ntf','ntf-delivery'}: raise RuntimeError('Pre-revocation encrypted files not observed')
         before=control('/stats')
         if control('/catalog',{'mode':'replacement'})!={'ok':True,'mode':'replacement'}:
             raise RuntimeError('Authenticated catalog replacement not configured')
         wait_state(lambda s:s['catalog_event_count']['102']==2 and s['catalog_ack']['102']>=s['catalog_last']['102'] and s['active']['102']==0 and s['active']['101']>=1,
                    'old bot revoked and other realm unaffected',150)
+        wait_notice(old['event_id'],False)
+        wait_notice(sentinel['event_id'],True)
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
+            updated=encrypted_files(account_key)
+            if set(updated)=={'ntf'} and updated['ntf']!=prior['ntf']: break
+            time.sleep(1)
+        else: raise RuntimeError('Durable invalidation/checkpoint removal not observed')
         for _ in range(75):
             state=control('/stats')
             if state['post_attempts']['102']!=before['post_attempts']['102'] or state['posts']['102']!=before['posts']['102'] or state['active']['102'] or state['subscriptions']['102']!=before['subscriptions']['102']:
@@ -1051,13 +1101,154 @@ def main():
             time.sleep(1)
         stale=publish(102,1); other=publish(101,1)
         wait_notice(other['event_id'],True)
-        if notice_keys(stale['event_id']): raise RuntimeError('Revoked account received stale NTF notice')
+        for _ in range(10):
+            state=control('/stats')
+            if notice_keys(stale['event_id']) or state['active']['102'] or state['post_attempts']['102']!=before['post_attempts']['102']:
+                raise RuntimeError('Revoked account received stale NTF notice or attempted enrollment')
+            time.sleep(1)
         print('Actual catalog replacement revoked prior subscription without replacement DM PASS',flush=True)
 
+    def cold_fcm():
+        # Synthetic transport boundary ONLY: explicit root broadcast to the
+        # exact release APK's real permission-protected FlutterFire receiver.
+        # No production FCM, no injected application code or debug APK.
+        if args.serial!='emulator-5560' or adb('shell','getprop','ro.kernel.qemu').strip()!='1' or adb('shell','id','-u').strip()!='0':
+            raise QaBlocked('FCM receiver probe requires already-rooted disposable emulator')
+        if control('/legacy-fcm-fixture',{})!={'ok':True,'feature':467}:
+            raise QaBlocked('Expected legacy FCM fixture mode not applied')
+        enroll(first_only=True)
+        if control('/catalog',{'mode':'absent'})!={'ok':True,'mode':'absent'}:
+            raise QaBlocked('Ordinary account fixture not configured')
+        chooser(); login(accounts[1])
+        wait_state(lambda s:s['logins']['102']>=1 and s['registers']['102']>=1
+                   and s['active']['101']>=1 and s['post_attempts']=={'101':0,'102':0}
+                   and s['subscriptions']['102']==0,'managed and ordinary account established',90)
+        component='io.github.abr797.pulse/io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingReceiver'
+        receivers=adb('shell','cmd','package','query-receivers','--brief','-a','com.google.android.c2dm.intent.RECEIVE',
+                      '-p','io.github.abr797.pulse')
+        if component not in receivers:
+            raise QaBlocked('Actual signed APK Firebase receiver not resolved')
+        def pids():
+            return exact_app_pids(adb('shell','ps','-A','-o','PID,NAME'))
+        def stop():
+            home()
+            initial=pids()
+            if len(initial)!=1: raise QaBlocked('Exact app process not observed for cold FCM')
+            pid=str(initial[0])
+            uid=exact_package_uid(adb('shell','cmd','package','list','packages','-U','io.github.abr797.pulse'))
+            if uid is None or uid!=exact_process_uid(adb('shell','cat','/proc/'+pid+'/status')) \
+                or adb('shell','cat','/proc/'+pid+'/cmdline').split('\x00',1)[0].strip()!='io.github.abr797.pulse' or pids()!=initial:
+                raise QaBlocked('Cold FCM process identity changed')
+            adb('shell','kill','-9',pid)
+            deadline=time.monotonic()+15
+            while time.monotonic()<deadline and pids(): time.sleep(0.5)
+            if pids() or foreground_app() or re.search(r'\bstopped=true\b',adb('shell','dumpsys','package','io.github.abr797.pulse')):
+                raise QaBlocked('No actual non-force-stopped cold FCM process boundary')
+            return initial[0]
+        def background_log(pid):
+            return adb('logcat','-d','--pid='+str(pid),'-s','FLTFireMsgReceiver:D','FLTFireMsgService:I')
+        def inject(uid,marker,number,*,cold_pid=None):
+            realm=next(a['realm'] for a in accounts if a['login']['user_id']==uid)
+            fields={'google.message_id':marker,'google.original_priority':'high','google.delivered_priority':'high',
+                    'from':'123456789','event':'message','server':'qa.invalid','realm_id':'4','realm_uri':realm,
+                    'user_id':str(uid),'realm_name':'QAManaged','zulip_message_id':str(number),'time':str(int(time.time())),
+                    'content':marker,'sender_id':'103','sender_avatar_url':realm+'/static/icon.png',
+                    'sender_full_name':'QASender','recipient_type':'stream','stream_id':'42','stream':'qa-channel','topic':marker}
+            prior=pids()
+            if cold_pid is not None and prior: raise QaBlocked('App restarted before cold broadcast')
+            if cold_pid is None and len(prior)!=1: raise QaBlocked('Expected live background process')
+            prior_count=background_log(prior[0]).count('broadcast received for message') if prior else 0
+            argv=['shell','am','broadcast','-a','com.google.android.c2dm.intent.RECEIVE','-n',component]
+            for key,val in fields.items(): argv.extend(['--es',key,val])
+            response=adb(*argv,timeout=30)
+            if 'Broadcast completed' not in response: raise QaBlocked('Synthetic Firebase broadcast not completed')
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                live=pids()
+                if len(live)==1 and (cold_pid is None or live[0]!=cold_pid) and not foreground_app():
+                    if prior and live!=prior: raise QaBlocked('Background process changed during warm positive control')
+                    log=background_log(live[0])
+                    if log.count('broadcast received for message')>prior_count and 'FlutterFirebaseMessagingBackgroundService started!' in log:
+                        return live[0]
+                time.sleep(1)
+            raise QaBlocked('Real FlutterFire receiver/background service execution not observed')
+        old=stop()
+        pid=inject(101,'qa-fcm-managed-cold',59001,cold_pid=old)
+        inject(102,'qa-fcm-ordinary-warm',59002)
+        wait_notice('qa-fcm-ordinary-warm',True,60)
+        if pids()!=[pid] or foreground_app():
+            raise QaBlocked('Cold FCM positive control not in same background process')
+        inject(101,'qa-fcm-managed-warm',59003)
+        for _ in range(15):
+            if notice_keys('qa-fcm-managed-cold') or notice_keys('qa-fcm-managed-warm'):
+                raise RuntimeError('Managed account received actual synthetic legacy FCM notification')
+            time.sleep(1)
+        # The ordinary positive control itself must also work from cold.
+        old=stop()
+        inject(102,'qa-fcm-ordinary-cold',59004,cold_pid=old)
+        wait_notice('qa-fcm-ordinary-cold',True,60)
+        if foreground_app() or control('/stats')['post_attempts']!={'101':0,'102':0}:
+            raise RuntimeError('Unexpected UI/DM during actual cold background receiver')
+        print('Actual signed-release cold FlutterFire background receiver, durable managed suppression and ordinary positive control PASS; synthetic FCM transport, live external FCM NOT RUN',flush=True)
+
+    def reinstall():
+        # This is the first pulse release. Test a real same-signer reinstall
+        # retaining account state; cross-version migration has no predecessor.
+        run=args.fixture.parent
+        apk=run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
+        expected=(run/'configured-apk.sha256').read_text().strip()
+        with apk.open('rb') as stream:
+            if hashlib.file_digest(stream,'sha256').hexdigest()!=expected:
+                raise QaBlocked('Reinstall APK digest mismatch')
+        before=control('/stats')
+        if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile').splitlines():
+            raise QaBlocked('Pinned official app not installed')
+        handlers=adb('shell','cmd','package','query-activities','--brief','-a','android.intent.action.VIEW',
+                     '-c','android.intent.category.BROWSABLE','-d','zulip://login')
+        if 'com.zulipmobile/' not in handlers or 'io.github.abr797.pulse/' not in handlers:
+            raise RuntimeError('Expected separate official and pulse login link handlers not observed')
+        adb('shell','am','start','-W','-a','android.intent.action.VIEW','-c','android.intent.category.BROWSABLE','-d','zulip://login')
+        resolver_packages={'android','com.android.intentresolver'}
+        resolver=wait_for(lambda n:n.get('package') in resolver_packages and label(n).casefold()=='pulse',
+                          'real Android login-link resolver pulse choice',30)
+        if not any(n.get('package') in resolver_packages and label(n).casefold()=='zulip' for n in g['nodes']()):
+            raise RuntimeError('Official app choice not present in real link resolver')
+        tap(resolver)
+        deadline=time.monotonic()+30
+        clicked_once=False
+        while time.monotonic()<deadline and not foreground_app():
+            once=[n for n in g['nodes']() if n.get('package') in resolver_packages and label(n).casefold()=='just once']
+            if len(once)==1 and not clicked_once:
+                tap(once[0]); clicked_once=True
+            time.sleep(1)
+        if not foreground_app(): raise RuntimeError('Actual synthetic login link did not resolve to pulse')
+        print('Actual shared Android login-link chooser and pulse selection observed (no login credential or live SSO)',flush=True)
+        if 'Success' not in adb('install','-r',str(apk),timeout=120):
+            raise RuntimeError('Actual same-signer reinstall not accepted')
+        adb('shell','am','start','-W','-n',g['APP'])
+        visible('Inbox',90)
+        wait_state(lambda s:all(s['subscriptions'][str(uid)]>before['subscriptions'][str(uid)]
+                       and s['active'][str(uid)]>=1 for uid in (101,102))
+                   and s['logins']==before['logins'] and s['post_attempts']==before['post_attempts'],
+                   'both subscriptions restored without new login/DM after same-signer reinstall',120)
+        if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile').splitlines():
+            raise RuntimeError('Official app lost during pulse reinstall')
+        for uid in (101,102):
+            event=publish(uid,1); wait_notice(event['event_id'],True)
+        print('Actual co-installation, same-signer reinstall and account retention PASS',flush=True)
+
+    if args.suite=='cold-fcm':
+        cold_fcm()
+        if foreground_failures: raise RuntimeError('Foreground prerequisite failed')
+        return 0
     if args.suite.startswith('catalog-'):
         mode=args.suite.removeprefix('catalog-')
         if mode=='replacement': catalog_replacement()
+        elif mode=='outage': catalog_outage()
         else: catalog_rejection(mode)
+        expected={'101':0,'102':1 if mode in {'replacement','outage'} else 0}
+        if control('/stats')['post_attempts']!=expected:
+            raise RuntimeError('Unexpected enrollment POST attempt in catalog scenario')
         if foreground_failures: raise RuntimeError('Foreground prerequisite failed')
         return 0
 
@@ -1077,9 +1268,9 @@ def main():
             'cold-activity':background_activity,'cold-process':cold_process,'dedup':dedup,
             'logout':logout_isolation,'recovery':cached_recovery,
             'permission':permission_cycle,'locked':locked_delivery,
-            'no-cache':no_cache_recovery,'audit':audit}
+            'no-cache':no_cache_recovery,'audit':audit,'reinstall':reinstall}
     negative_cases={'absent':None,'wrong':'Failed to open notification',
-        'wrong-account':'Failed to open notification','malformed':'Failed to open notification',
+        'wrong-account':'Failed to open notification','cross-realm':'Failed to open notification','malformed':'Failed to open notification',
         'deleted':'QA neighbor channel','inaccessible':'Network request failed'}
     if args.suite.startswith('negative-'):
         case=args.suite.removeprefix('negative-')
@@ -1087,6 +1278,8 @@ def main():
         tap_negative(case,negative_cases[case])
     else:
         checks[args.suite]()
+    if control('/stats')['post_attempts']!={'101':0,'102':1}:
+        raise RuntimeError('Unexpected enrollment POST attempt during scenario')
     if foreground_failures:
         raise RuntimeError('Managed foreground service/notice gates failed: '+', '.join(foreground_failures))
     return 0
