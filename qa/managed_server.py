@@ -59,6 +59,7 @@ class Fixture:
         self.numeric_serial = 0
         self.paused_streams = set()
         self.since_history = {uid: [] for uid in self.accounts}
+        self.last_since_event = {uid: None for uid in self.accounts}
         self.hold_enrollment = False
         self.pending_enrollment = None
         self.registers = {uid:0 for uid in self.accounts}
@@ -122,6 +123,8 @@ class Fixture:
         self.active_streams[uid].add(queue)
         print(f'Observed synthetic HTTPS subscription for account {uid}', flush=True)
         history = self.ntf_history[uid]
+        # Host-only proof of an exact known synthetic event cursor, not a kind-only match.
+        self.last_since_event[uid] = since if any(event['id']==since for event in history) else None
         if since.isdigit() and len(since) == 10:
             for event in history:
                 if event['time'] >= int(since):
@@ -259,7 +262,7 @@ class Fixture:
             'catalog_last':{uid:events[-1]['id'] if events else -1 for uid,events in self.events.items()},
             'active':{uid:len(q) for uid,q in self.active_streams.items()},
             'history_count':{uid:len(m) for uid,m in self.messages.items()},
-            'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial, 'since_history':self.since_history})
+            'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial, 'since_history':self.since_history, 'last_since_event':self.last_since_event})
 
     async def control_seed_invalid_enrollment(self, request):
         # Host-only, disposable fixture. Seed before the second real login;

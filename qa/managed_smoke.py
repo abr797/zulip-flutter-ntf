@@ -255,6 +255,20 @@ def active_notice_categories(report, keys):
     return result
 
 
+def file_presence(result):
+    """Only a successful or clean false remote test establishes existence."""
+    if result.returncode not in (0,1) or result.stdout or result.stderr:
+        raise QaBlocked('File existence could not be established')
+    return result.returncode==0
+
+
+def ciphertext_bytes(result):
+    """Never mistake cat error text or a partial read for ciphertext."""
+    if result.returncode!=0 or result.stderr or len(result.stdout)<=28:
+        raise QaBlocked('Encrypted file read not established')
+    return result.stdout
+
+
 def adb_failure_kind(error):
     output=error.output or ''
     if isinstance(output,bytes): output=output.decode(errors='replace')
@@ -508,9 +522,8 @@ def main():
         adb('shell','input','keyevent','KEYCODE_HOME')
         wait_for(lambda n:n.get('package')==components[-1],'resolved Android launcher foreground',30)
 
-    def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id, require_cold=False):
+    def tap_actionable_notice(marker, expected, current_event_id, *, require_cold=False):
         before_serial=control('/stats')['numeric_serial']
-        marker=f'QA bridge {uid} {kind}'
         has_dispatch=lambda data: any(current_event_id in line and 'io.github.abr797.pulse' in line
             and ('new_intent' in line or 'create_activity' in line) for line in data.splitlines())
         try:
@@ -519,7 +532,7 @@ def main():
                 record=adb('shell','dumpsys','notification','--noredact')
                 content=pending_intent_state(record,current_event_id)
                 print('Notification contentIntent state: '+content,flush=True)
-                if content in ('record_missing','absent'): raise RuntimeError('Positive notification has no active contentIntent')
+                if content in ('record_missing','absent'): raise RuntimeError('Actionable notification has no active contentIntent')
                 keys=notice_keys(current_event_id)
                 if len(keys)!=1: raise RuntimeError('Exact active notification key not observed')
                 before_interaction=interaction_log()
@@ -561,7 +574,8 @@ def main():
                 reads=control('/stats')['numeric_serial']-before_serial
                 print(f'Tap diagnostic attempt={attempt+1}: auto_cancel={dispatched}, activity_event_correlated={correlated}, fresh_numeric_reads={reads}, pending={after_pending}',flush=True)
                 if dispatched:
-                    if any(alternatives.values()): raise RuntimeError('A different notification was also clicked')
+                    if not trace['buffer_observed']: raise QaBlocked('Actual notification interaction buffer unavailable')
+                    if trace['clicks']!=1 or any(alternatives.values()): raise RuntimeError('Exact notification click not established')
                     visible(expected,90)
                     break
                 current=g['nodes']()
@@ -571,21 +585,25 @@ def main():
                 # Never re-tap a notice after any evidence of real dispatch.
                 if attempt or correlated or reads or any(alternatives.values()) or trace['clicks'] or trace['stages'] or after_pending['sent']=='true' or after_pending['canceled']=='true' or (before_pending['sent']!='record_missing' and after_pending['sent']=='record_missing') or len(notice_keys(current_event_id))!=1:
                     raise RuntimeError('Actual notification dispatch/auto-cancel not observed')
-            def exact_read(state):
-                for read in state['numeric_reads']:
-                    if read['serial'] <= before_serial or read['user'] != uid or read['anchor'] != message_id:
-                        continue
-                    terms = {term['operator']:term['operand'] for term in read['narrow']}
-                    if kind in (1,4,5):
-                        if terms.get('channel',terms.get('stream')) == 42 and terms.get('topic') == {1:'qa-topic',4:'Темa QA',5:''}[kind]:
-                            return True
-                    elif set(terms.get('dm',[])) == ({uid,103} if kind==2 else {101,102,103}):
-                        return True
-                return False
-            if fresh_read:
-                wait_state(exact_read, f'exact authenticated account/narrow/anchor case={kind}',20)
         finally:
             adb('shell','cmd','statusbar','collapse')
+
+    def tap_notification(uid, kind, expected, message_id, *, fresh_read=True, current_event_id, require_cold=False):
+        before_serial=control('/stats')['numeric_serial']
+        tap_actionable_notice(f'QA bridge {uid} {kind}',expected,current_event_id,require_cold=require_cold)
+        def exact_read(state):
+            for read in state['numeric_reads']:
+                if read['serial'] <= before_serial or read['user'] != uid or read['anchor'] != message_id:
+                    continue
+                terms = {term['operator']:term['operand'] for term in read['narrow']}
+                if kind in (1,4,5):
+                    if terms.get('channel',terms.get('stream')) == 42 and terms.get('topic') == {1:'qa-topic',4:'Темa QA',5:''}[kind]:
+                        return True
+                elif set(terms.get('dm',[])) == ({uid,103} if kind==2 else {101,102,103}):
+                    return True
+            return False
+        if fresh_read:
+            wait_state(exact_read, f'exact authenticated account/narrow/anchor case={kind}',20)
 
     def permission_cycle(with_tap=True):
         # Explicitly exercise real Android permission state on the disposable device.
@@ -652,15 +670,29 @@ def main():
     def no_cache_recovery(with_tap=True):
         # A transport with no retained event cannot recover it; verify that the
         # next live event is still delivered after disconnect/reconnect.
+        seed=publish(101,1)
+        wait_notice(seed['event_id'],True) # delivery commits the exact event cursor first
         before=control('/stats')
-        control('/stream-control',{'user':101,'pause':True})
+        if control('/stream-control',{'user':101,'pause':True})!={'ok':True}:
+            raise QaBlocked('No-cache stream pause not established')
         try:
             wait_state(lambda s:s['active']['101']==0,'no-cache account disconnected')
             dropped=publish(101,1,cache=False)
             if notice_keys(dropped['event_id']): raise RuntimeError('Uncached event delivered while disconnected')
         finally:
-            control('/stream-control',{'user':101,'pause':False})
-        wait_state(lambda s:s['active']['101']>=1 and s['subscriptions']['101']>before['subscriptions']['101'] and s['since_history']['101'][-1]=='event','no-cache account reconnected using event cursor',120)
+            if control('/stream-control',{'user':101,'pause':False})!={'ok':True}:
+                raise QaBlocked('No-cache stream resume not established')
+        try:
+            wait_state(lambda s:s['active']['101']>=1 and s['subscriptions']['101']>before['subscriptions']['101']
+                       and s['since_history']['101'][-1]=='event' and s['last_since_event']['101']==seed['event_id'],
+                       'no-cache account reconnected using exact delivered event cursor',120)
+        except RuntimeError:
+            state=control('/stats')
+            print('No-cache reconnect diagnostic: active='+str(state['active']['101'])+
+                  ', new_subscriptions='+str(state['subscriptions']['101']-before['subscriptions']['101'])+
+                  ', last_cursor_kind='+str(state['since_history']['101'][-1:])+
+                  ', seed_cursor_matched='+str(state['last_since_event']['101']==seed['event_id']),flush=True)
+            raise
         sentinel=publish(101,2)
         wait_notice(sentinel['event_id'],True)
         for _ in range(5):
@@ -736,23 +768,33 @@ def main():
         if re.fullmatch(r'[0-9a-f]{64}',account_key) is None: raise QaBlocked('Unexpected native tag scope')
         if adb('shell','getprop','ro.kernel.qemu').strip()!='1' or adb('shell','id','-u').strip()!='0':
             raise QaBlocked('Encrypted storage inspection requires already-rooted disposable emulator')
+    def device_file_present(path):
+        result=subprocess.run(['adb','-s',args.serial,'shell','test','-e',path],
+                              capture_output=True,timeout=10)
+        return file_presence(result)
+
+    def account_file(account_key,directory,suffix=''):
+        return '/data/user/0/io.github.abr797.pulse/no_backup/'+directory+'/'+account_key+suffix
+
     def encrypted_files(account_key):
         require_device_root(account_key)
         records={}
         for directory in ('ntf','ntf-delivery'):
-            path='no_backup/'+directory+'/'+account_key
-            raw=subprocess.run(['adb','-s',args.serial,'exec-out','cat','/data/user/0/io.github.abr797.pulse/'+path],
-                               capture_output=True,timeout=10,check=False)
-            if raw.returncode==0 and len(raw.stdout)>28: records[directory]=raw.stdout
+            path=account_file(account_key,directory)
+            if not device_file_present(path): continue
+            # exec-out can report transport success despite remote cat failure
+            # and return error text. Use non-PTY shell v2 (remote exit status,
+            # separate stderr) and an explicit existence check.
+            raw=subprocess.run(['adb','-s',args.serial,'shell','-T','cat',path],
+                               capture_output=True,timeout=10)
+            if not device_file_present(path): continue
+            records[directory]=ciphertext_bytes(raw)
         return records
-    def files_absent(account_key):
+
+    def files_absent(account_key,directories=('ntf','ntf-delivery'),suffixes=('','.bak','.new')):
         require_device_root(account_key)
-        for directory in ('ntf','ntf-delivery'):
-            for suffix in ('','.bak','.new'):
-                result=subprocess.run(['adb','-s',args.serial,'shell','test','!','-e',
-                                       '/data/user/0/io.github.abr797.pulse/no_backup/'+directory+'/'+account_key+suffix],capture_output=True,timeout=10)
-                if result.returncode!=0: return False
-        return True
+        return all(not device_file_present(account_file(account_key,directory,suffix))
+                   for directory in directories for suffix in suffixes)
 
     def logout_isolation(with_tap=True):
         adb('shell','am','start','-W','-n',g['APP'])
@@ -994,29 +1036,23 @@ def main():
         if not event['sent']: raise RuntimeError('Negative event publication failed')
         wait_notice(event['event_id'],True)
         before=control('/stats')['numeric_serial']
-        open_shade()
-        try:
-            marker=f'QA negative {case}'
-            if case=='absent':
-                # No click intent is deliberately non-actionable. Touch its
-                # exact body, not a clickable container for a different notice.
+        marker=f'QA negative {case}'
+        if case=='absent':
+            open_shade()
+            try:
+                # The intentionally nonactionable notification must retain its
+                # real exact body touch and no authenticated anchor read.
                 node=wait_for(lambda n:n.get('package')=='com.android.systemui' and n.get('text')==marker,
                               'exact nonactionable negative notification body',45)
-            else:
-                deadline=time.monotonic()+45
-                while time.monotonic()<deadline:
-                    node=notification_target(g['nodes'](),marker,label)
-                    if node is not None: break
-                    time.sleep(1)
-                else: raise RuntimeError('Exact clickable negative notification target not observed')
-                node=notification_body(node,marker)
-                if node is None: raise QaBlocked('Exact negative body unavailable')
-            focus=focused_window(adb('shell','dumpsys','window',timeout=15))
-            print('Before negative physical touch: focus='+focus,flush=True)
-            if focus in {'launcher','app','other'}: raise QaBlocked('Shade focus lost before negative touch')
-            tap(node)
-            if expected: visible(expected,45)
-        finally: adb('shell','cmd','statusbar','collapse')
+                focus=focused_window(adb('shell','dumpsys','window',timeout=15))
+                print('Before negative physical touch: focus='+focus,flush=True)
+                if focus!='systemui': raise QaBlocked('Shade focus lost before negative touch')
+                tap(node)
+            finally: adb('shell','cmd','statusbar','collapse')
+        else:
+            # Same proven real SystemUI row geometry, group expansion, scoped
+            # interaction and auto-cancel as positive notifications.
+            tap_actionable_notice(marker,expected,event['event_id'])
         if case in {'deleted','inaccessible'}:
             wait_state(lambda s:any(r['serial']>before and r['user']==uid and r['anchor']==event['message_id']
                 and any(t['operator'] in {'channel','stream'} and t['operand']==(42 if case=='deleted' else 4242) for t in r['narrow'])
@@ -1121,9 +1157,21 @@ def main():
         wait_notice(old['event_id'],False)
         wait_notice(sentinel['event_id'],True)
         deadline=time.monotonic()+45
+        previous=None
         while time.monotonic()<deadline:
             updated=encrypted_files(account_key)
-            if set(updated)=={'ntf'} and updated['ntf']!=prior['ntf']: break
+            changed='ntf' in updated and updated['ntf']!=prior['ntf']
+            delivery_absent=files_absent(account_key,('ntf-delivery',))
+            enrollment_artifacts_absent=files_absent(account_key,('ntf',),('.bak','.new'))
+            status=(set(updated),changed,delivery_absent,enrollment_artifacts_absent)
+            if status!=previous:
+                print('Revocation storage diagnostic: enrollment_present='+str('ntf' in updated)+
+                      ', enrollment_ciphertext_changed='+str(changed)+
+                      ', delivery_ciphertext_present='+str('ntf-delivery' in updated)+
+                      ', delivery_files_absent='+str(delivery_absent)+
+                      ', enrollment_atomic_artifacts_absent='+str(enrollment_artifacts_absent),flush=True)
+                previous=status
+            if set(updated)=={'ntf'} and changed and delivery_absent and enrollment_artifacts_absent: break
             time.sleep(1)
         else: raise RuntimeError('Durable invalidation/checkpoint removal not observed')
         for _ in range(75):

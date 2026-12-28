@@ -34,6 +34,7 @@ jobs:
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor e7b7ebfd678961d4538a9d7d108ae8a588f2f520 "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" diff --exit-code e7b7ebfd678961d4538a9d7d108ae8a588f2f520 HEAD -- qa/universal_policy_test.dart qa/managed_fixture_export_test.dart
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor c6db6c8ffab6dc6c9955f2ba0339b04d180b6ba5 "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 0a9ee1ca1eea111de8d25bc37ccecf4ba5eaa91b "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" diff --exit-code c6db6c8ffab6dc6c9955f2ba0339b04d180b6ba5 HEAD -- qa/sign_pulse_candidate.sh qa/managed_fixture_export_test.dart qa/universal_policy_test.dart
           git -C "$RUNNER_TEMP/ntf" diff --name-only 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 HEAD
           for test in test_synthetic_smoke.py test_baseline_retry.py test_adb_root.py test_foreground_probe.py test_managed_selector.py test_sequential_qa.py test_warm_dependency.py test_foreground_timing_diagnostic.py; do
@@ -215,7 +216,7 @@ jobs:
           # Actual signature and package/ABI are verified before emulator install.
           test -s "$run/official-zulip-v30.0.275.apk"
           printf '%s  %s\n' 7690bf1bfdb11cb31a7680c23e3bc2fae971ac9606dd149ed0d40ecc49b2b8af "$run/official-zulip-v30.0.275.apk" | sha256sum -c -
-      - name: All real API33 isolated suites on the same signed APK
+      - name: Eight remaining diagnostics then all real API33 suites on the same signed APK
         id: android
         shell: bash
         timeout-minutes: 165

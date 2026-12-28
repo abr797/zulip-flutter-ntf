@@ -21,9 +21,14 @@ ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache',
 # remaining navigation on the same APK only if both positive gates pass.
 DIAGNOSTIC_SUITES = ('positive-channel', 'dedup', 'cold-process', 'positive-dm')
 FOLLOWUP_SUITES = ('positive-group', 'positive-unicode', 'positive-empty', 'cold-activity', 'logout')
-EARLY = ('positive-channel','cold-fcm','reinstall')
-DEFAULT_SUITES = (*EARLY,*(name for name in ALL_SUITES if name not in EARLY))
-DEFAULT_REQUIREMENTS = {}
+# #23 already observed the other 21 on the exact approved product tree.
+# Diagnose all eight remaining failures first; only when they pass, confirm
+# the other 21 on THIS same signed candidate before allowing publication.
+REMAINING_23 = ('negative-wrong','negative-wrong-account','negative-malformed',
+                'negative-deleted','negative-inaccessible','negative-cross-realm',
+                'no-cache','catalog-replacement')
+DEFAULT_SUITES = (*REMAINING_23,*(name for name in ALL_SUITES if name not in REMAINING_23))
+DEFAULT_REQUIREMENTS = {name:REMAINING_23 for name in ALL_SUITES if name not in REMAINING_23}
 APP = 'io.github.abr797.pulse'
 INITIAL_CHOOSER_BLOCKED = 4
 
@@ -55,7 +60,7 @@ def run_suites(suites, setup, execute, cleanup, can_start=lambda:True, requireme
         status='NOT RUN'
         unmet=[gate for gate in (requirements or {}).get(name,()) if results.get(gate)!='PASS']
         if unmet:
-            print(f'QA {name} prerequisite not PASS: '+', '.join(unmet),flush=True)
+            print(f'QA {name} confirmation deferred until targeted diagnostics PASS: '+', '.join(unmet),flush=True)
         if chooser_blocked:
             status='BLOCKED'
             print(f'QA {name}: common initial account chooser blocked in earlier suite',flush=True)

@@ -40,6 +40,34 @@ class TapDiagnosticTest(unittest.TestCase):
     def node(self, text, bounds, desc='', package='com.android.systemui'):
         return Element('node', {'package':package,'text':text,'bounds':bounds,'content-desc':desc,'clickable':'true'})
 
+    def test_actionable_negative_uses_exact_row_geometry(self):
+        marker='QA negative wrong-account'
+        row=self.node('', '[42,741][1038,1032]'); row.set('resource-id',managed_smoke.ROW_ID)
+        body=self.node(marker,'[671,867][1006,918]'); row.append(body)
+        other=self.node('', '[42,1040][1038,1330]'); other.set('resource-id',managed_smoke.ROW_ID)
+        other.append(self.node('QA negative wrong','[671,1100][1006,1190]'))
+        nodes=list(row.iter('node'))+list(other.iter('node'))
+        self.assertEqual(managed_smoke.notice_geometry(nodes,marker,label,(1080,1920)),
+                         ((42,741,1038,1032),(671,867,1006,918),(540,892)))
+        self.assertIsNone(managed_smoke.notice_geometry(nodes,'QA negative malformed',label,(1080,1920)))
+
+    def test_file_presence_requires_real_clean_remote_exit(self):
+        def result(code,out=b'',err=b''): return subprocess.CompletedProcess(['adb'],code,out,err)
+        self.assertTrue(managed_smoke.file_presence(result(0)))
+        self.assertFalse(managed_smoke.file_presence(result(1)))
+        for r in (result(1,err=b'device offline'),result(2),result(0,out=b'unexpected')):
+            with self.assertRaises(managed_smoke.QaBlocked):
+                managed_smoke.file_presence(r)
+
+    def test_remote_cat_failure_is_not_encrypted_record(self):
+        good=b'\x00'*64
+        self.assertEqual(managed_smoke.ciphertext_bytes(subprocess.CompletedProcess(['adb'],0,good,b'')),good)
+        for r in (subprocess.CompletedProcess(['adb'],1,b'cat: no such file or directory',b''),
+                  subprocess.CompletedProcess(['adb'],0,b'',b'cat: no such file or directory'),
+                  subprocess.CompletedProcess(['adb'],0,b'\x00'*28,b'')):
+            with self.assertRaises(managed_smoke.QaBlocked):
+                managed_smoke.ciphertext_bytes(r)
+
     def test_select_text_over_large_parent(self):
         title=self.node('QA bridge 101 1','[10,40][110,60]')
         parent=self.node('','[0,0][300,500]',desc='QA bridge 101 1')
