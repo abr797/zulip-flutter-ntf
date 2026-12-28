@@ -13,7 +13,7 @@ props="$workspace/android/release-keystore.properties"
 fingerprint=edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6
 test -x "$flutter"
 test -d "$run/home"
-test "$(git -C "$workspace" rev-parse HEAD^{tree})" = 2da91b5b75f99fe2adfc6dd69fb158708885f494
+test "$(git -C "$workspace" rev-parse HEAD^{tree})" = d8a1f0de166e802f54072caef9a785ee0a5abd8b
 test -z "$(git -C "$workspace" status --porcelain --untracked-files=all)"
 test ! -e "$props"
 test ! -e "$apk"

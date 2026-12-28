@@ -23,7 +23,7 @@ def main():
     fork.reject_hidden_index(ROOT)
     fork.require(not fork.git(ROOT,'status','--porcelain','--untracked-files=all'),
                  'Expected clean pinned main')
-    fork.require(fork.git_text(ROOT,'rev-parse','HEAD')=='676b4f6c8e0b397bf009fcd9d2e63ba1eb71a09b',
+    fork.require(fork.git_text(ROOT,'rev-parse','HEAD')=='f20eda602a9798b3abc3439834bf2cc7192f2eca',
                  'Exact approved product main required')
     source=Path(os.environ['QA_UPSTREAM']).resolve(strict=True)
     sdk=Path(os.environ['QA_FLUTTER_SDK']).resolve(strict=True)
@@ -70,7 +70,7 @@ def main():
     execute([jdk/'bin/java','--version'],run); execute([android/'platform-tools/adb','version'],run)
     print('locked_toolchain='+json.dumps(pin,sort_keys=True),flush=True)
     fork.load(ROOT,workspace,lock,source)
-    fork.require(fork.git_text(workspace,'rev-parse','HEAD^{tree}')=='2da91b5b75f99fe2adfc6dd69fb158708885f494',
+    fork.require(fork.git_text(workspace,'rev-parse','HEAD^{tree}')=='d8a1f0de166e802f54072caef9a785ee0a5abd8b',
                  'Derived exact product tree mismatch')
     cache=Path(os.environ['QA_PUBLIC_GRADLE_CACHE_DIR'])
     target=Path(env['GRADLE_USER_HOME'])/'caches/modules-2'
