@@ -478,7 +478,7 @@ index a20ee9de0b5659338e6cad52877346c62bd3898e..606f016ce798482550b34032f1f6ca4d
        case TargetPlatform.android:
          await addFcmToken(connection, token: token);
 diff --git a/lib/model/store.dart b/lib/model/store.dart
-index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e9e96c342 100644
+index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..e15125f37b232045a16b89750899196a5710773c 100644
 --- a/lib/model/store.dart
 +++ b/lib/model/store.dart
 @@ -21,6 +21,7 @@ import '../api/route/realm.dart';
@@ -522,7 +522,23 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
    }
  
    /// Remove an account from the underlying data store.
-@@ -1030,7 +1042,8 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -997,6 +1009,7 @@ class PerAccountStore extends PerAccountStoreBase with
+           _messages.handleChannelDeleteEvent(event);
+         }
+         _channels.handleChannelEvent(event);
++        topics.handleChannelEvent(event);
+         if (event is ChannelDeleteEvent) {
+           autocompleteViewManager.handleChannelDeleteEvent(event);
+         } else if (event is ChannelUpdateEvent) {
+@@ -1010,6 +1023,7 @@ class PerAccountStore extends PerAccountStoreBase with
+           _messages.handleSubscriptionRemoveEvent(event);
+         }
+         _channels.handleSubscriptionEvent(event);
++        topics.handleSubscriptionEvent(event);
+         notifyListeners();
+ 
+       case ChannelFolderEvent():
+@@ -1030,7 +1044,8 @@ class PerAccountStore extends PerAccountStoreBase with
          notifyListeners();
  
        case MessageEvent():
@@ -532,7 +548,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
          // Assert against malformed events that might be created in test code.
          assert(event.message.matchContent == null);
          assert(event.message.matchTopic == null);
-@@ -1411,6 +1424,10 @@ class LiveGlobalStore extends GlobalStore {
+@@ -1411,6 +1426,10 @@ class LiveGlobalStore extends GlobalStore {
      assert(rowsAffected == 1);
    }
  
@@ -543,7 +559,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
    @override
    Future<void> doRemoveAccount(int accountId) async {
      final rowsAffected = await (_db.delete(_db.accounts)
-@@ -1530,7 +1547,7 @@ class UpdateMachine {
+@@ -1530,7 +1549,7 @@ class UpdateMachine {
              // Leave it to [GlobalStore.loadPerAccount].
              rethrow;
            default:
@@ -552,7 +568,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
              // Print stack trace in its own log entry; log entries are truncated
              // at 1 kiB (at least on Android), and stack can be longer than that.
              assert(debugLog('Stack:\n$stackTrace'));
-@@ -1937,7 +1954,7 @@ class UpdateMachine {
+@@ -1937,7 +1956,7 @@ class UpdateMachine {
          Error.throwWithStackTrace(error, stackTrace);
      }
  
@@ -561,7 +577,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
          'Backing off, then will retry…'));
      if (shouldReportToUser) {
        _maybeReportToUserTransientError(error);
-@@ -1973,13 +1990,13 @@ class UpdateMachine {
+@@ -1973,13 +1992,13 @@ class UpdateMachine {
          isUnexpected = false;
  
        case _EventHandlingException(:final cause, :final event):
@@ -578,7 +594,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
          // We can't just continue with the next event, because our state
          // may be garbled due to failing to apply this one (and worse,
          // any invariants that were left in a broken state from where
-@@ -1990,7 +2007,7 @@ class UpdateMachine {
+@@ -1990,7 +2009,7 @@ class UpdateMachine {
          isUnexpected = true;
  
        default:
@@ -587,7 +603,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
          // Print stack trace in its own log entry; log entries are truncated
          // at 1 kiB (at least on Android), and stack can be longer than that.
          assert(debugLog('Stack trace:\n$stackTrace'));
-@@ -2041,7 +2058,7 @@ class UpdateMachine {
+@@ -2041,7 +2060,7 @@ class UpdateMachine {
    }) {
      final zulipLocalizations = GlobalLocalizations.zulipLocalizations;
  
@@ -596,6 +612,129 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2ab047a21dbc73ff2f99061c1c16521e
      if (stackTrace != null) {
        details.write('\nStack:\n$stackTrace');
      }
+diff --git a/lib/model/topics.dart b/lib/model/topics.dart
+index 784fd83f1b524479a2d83c425952b059ce79fff8..bffa747ef2159aa3073229c94debf95258f3cc5d 100644
+--- a/lib/model/topics.dart
++++ b/lib/model/topics.dart
+@@ -3,6 +3,7 @@ import 'dart:async';
+ import 'package:collection/collection.dart';
+ import 'package:flutter/foundation.dart';
+ 
++import '../api/exception.dart';
+ import '../api/model/events.dart';
+ import '../api/model/model.dart';
+ import '../api/route/channels.dart';
+@@ -46,6 +47,12 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+ 
+   final Map<int, Future<List<GetChannelTopicsEntry>>> _channelTopicsFetching = {};
+ 
++  final Map<int, int> _accessRevisions = {};
++
++  /// Changes when a channel's topic cache is invalidated by an access change.
++  /// Consumers may use this to scope outstanding requests and failure state.
++  int accessRevision(int channelId) => _accessRevisions[channelId] ?? 0;
++
+   /// Get the topics in a channel; typically making a request to the server.
+   ///
+   /// This will avoid making redundant requests for the same data,
+@@ -53,7 +60,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+   /// call for the same channel will all complete once the data is ready.
+   ///
+   /// Once fetched, the data will be updated by events;
+-  /// use [channelTopics] to consume the data.
++  /// use [channelTopics] to consume the data. A fetch superseded by a change
++  /// in access does not populate the cache; callers should read it again.
+   Future<List<GetChannelTopicsEntry>> getChannelTopics(int channelId) async {
+     List<GetChannelTopicsEntry>? topics = channelTopics(channelId);
+     if (topics != null) return topics;
+@@ -62,23 +70,76 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+     Future<List<GetChannelTopicsEntry>>? future = _channelTopicsFetching[channelId];
+     if (future != null) return future;
+ 
+-    future = _getChannelTopics(channelId);
+-    _channelTopicsFetching[channelId] = future;
+-
++    late final Future<List<GetChannelTopicsEntry>> request;
++    request = _apiGetChannelTopics(connection, channelId: channelId,
++      allowEmptyTopicName: true).then<List<GetChannelTopicsEntry>>((result) {
++      // A membership or visibility change may have invalidated this request.
++      // Never restore its old data, or remove a newer request's bookkeeping.
++      if (!identical(_channelTopicsFetching[channelId], request)) {
++        return channelTopics(channelId) ?? const [];
++      }
++      (_latestMessageIdsByChannelTopic[channelId] = makeTopicKeyedMap())
++        .addEntries(result.topics.map((entry) => MapEntry(entry.name, entry.maxId)));
++      notifyListeners();
++      return channelTopics(channelId)!;
++    }, onError: (Object error, StackTrace stack) {
++      if (error is ApiRequestException
++          && !identical(_channelTopicsFetching[channelId], request)) {
++        return channelTopics(channelId) ?? const <GetChannelTopicsEntry>[];
++      }
++      Error.throwWithStackTrace(error, stack);
++    });
++    _channelTopicsFetching[channelId] = request;
+     try {
+-      return await future;
++      return await request;
+     } finally {
+-      unawaited(_channelTopicsFetching.remove(channelId));
++      if (identical(_channelTopicsFetching[channelId], request)) {
++        unawaited(_channelTopicsFetching.remove(channelId));
++      }
+     }
+   }
+ 
+-  Future<List<GetChannelTopicsEntry>> _getChannelTopics(int channelId) async {
+-    final result = await _apiGetChannelTopics(connection, channelId: channelId,
+-      allowEmptyTopicName: true);
+-    (_latestMessageIdsByChannelTopic[channelId] = makeTopicKeyedMap())
+-      .addEntries(result.topics.map((entry) => MapEntry(entry.name, entry.maxId)));
++  /// Discard data obtained under previous channel access/visibility conditions.
++  /// Any in-flight response is superseded, rather than repopulating the cache.
++  void _invalidateChannel(int channelId) {
++    _accessRevisions[channelId] = accessRevision(channelId) + 1;
++    unawaited(_channelTopicsFetching.remove(channelId));
++    _latestMessageIdsByChannelTopic.remove(channelId);
++    _sortedTopicsByChannel.remove(channelId);
+     notifyListeners();
+-    return channelTopics(channelId)!;
++  }
++
++  void handleSubscriptionEvent(SubscriptionEvent event) {
++    switch (event) {
++      case SubscriptionAddEvent(:final subscriptions):
++        for (final subscription in subscriptions) {
++          _invalidateChannel(subscription.streamId);
++        }
++      case SubscriptionRemoveEvent(:final channelIds):
++        for (final id in channelIds) {
++          _invalidateChannel(id);
++        }
++      case SubscriptionUpdateEvent() || SubscriptionPeerAddEvent() || SubscriptionPeerRemoveEvent():
++        break;
++    }
++  }
++
++  void handleChannelEvent(ChannelEvent event) {
++    switch (event) {
++      case ChannelDeleteEvent(:final channelIds):
++        for (final id in channelIds) {
++          _invalidateChannel(id);
++        }
++      case ChannelUpdateEvent():
++        if (event.property == ChannelPropertyName.inviteOnly
++            || event.property == ChannelPropertyName.isArchived
++            || event.historyPublicToSubscribers != null
++            || event.isWebPublic != null) {
++          _invalidateChannel(event.streamId);
++        }
++      case ChannelCreateEvent():
++        break;
++    }
+   }
+ 
+   /// The topics the user can access, along with their latest message ID,
 diff --git a/lib/notifications/android_display.dart b/lib/notifications/android_display.dart
 index a561d014e3347f87c0f8738f250a947092aeda92..104794089dc9c370e22ec7ccc1f59ed1df88c2f0 100644
 --- a/lib/notifications/android_display.dart
@@ -762,6 +901,42 @@ index 516f4568440a15b851507ef20c60204bc9aef5e6..8ffa396ec1a0409d4c2a0e1bf1fe7abb
  
      final plaintext = await PushKeyStore.decryptNotification(
        pushKey.pushKey, encryptedData);
+diff --git a/lib/widgets/home.dart b/lib/widgets/home.dart
+index 4853e5690300a0171a83f4e2faa8be8b3102b98a..57cf6ddcadd4173de3b9fd2b87354d44dec25cd4 100644
+--- a/lib/widgets/home.dart
++++ b/lib/widgets/home.dart
+@@ -14,6 +14,7 @@ import 'app.dart';
+ import 'app_bar.dart';
+ import 'banner.dart';
+ import 'button.dart';
++import 'channel_name_search.dart';
+ import 'color.dart';
+ import 'icons.dart';
+ import 'image.dart';
+@@ -25,7 +26,6 @@ import 'profile.dart';
+ import 'recent_dm_conversations.dart';
+ import 'settings.dart';
+ import 'store.dart';
+-import 'subscription_list.dart';
+ import 'text.dart';
+ import 'theme.dart';
+ import 'counter_badge.dart';
+@@ -113,11 +113,11 @@ class _HomePageState extends State<HomePage> {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    const pageBodies = [
+-      (_HomePageTab.inbox,          InboxPageBody()),
+-      (_HomePageTab.channels,       SubscriptionListPageBody()),
++    final pageBodies = [
++      (_HomePageTab.inbox,          const InboxPageBody()),
++      (_HomePageTab.channels,       ChannelNameSearchPageBody(active: _tab.value == .channels)),
+       // TODO(#1094): Users
+-      (_HomePageTab.directMessages, RecentDmConversationsPageBody()),
++      (_HomePageTab.directMessages, const RecentDmConversationsPageBody()),
+     ];
+ 
+     return Scaffold(
 diff --git a/lib/widgets/message_list.dart b/lib/widgets/message_list.dart
 index a0026699fbc97c63d8afb9aaac2892233fd31c12..796137568d73c50ef17bd17cc9575e9c34f9a3c5 100644
 --- a/lib/widgets/message_list.dart
@@ -776,6 +951,75 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..796137568d73c50ef17bd17cc9575e9c
      if (!model.fetched) return const Center(child: CircularProgressIndicator());
  
      if (model.items.isEmpty && model.haveNewest && model.haveOldest) {
+diff --git a/lib/widgets/topic_list.dart b/lib/widgets/topic_list.dart
+index d083c726e6b89d6601fa436d96bd785ca45caacf..434a18b193d44764d1bfb0f6e6d9dea179ab4ede 100644
+--- a/lib/widgets/topic_list.dart
++++ b/lib/widgets/topic_list.dart
+@@ -1,5 +1,8 @@
++import 'dart:async';
++
+ import 'package:material_ui/material_ui.dart';
+ 
++import '../api/exception.dart';
+ import '../api/model/model.dart';
+ import '../api/route/channels.dart';
+ import '../generated/l10n/zulip_localizations.dart';
+@@ -127,20 +130,22 @@ class _TopicList extends StatefulWidget {
+ class _TopicListState extends State<_TopicList> with PerAccountStoreAwareStateMixin {
+   Topics? topicsModel;
+   Unreads? unreadsModel;
++  int _accessRevision = 0;
+ 
+   @override
+   void onNewStore() {
+     final newStore = PerAccountStoreWidget.of(context);
+-    topicsModel?.removeListener(_modelChanged);
+-    topicsModel = newStore.topics..addListener(_modelChanged);
++    topicsModel?.removeListener(_topicsChanged);
++    topicsModel = newStore.topics..addListener(_topicsChanged);
++    _accessRevision = topicsModel!.accessRevision(widget.channelId);
+     unreadsModel?.removeListener(_modelChanged);
+     unreadsModel = newStore.unreads..addListener(_modelChanged);
+-    _fetchTopics();
++    unawaited(_fetchTopics());
+   }
+ 
+   @override
+   void dispose() {
+-    topicsModel?.removeListener(_modelChanged);
++    topicsModel?.removeListener(_topicsChanged);
+     unreadsModel?.removeListener(_modelChanged);
+     super.dispose();
+   }
+@@ -151,12 +156,26 @@ class _TopicListState extends State<_TopicList> with PerAccountStoreAwareStateMi
+     });
+   }
+ 
+-  void _fetchTopics() async {
++  void _topicsChanged() {
++    _modelChanged();
++    // Access changes can discard a previously fetched list.
++    final revision = topicsModel!.accessRevision(widget.channelId);
++    if (_accessRevision != revision) {
++      _accessRevision = revision;
++      unawaited(_fetchTopics());
++    }
++  }
++
++  Future<void> _fetchTopics() async {
+     // If the fetch succeeds, `topicsModel` will notify listeners.
+     // Do nothing when the fetch fails; the topic-list will stay on
+     // the loading screen, until the user navigates away and back.
+     // TODO(design) show a nice error message on screen when this fails
+-    await topicsModel!.getChannelTopics(widget.channelId);
++    try {
++      await topicsModel!.getChannelTopics(widget.channelId);
++    } on ApiRequestException {
++      // Keep the existing loading placeholder on failure.
++    }
+   }
+ 
+   @override
 diff --git a/test/example_data.dart b/test/example_data.dart
 index 6396fcdb8a43786b0e61bd57f8c5791ab3ddc043..cd87d7cb2ee2a893aea2289e0e3db3e990e1ef6a 100644
 --- a/test/example_data.dart
@@ -979,3 +1223,30 @@ index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..ca936f770a8a657eb9e9136c57cacb62
          checkReported(prepareHandleEventError).matchesPattern(RegExp(
            r"Error handling a Zulip event\. Retrying connection…\n"
            r"Error handling a Zulip event from \S+; will retry\.\n"
+diff --git a/test/widgets/topic_list_test.dart b/test/widgets/topic_list_test.dart
+index c37917448f98afd5bcd0111aed833b5cd2731c42..87dbebb7be0ef151d5f0dcb4fd81e30a49ada95c 100644
+--- a/test/widgets/topic_list_test.dart
++++ b/test/widgets/topic_list_test.dart
+@@ -131,6 +131,22 @@ void main() {
+     check(find.text('There are no topics here yet.')).findsOne();
+   });
+ 
++  testWidgets('reloads its topics after channel access changes', (tester) async {
++    final channel = eg.stream();
++    await prepare(tester, channel: channel,
++      topics: [eg.getChannelTopicsEntry(name: 'old topic')]);
++    check(find.text('old topic')).findsOne();
++    connection.prepare(json: GetChannelTopicsResult(
++      topics: [eg.getChannelTopicsEntry(name: 'new topic')]).toJson());
++    await store.updateChannel(channel.streamId, ChannelPropertyName.inviteOnly, true);
++    await tester.pump();
++    await tester.pump(Duration.zero);
++    await tester.pump();
++    check(find.text('old topic')).findsNothing();
++    check(find.text('new topic')).findsOne();
++    check(connection.takeRequests()).length.equals(1);
++  });
++
+   testWidgets("don't fetch again when navigating away and back", (tester) async {
+     addTearDown(testBinding.reset);
+     await testBinding.globalStore.add(eg.selfAccount, eg.initialSnapshot());
