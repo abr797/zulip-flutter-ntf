@@ -12,7 +12,8 @@ void main() {
     final first = eg.user(userId: 101, deliveryEmail: 'qa-first@example.invalid', fullName: 'QA First');
     final second = eg.user(userId: 102, deliveryEmail: 'qa-second@example.invalid', fullName: 'QA Second');
     final other = eg.user(userId: 103, deliveryEmail: 'qa-other@example.invalid', fullName: 'QA Sender');
-    final channel = eg.stream(streamId: 42, name: 'qa-channel', firstMessageId: 201);
+    final channel = eg.stream(streamId: 42, name: 'qa-channel', firstMessageId: 201,
+      canSendMessageGroup: eg.groupSetting(members: [first.userId, second.userId]));
     final accounts = [first, second].map((self) {
       final realm = Uri.parse(self.userId == 101 ? 'https://127.0.0.1:18765' : 'https://127.0.0.1:18768');
       final bot = eg.user(userId: self.userId == 101 ? 77 : 88,
@@ -54,6 +55,12 @@ void main() {
       }
       final parsed = InitialSnapshot.fromJson(register);
       expect(parsed.subscriptions.single.color, snapshot.subscriptions.single.color);
+      // Explicitly assert both synthetic identities are allowed to post.
+      // eg.stream otherwise defaults to the unrelated eg.selfUser fixture.
+      final posting = parsed.subscriptions.single.canSendMessageGroup as GroupSettingValueNameless;
+      expect(posting.directMembers, unorderedEquals([first.userId, second.userId]));
+      expect(posting.directSubgroups, isEmpty);
+      expect(parsed.streams.single.canSendMessageGroup!.toJson(), posting.toJson());
       expect(parsed.recentPrivateConversations.first.userIds, [other.userId]);
       expect(parsed.recentPrivateConversations.first.maxMessageId, dm.id);
       expect(parsed.recentPrivateConversations.last.maxMessageId, group.id);

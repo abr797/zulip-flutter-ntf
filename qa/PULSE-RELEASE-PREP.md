@@ -224,3 +224,51 @@ Keep the exact #26 digest rule rather than introducing a third reuse path:
 the next candidate may differ, and generic observation diagnostics changed
 for all UX cases. No product code, workflow, signing, source pin, or release
 changes. Android retest is mandatory; #28 is not PARK acceptance.
+
+## Repeat after run #29 incorrect channel posting fixture and transient copy confirmation
+
+Run #29 (52591012293) passed all fresh gates, Flutter 4002 PASS/14 SKIP and
+permanent signing on the unchanged exact source/tree. Signed candidate SHA-256
+`c1c442f70838002fddd53bd882988ed50ef3ddb845329cf244597f43dd47a16e` differs
+from #26. SEARCH-02/NAV-04 navigation and NAV-03 DM pins PASS. Message actions
+observed the pin header, restart/isolation, numeric anchor, cancellation and
+explicit authenticated DM forwarding/event acknowledgement; FAIL selecting
+qa-channel. Notifications observed selected-account disconnect/reconnect,
+actual local test and real priority 3/2 delivery, live scoped channel states
+and a valid on-screen report; FAIL waiting for "Report copied". The remaining
+17 mandatory cases deferred, 12 historical NOT RUN, no final all-gates digest
+step or publication. OS category setting selection was not reached this run.
+
+Confirmed fixture defect: the exported channel had a nameless posting group
+containing the unrelated default eg.selfUser, not synthetic accounts 101/102.
+The actual pinned Flutter forwarding list correctly filters channels the
+selected user cannot post to. Added exporter assertions against the parsed
+stream and subscription permissions: RED reproduced wrong member; GREEN with
+the two explicit synthetic members. Actual pinned widget probe using original
+and corrected exported snapshots confirms old target hidden, corrected target
+visible with actionable label `qa-channel\n1`, tap selects channel 42. Do not
+bypass the product permission check or alter production access. Keep the exact
+channel selection, assert the specific topic dialog, explicit composer/send
+and authenticated wire/acknowledgement outcomes.
+
+Pinned diagnostics widget probe: the real Copy report action shows "Report
+copied", then after six seconds the transient Snackbar disappears while the
+report and captured complete clipboard value remain unchanged. Mandatory
+Android evidence is an actual user tap on the unique enabled copy button
+with an allowlisted report, refreshed valid full report and actual normal
+Paste toolbar result equal to its entire LF-removed projection; the transient
+feedback is observational only, any visible explicit error fails. Preserve
+redaction canaries, clear the local search field, no direct clipboard APIs,
+untrusted values or new logging. Each workflow launches a fresh disposable
+emulator; no earlier case copies a diagnostics report. Test fixtures cover
+missing transient feedback, fresh report vs stale/truncated paste, explicit
+error and absent/ambiguous disabled copy action. No change to product code.
+Actual Android retest is mandatory; the exact reason for the missing snackbar
+on #29 remains unconfirmed on the device.
+
+Because the shared synthetic fixture changed, #26's prior regression evidence
+cannot substitute for the complete current fixture matrix even if the APK
+digest matches. Require all 21 cases fresh, four UX first and 17 deferred
+unless all four PASS, retaining exact APK integrity/signature enforcement.
+The scope, public dependency caches, source/tree pins, signing, no-upload
+and release restrictions remain unchanged. No new APK build by Developer.

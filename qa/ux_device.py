@@ -497,8 +497,8 @@ class DeviceUx:
         self.pin_header('QA channel 102')
         self.forward_picker()
         self.click('Channels',clickable=True)
-        self.click('qa-channel')
-        self.contains('Choose topic')
+        self.click('qa-channel',clickable=True)
+        self.contains('Choose topic — #qa-channel')
         self.enter('qa-forward')
         self.click('Choose topic',clickable=True)
         self.contains('```quote')
@@ -608,6 +608,35 @@ class DeviceUx:
             print('OS category screen observation diagnostic:',diagnostic,flush=True)
             raise
 
+    def copy_diagnostic_report(self,forbidden):
+        def read_report():
+            nodes=[n for n in self.nodes() if n.get('package')==APP]
+            if any('Could not copy report' in self.label(n) for n in nodes):
+                raise RuntimeError('UI reported diagnostic copy failure')
+            values={value.strip() for n in nodes for field in ('text','content-desc')
+                    if exact_report(value:=n.get(field,''),forbidden)}
+            buttons=[n for n in nodes if self.label(n)=='Copy report' and self.bounds(n)
+                     and n.get('clickable')=='true']
+            if len(values)!=1 or len(buttons)!=1 or buttons[0].get('enabled')!='true':
+                return None
+            confirmed=any('Report copied' in self.label(n) for n in nodes)
+            return next(iter(values)),buttons[0],confirmed
+        _,button,_=wait_until(read_report,'full allowlisted report and unique enabled Copy report')
+        self.tap(button)
+        copied,_,confirmed=wait_until(read_report,'refreshed full copied report and enabled action')
+        # The short Snackbar can expire before UIAutomator obtains an idle
+        # snapshot. The mandatory proof is the complete actual clipboard paste
+        # below; a visible explicit failure still fails immediately.
+        print('Copy confirmation visible in refreshed snapshot:',confirmed,flush=True)
+        self.back(); self.back()
+        # Paste only into the local name search; never send a report.
+        self.open_channels()
+        self.paste_report(copied,forbidden)
+        print('Observed complete projected clipboard report in local search',flush=True)
+        self.click('Clear',clickable=True)
+        self.input_field('Find channels and topics',expected_value='')
+        self.hide_keyboard()
+
     def notifications(self):
         self.settings()
         self.contains('Connected')
@@ -666,26 +695,7 @@ class DeviceUx:
         forbidden=[*audit['topics'],*audit['endpoints'],*audit['credentials'],*audit['clicks'],
                    *audit['previews'],*[a['login']['email'] for a in self.accounts]]
         if not audit['clicks'] or not audit['previews']: raise RuntimeError('Diagnostic redaction canaries missing')
-        def read_report():
-            values=set()
-            for node in self.nodes():
-                if node.get('package')!=APP: continue
-                for field in ('text','content-desc'):
-                    value=node.get(field,'')
-                    if exact_report(value,forbidden): values.add(value.strip())
-            return next(iter(values)) if len(values)==1 else None
-        wait_until(read_report,'full allowlisted diagnostic report')
-        self.click('Copy report',clickable=True)
-        self.contains('Report copied')
-        copied=wait_until(read_report,'refreshed full copied report')
-        self.back(); self.back()
-        # Paste only into the local name search; never send a report.
-        self.open_channels()
-        self.paste_report(copied,forbidden)
-        print('Observed complete projected clipboard report in local search',flush=True)
-        self.click('Clear',clickable=True)
-        self.input_field('Find channels and topics',expected_value='')
-        self.hide_keyboard()
+        self.copy_diagnostic_report(forbidden)
         self.settings()
         self.click('Notification sound',clickable=True)
         for label in ('Minimum priority','Low priority','Default priority','High priority','Maximum priority'):

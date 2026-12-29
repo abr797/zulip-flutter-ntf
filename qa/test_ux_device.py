@@ -178,6 +178,61 @@ class UxDeviceTest(unittest.TestCase):
             device.paste_report('secret\ncanary',['secretcanary'])
         self.assertEqual(taps,[])
 
+    def test_diagnostic_copy_uses_actual_paste_even_if_snackbar_expires(self):
+        report='\n'.join(['pulse 30.0.276','Connection: Connected','Subscription configured: Yes',
+            'Android notification permission: Yes','Message notification categories (app-wide):',
+            'Minimum: Not yet created','Low: Enabled','Default: Enabled','High: Not yet created',
+            'Maximum: Not yet created','Power saver: No','Exempt from battery optimizations: No',
+            'Background restricted: No','Observations in current worker (UTC):',
+            'Last connection: 2026-12-29T12:00:00.000Z','Last accepted event (not display): Unknown',
+            'Last error category: Unknown','Local test (current session): Submitted to Android'])
+        for defect in ('none','snackbar-visible','refreshed-report','stale-paste','truncated-paste','copy-error','disabled-copy','duplicate-copy','absent-copy'):
+            with self.subTest(defect=defect):
+                diagnostics=Element('hierarchy')
+                report_node=SubElement(diagnostics,'node',{'package':APP,'text':report,
+                    'bounds':'[12,100][1068,1400]'})
+                refreshed=report.replace('12:00:00.000Z','12:00:01.000Z')
+                attrs={'package':APP,'text':'Copy report','clickable':'true','enabled':'true',
+                    'bounds':'[12,1450][500,1520]'}
+                copy=SubElement(diagnostics,'node',attrs)
+                if defect=='disabled-copy': copy.set('enabled','false')
+                if defect=='duplicate-copy': SubElement(diagnostics,'node',attrs)
+                if defect=='absent-copy': diagnostics.remove(copy)
+                search,_,_,_,field=self.channel_screen()
+                paste=SubElement(search,'node',{'package':APP,'text':'Paste','clickable':'true',
+                    'enabled':'true','bounds':'[20,200][200,260]'})
+                clear=SubElement(search,'node',{'package':APP,'text':'Clear','clickable':'true',
+                    'enabled':'true','bounds':'[800,150][1000,220]'})
+                device,taps=self.device(diagnostics)
+                def open_channels():
+                    device.nodes=lambda:list(search.iter('node'))
+                def tap(n):
+                    taps.append(n)
+                    if n is copy and defect in ('snackbar-visible','copy-error'):
+                        SubElement(diagnostics,'node',{'package':APP,
+                            'text':'Report copied' if defect=='snackbar-visible' else 'Could not copy report',
+                            'bounds':'[12,1600][1068,1680]'})
+                    if n is copy and defect in ('refreshed-report','stale-paste'):
+                        report_node.set('text',refreshed)
+                    if n is field: field.set('focused','true')
+                    if n is paste:
+                        projected=(refreshed if defect=='refreshed-report' else report).replace('\n','')
+                        field.set('text',projected[:-1] if defect=='truncated-paste' else projected)
+                    if n is clear: field.set('text','')
+                device.open_channels=open_channels
+                device.tap=tap
+                device.adb=lambda *args: ''
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    if defect in ('none','snackbar-visible','refreshed-report'):
+                        device.copy_diagnostic_report(['canary-secret'])
+                        self.assertEqual(taps,[copy,field,paste,clear])
+                        self.assertEqual(field.get('text'),'')
+                    else:
+                        with self.assertRaises(RuntimeError): device.copy_diagnostic_report(['canary-secret'])
+                        self.assertNotIn(clear,taps)
+                        if defect in ('disabled-copy','duplicate-copy','absent-copy'): self.assertEqual(taps,[])
+                        if defect=='copy-error': self.assertEqual(taps,[copy])
+
     def test_channel_marker_can_be_reached_by_bounded_user_scroll(self):
         root=Element('hierarchy')
         viewport=SubElement(root,'node',{'package':APP,'scrollable':'true',
