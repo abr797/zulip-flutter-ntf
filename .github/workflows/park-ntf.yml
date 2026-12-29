@@ -255,8 +255,23 @@ jobs:
         timeout-minutes: 165
         run: |
           set -euo pipefail
-          unset QA_SELECTED_SUITES
-          bash "$RUNNER_TEMP/ntf/qa/native_device.sh" "$RUNNER_TEMP/main-exact/.workspace/runner-qa" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter"
+          unset QA_SELECTED_SUITES QA_REQUIRE_UX_FIRST
+          run="$RUNNER_TEMP/main-exact/.workspace/runner-qa"
+          apk="$run/zulip/build/app/outputs/flutter-apk/app-release.apk"
+          digest="$(cat "$run/configured-apk.sha256")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$digest"
+          # Run 26 independently proved the other 17 mandatory cases on this
+          # byte-identical signed APK. If bytes differ, the 17 need fresh proof,
+          # but only after all four failed UX packages have actually passed.
+          if [[ "$digest" == '4a053a9a120b789b8f97afb1e6d3247d982bd5f6c5370b2d32dd33e5ddc30222' ]]; then
+            export QA_SELECTED_SUITES='ux-navigation ux-dm-pins ux-message-actions ux-notifications'
+            echo 'Exact digest matches run 26; rerun four UX failures only; 17 same-APK PASS remain in run 26.'
+          else
+            export QA_REQUIRE_UX_FIRST=true
+            echo 'APK digest differs from run 26; full matrix, with 17 regressions deferred until all four UX pass.'
+          fi
+          bash "$RUNNER_TEMP/ntf/qa/native_device.sh" "$run" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter"
       - name: Record exact signed candidate digest (no artifact upload or release)
         shell: bash
         run: |
@@ -268,4 +283,9 @@ jobs:
           test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$digest"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$run/final-apksigner.txt"
           grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/final-apksigner.txt"
-          echo "Selected PRODUCT-02 UI, notification and upgrade synthetic gates passed for source $QA_EXPECTED_MAIN, tree $QA_EXPECTED_TREE, APK $digest; external FCM/SSO, Owner device, physical sound/DND, external native instrumentation, remaining historical cases NOT RUN. See per-case statuses. No upload or publication." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$digest" == '4a053a9a120b789b8f97afb1e6d3247d982bd5f6c5370b2d32dd33e5ddc30222' ]]; then
+            evidence='4 UX suites PASS this run; 17 mandatory regression suites PASS on identical APK in run 26'
+          else
+            evidence='All 21 mandatory suites PASS this run'
+          fi
+          echo "$evidence for source $QA_EXPECTED_MAIN, tree $QA_EXPECTED_TREE, APK $digest; external FCM/SSO, Owner device, physical sound/DND, external native instrumentation, remaining historical cases NOT RUN. See per-case statuses and run 26. No upload or publication." >> "$GITHUB_STEP_SUMMARY"

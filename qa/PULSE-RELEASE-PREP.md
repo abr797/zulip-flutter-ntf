@@ -145,3 +145,25 @@ The prior exact reviewed device matrix, caches, signing identity, version
 275→276 and non-publication restrictions are unchanged. Fresh gate failures
 report rule IDs and file/line from the SARIF when available, never upload it.
 No APK/signing/device execution unless all mandatory fresh gates pass.
+
+## Repeat after run #26 UX locator failures (2026-12-29)
+
+Exact source/derived tree remain `59b080325ed2b6c6cdfe2df72185d91e0bfd57ae` /
+`7588542a7f4f4ed732801381e23a394ad17db2ed`. Run #26 completed all fresh
+gates and permanent signing; SHA-256 `4a053a9a120b789b8f97afb1e6d3247d982bd5f6c5370b2d32dd33e5ddc30222`.
+Seventeen mandatory regression cases (including reinstall/real upgrade) PASS;
+four UX suites failed at the same Channels search edit-field observation.
+The exact Flutter widget semantics probe shows selected Channels tab,
+home-page-title/content IDs and one text field with name label, empty value;
+pinned Android engine uses setText(value) and setHintText(label/hint), which
+UIAutomator may omit. This explains the symptom, but actual Android cause
+still needs the retest. Use a scoped unique in-panel enabled non-password
+EditText, not broad label guessing. Preserve all goal assertions. On failure,
+only structural counts/flags are logged, no raw UI text/dumps.
+
+The next exact signed candidate is separately integrity-checked; if its digest
+equals run #26, execute the four failed UX suites only and retain the seventeen
+prior PASS on identical bytes. Otherwise require all 21 cases on the new
+candidate and defer the 17 regression cases unless all four UX checks pass.
+No change to the app source, signer, application ID, release gates, caches,
+or upload/publication. No APK reuse from inaccessible runner storage.

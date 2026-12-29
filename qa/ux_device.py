@@ -116,12 +116,42 @@ class DeviceUx:
         self.click(text,clickable=True,bottom=True)
 
     def input_field(self,text=None):
+        channel_search=text=='Find channels and topics'
+        diagnostic={}
         def read():
-            fields=[n for n in self.nodes() if n.get('package')==APP
-                and n.get('class')=='android.widget.EditText' and self.bounds(n)]
+            app=[n for n in self.nodes() if n.get('package')==APP and self.bounds(n)]
+            fields=[n for n in app if n.get('class')=='android.widget.EditText']
+            if channel_search:
+                # The actual Flutter text field exposes its name as an Android
+                # accessibility hint; UIAutomator can omit that hint from XML.
+                # Require the selected tab, exact named title and identified
+                # panel before accepting its sole visible, enabled edit field.
+                titles=[n for n in app if n.get('resource-id')=='home-page-title'
+                        and self.label(n)=='Channels']
+                tabs=[n for n in app if n.get('selected')=='true'
+                      and n.get('clickable')=='true' and self.label(n)=='Channels']
+                panels=[n for n in app if n.get('resource-id')=='home-page-content']
+                diagnostic.clear()
+                diagnostic.update(titles=len(titles), tabs=len(tabs),
+                                  panels=len(panels), edits=len(fields))
+                if not (len(titles)==len(tabs)==len(panels)==len(fields)==1):
+                    return None
+                field=fields[0]
+                inside=any(n is field for n in panels[0].iter('node'))
+                enabled=field.get('enabled')=='true'
+                non_password=field.get('password')!='true'
+                diagnostic.update(inside_panel=inside, enabled=enabled,
+                                  non_password=non_password)
+                return field if inside and enabled and non_password else None
             if text is not None: fields=[n for n in fields if text in self.label(n)]
             return fields[0] if len(fields)==1 else None
-        return wait_until(read,'unique editable field')
+        try:
+            return wait_until(read,'unique editable field')
+        except RuntimeError:
+            if channel_search:
+                # Only structural counts/flags, never field values or UI trees.
+                print('Channels search locator diagnostic:',diagnostic,flush=True)
+            raise
 
     def enter(self,text,*,hint=None):
         self.tap(self.input_field(hint))

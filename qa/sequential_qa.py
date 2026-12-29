@@ -26,6 +26,8 @@ DEFAULT_SUITES = (*UX_SUITES, 'reinstall','positive-channel','positive-dm','posi
                   'logout','recovery','permission','dedup','audit','cold-fcm',
                   'negative-wrong-account','negative-deleted','negative-inaccessible')
 DEFAULT_REQUIREMENTS = {}
+# Opt-in only for an exact retry after previous independent regression PASS.
+UX_FIRST_REQUIREMENTS = {name: UX_SUITES for name in DEFAULT_SUITES if name not in UX_SUITES}
 APP = 'io.github.abr797.pulse'
 INITIAL_CHOOSER_BLOCKED = 4
 
@@ -98,10 +100,14 @@ def main():
     parser.add_argument('bridge_python',type=Path)
     parser.add_argument('serial')
     parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
+    parser.add_argument('--require-ux-first',action='store_true',
+                        help='On a byte-different retry, defer regressions until all UX pass')
     parser.add_argument('--budget-seconds',type=int,default=4800)
     args=parser.parse_args()
     selected=args.suites or DEFAULT_SUITES
-    requirements=DEFAULT_REQUIREMENTS if args.suites is None else {}
+    if args.require_ux_first and args.suites is not None:
+        parser.error('UX-first gate requires the full default matrix')
+    requirements=UX_FIRST_REQUIREMENTS if args.require_ux_first else DEFAULT_REQUIREMENTS if args.suites is None else {}
     if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
     apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'

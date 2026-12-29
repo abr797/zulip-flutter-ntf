@@ -144,4 +144,8 @@ if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
   read -r -a selected <<< "$QA_SELECTED_SUITES"
   suite_args=(--suites "${selected[@]}")
 fi
+if [[ "${QA_REQUIRE_UX_FIRST:-false}" == true ]]; then
+  [[ -z "${QA_SELECTED_SUITES:-}" ]]
+  suite_args+=(--require-ux-first)
+fi
 python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${suite_args[@]}"

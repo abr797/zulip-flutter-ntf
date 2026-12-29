@@ -41,6 +41,15 @@ class ParkUxPreflightTest(unittest.TestCase):
         self.assertLess(WORKFLOW.index("Report all release lint errors"),
                         WORKFLOW.index("One exact permanent-signed release candidate"))
 
+    def test_repeat_scope_requires_byte_identical_candidate_or_fresh_matrix(self):
+        digest='4a053a9a120b789b8f97afb1e6d3247d982bd5f6c5370b2d32dd33e5ddc30222'
+        self.assertIn(f"if [[ \"$digest\" == '{digest}' ]]; then",WORKFLOW)
+        self.assertIn("test \"$(sha256sum \"$apk\" | cut -d' ' -f1)\" = \"$digest\"",WORKFLOW)
+        self.assertIn("export QA_SELECTED_SUITES='ux-navigation ux-dm-pins ux-message-actions ux-notifications'",WORKFLOW)
+        self.assertIn('export QA_REQUIRE_UX_FIRST=true',WORKFLOW)
+        self.assertIn('4 UX suites PASS this run; 17 mandatory regression suites PASS on identical APK in run 26',WORKFLOW)
+        self.assertIn('All 21 mandatory suites PASS this run',WORKFLOW)
+
     def test_verified_monotonic_upgrade_and_identity(self):
         self.assertIn('d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d', WORKFLOW)
         self.assertIn("name='io.github.abr797.pulse' versionCode='275'", WORKFLOW)

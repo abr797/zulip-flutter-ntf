@@ -1,8 +1,9 @@
 """Regression fixtures for the public UI and synthetic wire boundaries."""
 import unittest
+from unittest.mock import patch
 from xml.etree.ElementTree import Element, SubElement
 
-from ux_device import exact_notice_row, exact_report, channel_importance, wait_until
+from ux_device import APP, DeviceUx, exact_notice_row, exact_report, channel_importance, wait_until
 from ux_fixture import channel_topics, requested_message, forward_destination
 
 
@@ -15,6 +16,66 @@ class UxDeviceTest(unittest.TestCase):
             SubElement(row, 'node', {'package':'com.android.systemui',
                 'text':value,'bounds':'[1,1][200,40]'})
         return row
+
+    def channel_screen(self):
+        # Actual Flutter semantics probe of the pinned Channels screen supplies
+        # title/panel identifiers, selected tab and a single unlabeled EditText.
+        # API33 UIAutomator may omit the separate accessibility hint.
+        root=Element('hierarchy')
+        def node(parent, **attrs):
+            return SubElement(parent,'node',dict({'package':APP,
+                'bounds':'[0,0][300,100]','enabled':'true'},**attrs))
+        title=node(root,**{'resource-id':'home-page-title','content-desc':'Channels'})
+        tab=node(root,**{'content-desc':'Channels','selected':'true','clickable':'true',
+                         'bounds':'[0,1800][300,1920]'})
+        panel=node(root,**{'resource-id':'home-page-content',
+                           'bounds':'[0,100][1080,1800]'})
+        field=node(panel,**{'class':'android.widget.EditText','password':'false',
+                           'bounds':'[12,110][1068,170]','text':''})
+        return root,title,tab,panel,field
+
+    def device(self, root):
+        def label(n):
+            return ' '.join(n.get(k,'') for k in ('text','content-desc','hint')).strip()
+        taps=[]
+        api={'adb':lambda *args:'Physical size: 1080x1920',
+             'nodes':lambda:list(root.iter('node')),'label':label,
+             'tap':taps.append,'APP':APP}
+        return DeviceUx(api,None,None,[],None,None,None),taps
+
+    @staticmethod
+    def immediate_poll(read, description, *args, **kwargs):
+        result=read()
+        if result is None: raise RuntimeError('Not observed: '+description)
+        return result
+
+    def test_channel_search_field_when_uiautomator_omits_hint(self):
+        root,title,tab,panel,field=self.channel_screen()
+        device,taps=self.device(root)
+        with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+            device.open_channels()
+            self.assertIs(device.input_field('Find channels and topics'),field)
+        self.assertEqual(taps,[tab])
+
+    def test_channel_search_rejects_wrong_page_ambiguous_disabled_and_password_fields(self):
+        for defect in ('title','tab','panel','duplicate','disabled','password','outside'):
+            with self.subTest(defect=defect):
+                root,title,tab,panel,field=self.channel_screen()
+                if defect=='title': title.set('content-desc','Inbox')
+                elif defect=='tab': tab.set('selected','false')
+                elif defect=='panel': panel.set('resource-id','other')
+                elif defect=='duplicate': SubElement(panel,'node',dict(field.attrib))
+                elif defect=='disabled': field.set('enabled','false')
+                elif defect=='password': field.set('password','true')
+                elif defect=='outside': panel.remove(field); root.append(field)
+                # Even a matching hint cannot bypass confirmation of the correct
+                # screen, editable state and unique in-panel field.
+                field.set('hint','Find channels and topics')
+                device,taps=self.device(root)
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    with self.assertRaises(RuntimeError):
+                        device.input_field('Find channels and topics')
+                self.assertEqual(taps,[])
 
     def test_title_and_state_must_belong_to_same_leaf_notification(self):
         title='pulse notification service'
