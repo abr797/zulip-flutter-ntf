@@ -210,6 +210,38 @@ index 1d0ffb84083f498768dd0792ed856d6032347002..0880d75311c69bb66075a296e366af5c
    NotificationService.instance.start();
    ShareService.start();
  }
+diff --git a/lib/model/autocomplete.dart b/lib/model/autocomplete.dart
+index 10e8b171542e602bd01d2260de8edc983260940b..3c178b966fb3839f26833bacf0df8cd06cd92040 100644
+--- a/lib/model/autocomplete.dart
++++ b/lib/model/autocomplete.dart
+@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
+ import 'package:flutter/services.dart';
+ import 'package:unorm_dart/unorm_dart.dart' as unorm;
+ 
++import '../api/exception.dart';
+ import '../api/model/events.dart';
+ import '../api/model/model.dart';
+ import '../generated/l10n/zulip_localizations.dart';
+@@ -1258,10 +1259,15 @@ class TopicAutocompleteView extends AutocompleteView<TopicAutocompleteQuery, Top
+   /// are fetched it restarts search to refresh UI showing the newly
+   /// fetched topics.
+   Future<void> _fetch() async {
+-    // TODO: handle fetch failure
+-    final result = await store.topics.getChannelTopics(channelId);
+-    if (_disposed) return;
+-    _topics = result.map((e) => e.name);
++    try {
++      final result = await store.topics.getChannelTopics(channelId);
++      if (_disposed) return;
++      _topics = result.map((e) => e.name);
++    } on ApiRequestException {
++      // Autocomplete is optional. Leave manual topic entry usable when
++      // topic suggestions cannot be fetched.
++      return;
++    }
+     return _startSearch();
+   }
+ 
 diff --git a/lib/model/binding.dart b/lib/model/binding.dart
 index fd5ac388a008134921495a0dfbceee73a2409d5e..1c75637c55a199d2783ab7ac13fe9720e87a2ad4 100644
 --- a/lib/model/binding.dart
@@ -1165,7 +1197,7 @@ index 516f4568440a15b851507ef20c60204bc9aef5e6..8ffa396ec1a0409d4c2a0e1bf1fe7abb
      final plaintext = await PushKeyStore.decryptNotification(
        pushKey.pushKey, encryptedData);
 diff --git a/lib/widgets/action_sheet.dart b/lib/widgets/action_sheet.dart
-index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bbb4b8271e 100644
+index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a37349751 100644
 --- a/lib/widgets/action_sheet.dart
 +++ b/lib/widgets/action_sheet.dart
 @@ -14,6 +14,8 @@ import '../api/route/messages.dart';
@@ -1177,7 +1209,15 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bb
  import '../model/emoji.dart';
  import '../model/internal_link.dart';
  import '../model/narrow.dart';
-@@ -765,6 +767,7 @@ void showTopicActionSheet(BuildContext context, {
+@@ -28,6 +30,7 @@ import 'emoji_reaction.dart';
+ import 'icons.dart';
+ import 'inset_shadow.dart';
+ import 'message_list.dart';
++import 'share.dart';
+ import 'page.dart';
+ import 'profile.dart';
+ import 'read_receipts.dart';
+@@ -765,6 +768,7 @@ void showTopicActionSheet(BuildContext context, {
    required int channelId,
    required TopicName topic,
    required int? someMessageIdInTopic,
@@ -1185,7 +1225,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bb
  }) {
    final pageContext = PageRoot.contextOf(context);
  
-@@ -772,6 +775,11 @@ void showTopicActionSheet(BuildContext context, {
+@@ -772,6 +776,11 @@ void showTopicActionSheet(BuildContext context, {
    final subscription = store.subscriptions[channelId];
  
    final optionButtons = <ActionSheetMenuItemButton>[];
@@ -1197,7 +1237,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bb
  
    final visibilityOptions = <UserTopicVisibilityPolicy>[];
    final visibilityPolicy = store.topicVisibilityPolicy(channelId, topic);
-@@ -858,6 +866,49 @@ void showTopicActionSheet(BuildContext context, {
+@@ -858,6 +867,49 @@ void showTopicActionSheet(BuildContext context, {
      buttonSections: [optionButtons]);
  }
  
@@ -1247,7 +1287,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bb
  class UserTopicUpdateButton extends ActionSheetMenuItemButton {
    const UserTopicUpdateButton({
      super.key,
-@@ -1103,7 +1154,7 @@ class CopyTopicLinkButton extends ActionSheetMenuItemButton {
+@@ -1103,7 +1155,7 @@ class CopyTopicLinkButton extends ActionSheetMenuItemButton {
  /// Show a sheet of actions you can take on a DM conversation.
  ///
  /// Needs a [PageRoot] ancestor.
@@ -1256,7 +1296,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bb
    final pageContext = PageRoot.contextOf(context);
    final zulipLocalizations = ZulipLocalizations.of(context);
    final store = PerAccountStoreWidget.of(pageContext);
-@@ -1124,6 +1175,10 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
+@@ -1124,6 +1176,10 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
  
        if (unreadCount > 0)
          MarkDmConversationAsReadButton(pageContext: pageContext, narrow: narrow),
@@ -1267,7 +1307,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bb
      ],
  
      // TODO(#2113) Mute/unmute button
-@@ -1157,6 +1212,41 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
+@@ -1157,6 +1213,41 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
      buttonSections: buttonSections);
  }
  
@@ -1309,6 +1349,100 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bb
  class ViewProfileButton extends ActionSheetMenuItemButton {
    const ViewProfileButton({
      super.key,
+@@ -1247,6 +1338,7 @@ void showMessageActionSheet({required BuildContext context, required Message mes
+       StarButton(message: message, pageContext: pageContext),
+       if (isComposeBoxOffered)
+         QuoteAndReplyButton(message: message, pageContext: pageContext),
++      ForwardMessageButton(message: message, pageContext: pageContext),
+       if (isMessageRead)
+         MarkAsUnreadButton(message: message, pageContext: pageContext),
+       if (isSenderMuted)
+@@ -1620,6 +1712,19 @@ class QuoteAndReplyButton extends MessageActionSheetMenuItemButton {
+   }
+ }
+ 
++class ForwardMessageButton extends MessageActionSheetMenuItemButton {
++  ForwardMessageButton({super.key, required super.message, required super.pageContext});
++
++  @override IconData get icon => Icons.forward_outlined;
++
++  @override
++  String label(ZulipLocalizations l10n) => l10n.localeName.startsWith('ru')
++    ? 'Переслать сообщение' : 'Forward message';
++
++  @override void onPressed() => ShareSheet.showForward(
++    pageContext: pageContext, messageId: message.id);
++}
++
+ class MarkAsUnreadButton extends MessageActionSheetMenuItemButton {
+   MarkAsUnreadButton({super.key, required super.message, required super.pageContext});
+ 
+diff --git a/lib/widgets/actions.dart b/lib/widgets/actions.dart
+index 367b0fe48d6034d12ba44400784a00f06fb9e6b9..bb00099eb493de4092a4bcb509c443b9dfd3ff6f 100644
+--- a/lib/widgets/actions.dart
++++ b/lib/widgets/actions.dart
+@@ -232,6 +232,16 @@ abstract final class ZulipAction {
+     required BuildContext context,
+     required int messageId,
+     required String errorDialogTitle,
++  }) async => (await fetchRawMessageWithFeedback(context: context,
++    messageId: messageId, errorDialogTitle: errorDialogTitle))?.content;
++
++  /// Like [fetchRawContentWithFeedback], with current sender and conversation
++  /// metadata as well as raw Markdown (e.g. for forwarding a moved message).
++  static Future<Message?> fetchRawMessageWithFeedback({
++    required BuildContext context,
++    required int messageId,
++    required String errorDialogTitle,
++    bool Function()? stillRelevant,
+   }) async {
+     Message? fetchedMessage;
+     String? errorMessage;
+@@ -262,7 +272,7 @@ abstract final class ZulipAction {
+       }
+     }
+ 
+-    if (!context.mounted) return null;
++    if (!context.mounted || stillRelevant?.call() == false) return null;
+ 
+     if (fetchedMessage == null) {
+       assert(errorMessage != null);
+@@ -273,7 +283,7 @@ abstract final class ZulipAction {
+         title: errorDialogTitle, message: errorMessage);
+     }
+ 
+-    return fetchedMessage?.content;
++    return fetchedMessage;
+   }
+ 
+   /// Adds or removes a reaction on the message corresponding to
+diff --git a/lib/widgets/compose_box.dart b/lib/widgets/compose_box.dart
+index dfaa0e1031dcfdc351f9d5947df0668ff0117fa0..b33a029807640c67e0a25450696351383ddef046 100644
+--- a/lib/widgets/compose_box.dart
++++ b/lib/widgets/compose_box.dart
+@@ -2037,10 +2037,11 @@ class _EditMessageBannerTrailing extends StatelessWidget {
+ /// The content is constrained horizontally by the "safe area"
+ /// between the device insets and by [MessageListPage.maxContentWidth].
+ class ComposeBox extends StatefulWidget {
+-  ComposeBox({super.key, required this.narrow})
++  ComposeBox({super.key, required this.narrow, this.initialContent})
+     : assert(ComposeBox.hasComposeBox(narrow));
+ 
+   final Narrow narrow;
++  final String? initialContent;
+ 
+   static bool hasComposeBox(Narrow narrow) {
+     switch (narrow) {
+@@ -2264,6 +2265,9 @@ class _ComposeBoxState extends State<ComposeBox> with PerAccountStoreAwareStateM
+     switch (controller) {
+       case null:
+         _setNewController(newStore);
++        if (widget.initialContent case final text?) {
++          this.controller.content.text = text;
++        }
+       case StreamComposeBoxController():
+         controller.content.store = newStore;
+         controller.topic.store = newStore;
 diff --git a/lib/widgets/home.dart b/lib/widgets/home.dart
 index 4853e5690300a0171a83f4e2faa8be8b3102b98a..7d693865b4702e861060fe5bdf6731b7a3a32a24 100644
 --- a/lib/widgets/home.dart
@@ -1346,10 +1480,55 @@ index 4853e5690300a0171a83f4e2faa8be8b3102b98a..7d693865b4702e861060fe5bdf6731b7
  
      return Scaffold(
 diff --git a/lib/widgets/message_list.dart b/lib/widgets/message_list.dart
-index a0026699fbc97c63d8afb9aaac2892233fd31c12..796137568d73c50ef17bd17cc9575e9c34f9a3c5 100644
+index a0026699fbc97c63d8afb9aaac2892233fd31c12..7eaa9d9a7f417b608fd41381a7279b5cdda42882 100644
 --- a/lib/widgets/message_list.dart
 +++ b/lib/widgets/message_list.dart
-@@ -1121,6 +1121,9 @@ class _MessageListState extends State<MessageList> with PerAccountStoreAwareStat
+@@ -182,6 +182,7 @@ class MessageListPage extends StatefulWidget {
+     super.key,
+     required this.initNarrow,
+     this.initAnchorMessageId,
++    this.initialComposeText,
+   });
+ 
+   /// The maximum width for the messages
+@@ -203,6 +204,7 @@ class MessageListPage extends StatefulWidget {
+     GlobalKey<MessageListPageState>? key,
+     required Narrow narrow,
+     int? initAnchorMessageId,
++    String? initialComposeText,
+   }) {
+     return MaterialAccountWidgetRoute(
+       accountId: accountId,
+@@ -210,7 +212,8 @@ class MessageListPage extends StatefulWidget {
+       page: MessageListPage(
+         key: key,
+         initNarrow: narrow,
+-        initAnchorMessageId: initAnchorMessageId));
++        initAnchorMessageId: initAnchorMessageId,
++        initialComposeText: initialComposeText));
+   }
+ 
+   /// The [MessageListPageState] for the page at the given route.
+@@ -293,6 +296,8 @@ class MessageListPage extends StatefulWidget {
+ 
+   final Narrow initNarrow;
+   final int? initAnchorMessageId; // TODO(#1564) highlight target upon load
++  /// A draft to seed the new compose box once, never an implicit send.
++  final String? initialComposeText;
+ 
+   @override
+   State<MessageListPage> createState() => _MessageListPageState();
+@@ -426,7 +431,8 @@ class _MessageListPageState extends State<MessageListPage> implements MessageLis
+                   markReadOnScroll: markReadOnScroll,
+                 ))),
+             if (ComposeBox.hasComposeBox(narrow))
+-              ComposeBox(key: _composeBoxKey, narrow: narrow)
++              ComposeBox(key: _composeBoxKey, narrow: narrow,
++                initialContent: widget.initialComposeText)
+           ]);
+         }));
+ 
+@@ -1121,6 +1127,9 @@ class _MessageListState extends State<MessageList> with PerAccountStoreAwareStat
  
    @override
    Widget build(BuildContext context) {
@@ -1360,7 +1539,7 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..796137568d73c50ef17bd17cc9575e9c
  
      if (model.items.isEmpty && model.haveNewest && model.haveOldest) {
 diff --git a/lib/widgets/recent_dm_conversations.dart b/lib/widgets/recent_dm_conversations.dart
-index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d79835bad 100644
+index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..07c1b4cc4b433c1c89ca008345baa5267316fac4 100644
 --- a/lib/widgets/recent_dm_conversations.dart
 +++ b/lib/widgets/recent_dm_conversations.dart
 @@ -1,6 +1,7 @@
@@ -1418,7 +1597,15 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d
      super.dispose();
    }
  
-@@ -96,6 +106,34 @@ class _RecentDmConversationsPageBodyState extends State<RecentDmConversationsPag
+@@ -80,6 +90,7 @@ class _RecentDmConversationsPageBodyState extends State<RecentDmConversationsPag
+   }
+ 
+   void _handleDmSelectForNewDms(DmNarrow narrow) {
++    if (!mounted) return;
+     if (widget.onDmSelect case final onDmSelect?) {
+       // Pop the new-DMs action sheet.
+       Navigator.pop(context);
+@@ -96,6 +107,34 @@ class _RecentDmConversationsPageBodyState extends State<RecentDmConversationsPag
      final store = PerAccountStoreWidget.of(context);
      final zulipLocalizations = ZulipLocalizations.of(context);
      final sorted = model!.sorted;
@@ -1453,7 +1640,7 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d
  
      // This value will be zero when this page is used in the context of
      // home-page, see comment on `bottom: false` arg in use of `SafeArea`
-@@ -106,7 +144,7 @@ class _RecentDmConversationsPageBodyState extends State<RecentDmConversationsPag
+@@ -106,7 +145,7 @@ class _RecentDmConversationsPageBodyState extends State<RecentDmConversationsPag
        alignment: Alignment.bottomCenter,
        clipBehavior: Clip.none,
        children: [
@@ -1462,7 +1649,7 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d
            PageBodyEmptyContentPlaceholder(
              header: zulipLocalizations.recentDmConversationsEmptyPlaceholderHeader,
              message: zulipLocalizations.recentDmConversationsEmptyPlaceholderMessage)
-@@ -124,31 +162,24 @@ class _RecentDmConversationsPageBodyState extends State<RecentDmConversationsPag
+@@ -124,31 +163,24 @@ class _RecentDmConversationsPageBodyState extends State<RecentDmConversationsPag
              // Other *PageBody widgets don't handle this because they aren't
              // (re-)used outside the context of the home page.
              bottom: false,
@@ -1512,7 +1699,7 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d
          Positioned(
            bottom: bottomInsets + 21,
            child: _NewDmButton(onDmSelect: _handleDmSelectForNewDms)),
-@@ -162,11 +193,13 @@ class RecentDmConversationsItem extends StatelessWidget {
+@@ -162,11 +194,13 @@ class RecentDmConversationsItem extends StatelessWidget {
      required this.narrow,
      required this.unreadCount,
      required this.onDmSelect,
@@ -1526,7 +1713,7 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d
  
    @override
    Widget build(BuildContext context) {
-@@ -199,7 +232,7 @@ class RecentDmConversationsItem extends StatelessWidget {
+@@ -199,7 +233,7 @@ class RecentDmConversationsItem extends StatelessWidget {
        color: backgroundColor,
        child: InkWell(
          onTap: () => onDmSelect(narrow),
@@ -1535,6 +1722,114 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d
          child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 48),
            child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
              Padding(padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 0, 8),
+diff --git a/lib/widgets/share.dart b/lib/widgets/share.dart
+index 4149466243997b27bfb3e70cab1b2690dee6f2f1..9f0a16d2d622b8e9904081d13620a87e519aae1d 100644
+--- a/lib/widgets/share.dart
++++ b/lib/widgets/share.dart
+@@ -16,6 +16,7 @@ import 'action_sheet.dart';
+ import 'app.dart';
+ import 'compose_box.dart';
+ import 'dialog.dart';
++import 'forward_message.dart';
+ import 'home.dart';
+ import 'icons.dart';
+ import 'image.dart';
+@@ -122,17 +123,36 @@ class ShareSheet extends StatelessWidget {
+   const ShareSheet._({
+     required this.sharedFiles,
+     required this.sharedText,
++    this.forwarding = false,
+   });
+ 
+   final Iterable<FileToUpload>? sharedFiles;
+   final String? sharedText;
++  final bool forwarding;
+ 
+   static void show({
+     required BuildContext pageContext,
+     required int initialAccountId,
+     required Iterable<FileToUpload>? sharedFiles,
+     required String? sharedText,
+-  }) async {
++  }) {
++    _show(pageContext: pageContext, initialAccountId: initialAccountId,
++      child: ShareSheet._(sharedFiles: sharedFiles, sharedText: sharedText));
++  }
++
++  /// Forwarding stays in the source account; source text is fetched while the
++  /// cancellable sheet is open, before enabling the destination picker.
++  static void showForward({required BuildContext pageContext, required int messageId}) {
++    _show(pageContext: pageContext,
++      initialAccountId: PerAccountStoreWidget.accountIdOf(pageContext),
++      child: ForwardMessageSource(
++        messageId: messageId,
++        builder: (quote) => ShareSheet._(sharedFiles: null,
++          sharedText: quote, forwarding: true)));
++  }
++
++  static void _show({required BuildContext pageContext, required int initialAccountId,
++      required Widget child}) {
+     unawaited(showModalBottomSheet<void>(
+       context: pageContext,
+       // Clip.hardEdge looks bad; Clip.antiAliasWithSaveLayer looks pixel-perfect
+@@ -150,14 +170,31 @@ class ShareSheet extends StatelessWidget {
+           accountId: initialAccountId,
+           // PageRoot goes under PerAccountStoreWidget, so the provided context
+           // can be used for PerAccountStoreWidget.of.
+-          child: PageRoot(
+-            child: ShareSheet._(
+-              sharedFiles: sharedFiles,
+-              sharedText: sharedText)));
++          child: PageRoot(child: child));
+       }));
+   }
+ 
+-  void _handleNarrowSelect(BuildContext context, Narrow narrow) {
++  Future<void> _handleNarrowSelect(BuildContext context, Narrow narrow) async {
++    if (forwarding) {
++      if (ModalRoute.of(context)?.isCurrent != true) return;
++      if (narrow case ChannelNarrow(:final channelId)) {
++        final topic = await chooseForwardTopic(context, channelId);
++        if (topic == null || !context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
++        narrow = TopicNarrow(channelId, topic);
++      }
++      final store = PerAccountStoreWidget.of(context);
++      if (narrow is! SendableNarrow || !canForwardTo(store, narrow)) {
++        final ru = ZulipLocalizations.of(context).localeName.startsWith('ru');
++        showErrorDialog(context: context, title: ru
++          ? 'Нельзя отправить в этот чат' : 'Cannot send to this conversation');
++        return;
++      }
++      // Seed the destination's normal composer on creation, not via a
++      // best-effort post-frame write that could lose a draft during loading.
++      unawaited(Navigator.pushReplacement(context, MessageListPage.buildRoute(
++        context: context, narrow: narrow, initialComposeText: sharedText)));
++      return;
++    }
+     final messageListPageKey = GlobalKey<MessageListPageState>();
+ 
+     // Push the message list page, replacing the share page.
+@@ -204,7 +241,8 @@ class ShareSheet extends StatelessWidget {
+     final designVariables = DesignVariables.of(context);
+     final zulipLocalizations = ZulipLocalizations.of(context);
+ 
+-    final hasMultipleAccounts = globalStore.accountIds.length > 1;
++    final hasMultipleAccounts = !forwarding && globalStore.accountIds.length > 1;
++    final ru = zulipLocalizations.localeName.startsWith('ru');
+ 
+     Widget mkTabLabel({required String text, required IconData icon}) {
+       return ConstrainedBox(
+@@ -229,6 +267,10 @@ class ShareSheet extends StatelessWidget {
+     return DefaultTabController(
+       length: 2,
+       child: Column(children: [
++        if (forwarding)
++          Padding(padding: const EdgeInsets.all(12), child: Text(ru
++            ? 'Куда переслать? Содержимое исходного сообщения, в том числе из закрытых чатов, будет скопировано в черновик. Ссылки не дают дополнительных прав.'
++            : 'Forward to… The original content, including from private chats, will be copied into a draft. Links do not grant access.')),
+         Row(children: [
+           GestureDetector(
+             behavior: HitTestBehavior.opaque,
 diff --git a/lib/widgets/topic_list.dart b/lib/widgets/topic_list.dart
 index d083c726e6b89d6601fa436d96bd785ca45caacf..76779840d3610484da1d82a460b9ea16f942689f 100644
 --- a/lib/widgets/topic_list.dart
@@ -2121,6 +2416,350 @@ index fd0901387b27b90694550c6965d63d55f32e5ad0..14f48332da85d03592a2c2295ced3056
          checkNotifiedOnce();
        });
  
+diff --git a/test/widgets/action_sheet_test.dart b/test/widgets/action_sheet_test.dart
+index 87e2c1577bc9416ae498a5ff705a3cff868a5eab..da386e3aeccca1bebbea2ec69494c9392dfafbba 100644
+--- a/test/widgets/action_sheet_test.dart
++++ b/test/widgets/action_sheet_test.dart
+@@ -27,13 +27,18 @@ import 'package:zulip/widgets/button.dart';
+ import 'package:zulip/widgets/compose_box.dart';
+ import 'package:zulip/widgets/content.dart';
+ import 'package:zulip/widgets/emoji_reaction.dart';
++import 'package:zulip/widgets/forward_message.dart';
+ import 'package:zulip/widgets/home.dart';
+ import 'package:zulip/widgets/icons.dart';
++import 'package:zulip/widgets/image.dart';
+ import 'package:zulip/widgets/inbox.dart';
+ import 'package:zulip/widgets/message_list.dart';
++import 'package:zulip/widgets/new_dm_sheet.dart';
+ import 'package:share_plus_platform_interface/method_channel/method_channel_share.dart';
+ import 'package:zulip/widgets/profile.dart';
+ import 'package:zulip/widgets/read_receipts.dart';
++import 'package:zulip/widgets/recent_dm_conversations.dart';
++import 'package:zulip/widgets/share.dart';
+ import 'package:zulip/widgets/subscription_list.dart';
+ import 'package:zulip/widgets/topic_list.dart';
+ import 'package:zulip/widgets/user.dart';
+@@ -52,6 +57,7 @@ import '../test_images.dart';
+ import '../test_share_plus.dart';
+ import 'checks.dart';
+ import 'dialog_checks.dart';
++import 'finders.dart';
+ import 'test_app.dart';
+ 
+ late PerAccountStore store;
+@@ -75,6 +81,7 @@ Future<void> setupToMessageActionSheet(WidgetTester tester, {
+   bool shouldSetServerEmojiData = true,
+   bool useLegacyServerEmojiData = false,
+   Future<void> Function()? beforeLongPress,
++  List<User> initialUsers = const [],
+ }) async {
+   addTearDown(testBinding.reset);
+   // TODO(#1667) will be null in a search narrow; remove `!`.
+@@ -91,7 +98,7 @@ Future<void> setupToMessageActionSheet(WidgetTester tester, {
+       starredMessages: [
+         if (message.flags.contains(MessageFlag.starred)) message.id,
+       ],
+-      realmUsers: [selfUser],
++      realmUsers: [selfUser, ...initialUsers],
+       realmAllowMessageEditing: realmAllowMessageEditing,
+       realmMessageContentEditLimitSeconds: realmMessageContentEditLimitSeconds,
+       realmEnableReadReceipts: realmEnableReadReceipts,
+@@ -1983,6 +1990,295 @@ void main() {
+       });
+     });
+ 
++    group('ForwardMessageButton', () {
++      final l10n = GlobalLocalizations.zulipLocalizations;
++
++      Future<void> tapForward(WidgetTester tester, {bool settle = true}) async {
++        prepareBoringImageHttpClient();
++        addTearDown(() { debugNetworkImageHttpClientProvider = null; });
++        final button = findButtonForLabel('Forward message');
++        await tester.ensureVisible(button);
++        await tester.tap(button);
++        await tester.pump();
++        if (settle) await tester.pumpAndSettle();
++      }
++
++      Iterable<http.Request> sends(List<http.BaseRequest> requests) => requests
++        .whereType<http.Request>()
++        .where((r) => r.method == 'POST' && r.url.path == '/api/v1/messages');
++
++      ComposeBoxController composer(WidgetTester tester) =>
++        tester.state<ComposeBoxState>(find.byType(ComposeBox)).controller;
++
++      testWidgets('forward is offered from combined feed without a compose box', (tester) async {
++        final message = eg.streamMessage();
++        await setupToMessageActionSheet(tester, message: message,
++          narrow: const CombinedFeedNarrow());
++        check(findButtonForLabel('Forward message')).findsOne();
++      });
++
++      for (final groupDm in [false, true]) {
++        testWidgets('forward private message to ${groupDm ? 'group' : '1:1'} DM only after Send', (tester) async {
++          TypingNotifier.debugEnable = false;
++          addTearDown(TypingNotifier.debugReset);
++          final sender = eg.user(fullName: 'Original Sender');
++          final recipients = [eg.user(fullName: 'First Recipient'),
++            if (groupDm) eg.user(fullName: 'Second Recipient')];
++          final source = eg.dmMessage(from: sender, to: [eg.selfUser]);
++          final sourceNarrow = DmNarrow.withUser(sender.userId, selfUserId: eg.selfUser.userId);
++          final target = DmNarrow.withOtherUsers(recipients.map((u) => u.userId).toList(),
++            selfUserId: eg.selfUser.userId);
++          const markdown = '**original**\n```\ncode\n```';
++          await setupToMessageActionSheet(tester, message: source, narrow: sourceNarrow,
++            sender: sender, beforeLongPress: () async {
++              await store.addUser(sender); // Replace the helper's generic DM-recipient fixture.
++              await store.addUsers(recipients);
++              if (groupDm) {
++                final otherSelf = eg.user();
++                await testBinding.globalStore.add(eg.account(id: 2001, user: otherSelf,
++                  realmUrl: Uri.parse('https://other.example')),
++                  eg.initialSnapshot(realmUsers: [otherSelf]), markLastVisited: false);
++              }
++              await store.addMessages([eg.dmMessage(from: eg.selfUser, to: recipients)]);
++              composer(tester).content.text = 'source unsent draft';
++              await tester.pump();
++            });
++          connection.takeRequests();
++          connection.prepare(json: GetMessageResult(message: eg.dmMessage(id: source.id,
++            from: sender, to: [eg.selfUser], contentMarkdown: markdown)).toJson());
++          await tapForward(tester);
++          check(find.textContaining('including from private chats')).findsOne();
++          if (groupDm) {
++            await tester.tap(find.descendant(of: find.byType(ShareSheet),
++              matching: find.byType(RealmContentNetworkImage)));
++            await tester.pumpAndSettle();
++            check(find.byType(ChooseAccountForShareModal)).findsNothing();
++          }
++          check(connection.takeRequests()).single.isA<http.Request>()
++            ..method.equals('GET')
++            ..url.path.equals('/api/v1/messages/${source.id}')
++            ..url.queryParameters['apply_markdown'].equals('false');
++
++          await tester.tap(find.text(l10n.recentDmConversationsPageShortLabel));
++          await tester.pumpAndSettle();
++          connection.prepare(json: eg.newestGetMessagesResult(foundOldest: true, messages: []).toJson());
++          final row = find.byWidgetPredicate((w) => w is RecentDmConversationsItem && w.narrow == target);
++          check(row).findsOne();
++          await tester.tap(row);
++          await tester.pumpAndSettle();
++          check(tester.widget<MessageListPage>(find.byType(MessageListPage)).initNarrow).equals(target);
++          final quote = composer(tester).content.text;
++          check(quote).contains('@_**Original Sender|${sender.userId}**');
++          check(quote).contains('[said](${narrowLink(store, sourceNarrow, nearMessageId: source.id)}):');
++          check(quote).contains(markdown);
++          check(sends(connection.takeRequests())).isEmpty();
++
++          connection.prepare(apiException: eg.apiBadRequest(message: 'synthetic rejected send'));
++          await tester.tap(find.byIcon(ZulipIcons.send));
++          await tester.pump(Duration.zero);
++          final send = sends(connection.takeRequests()).single;
++          check(send.bodyFields['type']).equals('direct');
++          check(jsonDecode(send.bodyFields['to']!) as List).deepEquals(
++            [eg.selfUser.userId, ...recipients.map((u) => u.userId)]..sort());
++          check(send.bodyFields['content']).equals(quote.trim());
++          await tester.tap(find.byWidget(checkErrorDialog(tester, expectedTitle: 'Message not sent')));
++          await tester.pumpAndSettle();
++          await tester.tap(find.text(l10n.messageNotSentLabel));
++          await tester.pump();
++          check(composer(tester).content.text).equals(quote.trim());
++          check(sends(connection.takeRequests())).isEmpty();
++
++          // Cancelling the recovered draft won't overwrite the source draft.
++          await tester.pageBack();
++          await tester.pumpAndSettle();
++          check(composer(tester).content.text).equals('source unsent draft');
++          check(sends(connection.takeRequests())).isEmpty();
++          debugNetworkImageHttpClientProvider = null;
++        });
++      }
++
++      testWidgets('forward to channel requires explicit topic and preserves Markdown', (tester) async {
++        TypingNotifier.debugEnable = false;
++        addTearDown(TypingNotifier.debugReset);
++        final sourceChannel = eg.stream();
++        final target = eg.stream(name: 'Forward destination', topicsPolicy: .disableEmptyTopic);
++        final source = eg.streamMessage(stream: sourceChannel, topic: 'Source topic', sender: eg.selfUser);
++        await setupToMessageActionSheet(tester, message: source, narrow: TopicNarrow.ofMessage(source),
++          sender: eg.selfUser, beforeLongPress: () async {
++            await store.addStream(target);
++            await store.addSubscription(eg.subscription(target));
++          });
++        connection.takeRequests();
++        connection.prepare(json: GetMessageResult(message: eg.streamMessage(id: source.id,
++          stream: sourceChannel, topic: source.topic.apiName, sender: eg.selfUser,
++          contentMarkdown: '**keep Markdown**')).toJson());
++        await tapForward(tester);
++        connection.takeRequests();
++        connection.prepare(json: GetChannelTopicsResult(topics: [
++          eg.getChannelTopicsEntry(name: 'Existing topic'),
++        ]).toJson());
++        await tester.tap(find.descendant(of: find.byType(ShareSheet), matching: find.text(target.name)));
++        await tester.pumpAndSettle();
++        check(find.text('Choose topic — #${target.name}')).findsOne();
++        final input = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
++        await tester.tap(find.text('Choose topic'));
++        await tester.pumpAndSettle();
++        await tester.tap(find.byWidget(checkErrorDialog(tester, expectedTitle: 'Message not sent', allowOtherAlertDialogs: true)));
++        await tester.pumpAndSettle();
++        await tester.enterText(input, 'Exis');
++        await tester.enterText(input, 'Existing');
++        await tester.pumpAndSettle();
++        check(find.text('Existing topic')).findsOne();
++        await tester.tap(find.text('Existing topic'));
++        await tester.pumpAndSettle();
++        check(sends(connection.takeRequests())).isEmpty();
++        connection.prepare(json: eg.newestGetMessagesResult(foundOldest: true, messages: []).toJson());
++        await tester.tap(find.text('Choose topic'));
++        await tester.pumpAndSettle();
++        check(tester.widget<MessageListPage>(find.byType(MessageListPage)).initNarrow)
++          .equals(TopicNarrow(target.streamId, const TopicName('Existing topic')));
++        final quote = composer(tester).content.text;
++        check(quote).contains('**keep Markdown**');
++        check(sends(connection.takeRequests())).isEmpty();
++        connection.prepare(json: SendMessageResult(id: 90001).toJson());
++        await tester.tap(find.byIcon(ZulipIcons.send));
++        await tester.pump(Duration.zero);
++        final send = sends(connection.takeRequests()).single;
++        check(send.bodyFields['type']).equals('channel');
++        check(send.bodyFields['to']).equals(target.streamId.toString());
++        check(send.bodyFields['topic']).equals('Existing topic');
++        check(send.bodyFields['content']).equals(quote.trim());
++        check(composer(tester).content.text).isEmpty();
++        await store.handleEvent(eg.messageEvent(eg.streamMessage(id: 90001, stream: target,
++          topic: 'Existing topic', sender: eg.selfUser),
++          localMessageId: int.parse(send.bodyFields['local_id']!)));
++        await tester.pumpAndSettle();
++        check(sends(connection.takeRequests())).isEmpty();
++        debugNetworkImageHttpClientProvider = null;
++      });
++
++      testWidgets('queue replacement while choosing new DM preserves forwarding draft', (tester) async {
++        TypingNotifier.debugEnable = false;
++        addTearDown(TypingNotifier.debugReset);
++        final sender = eg.user(fullName: 'Original Sender');
++        final target = eg.user(fullName: 'New recipient');
++        final source = eg.dmMessage(from: sender, to: [eg.selfUser]);
++        final sourceNarrow = DmNarrow.withUser(sender.userId, selfUserId: eg.selfUser.userId);
++        await setupToMessageActionSheet(tester, message: source, narrow: sourceNarrow,
++          sender: sender, initialUsers: [sender, target]);
++        connection.takeRequests();
++        connection.prepare(json: GetMessageResult(message: eg.dmMessage(id: source.id,
++          from: sender, to: [eg.selfUser], contentMarkdown: 'forward across refresh')).toJson());
++        await tapForward(tester);
++        await tester.tap(find.text(l10n.recentDmConversationsPageShortLabel));
++        await tester.pumpAndSettle();
++        await tester.tap(find.text(l10n.newDmFabButtonLabel));
++        await tester.pumpAndSettle();
++        check(find.byType(NewDmPicker)).findsOne();
++
++        final updateMachine = store.updateMachine!;
++        updateMachine.debugPauseLoop();
++        updateMachine.poll();
++        updateMachine.debugPrepareLoopError(eg.apiExceptionBadEventQueueId());
++        updateMachine.debugAdvanceLoop();
++        await tester.idle();
++        final refreshed = testBinding.globalStore.perAccountSync(store.accountId)!;
++        check(refreshed).not((it) => it.identicalTo(store));
++        final newConnection = refreshed.connection as FakeApiConnection;
++        newConnection.prepare(json: eg.newestGetMessagesResult(foundOldest: true, messages: [source]).toJson());
++        await tester.pumpAndSettle();
++        check(find.byType(NewDmPicker)).findsOne();
++        await tester.tap(find.ancestor(of: findText(target.fullName, includePlaceholders: false),
++          matching: find.byType(InkWell)).first);
++        await tester.pumpAndSettle();
++        newConnection.prepare(json: eg.newestGetMessagesResult(foundOldest: true, messages: []).toJson());
++        await tester.tap(find.text(l10n.newDmSheetComposeButtonLabel));
++        await tester.pumpAndSettle();
++        check(tester.widget<MessageListPage>(find.byType(MessageListPage)).initNarrow)
++          .equals(DmNarrow.withUser(target.userId, selfUserId: eg.selfUser.userId));
++        check(composer(tester).content.text).contains('forward across refresh');
++        check(sends(newConnection.takeRequests())).isEmpty();
++      });
++
++      testWidgets('topic autocomplete error keeps forwarding draft available for manual topic', (tester) async {
++        TypingNotifier.debugEnable = false;
++        addTearDown(TypingNotifier.debugReset);
++        final sourceChannel = eg.stream();
++        final target = eg.stream(name: 'Manual destination');
++        final source = eg.streamMessage(stream: sourceChannel);
++        await setupToMessageActionSheet(tester, message: source, narrow: TopicNarrow.ofMessage(source),
++          beforeLongPress: () async {
++            await store.addStream(target);
++            await store.addSubscription(eg.subscription(target));
++          });
++        connection.takeRequests();
++        connection.prepare(json: GetMessageResult(message: eg.streamMessage(id: source.id,
++          stream: sourceChannel, topic: source.topic.apiName, contentMarkdown: 'forward despite failed autocomplete')).toJson());
++        await tapForward(tester);
++        connection.takeRequests();
++        connection.prepare(apiException: eg.apiBadRequest(message: 'topics temporarily unavailable'));
++        await tester.tap(find.descendant(of: find.byType(ShareSheet), matching: find.text(target.name)));
++        await tester.pumpAndSettle();
++        final input = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
++        await tester.enterText(input, 'Manual topic');
++        await tester.pumpAndSettle();
++        check(sends(connection.takeRequests())).isEmpty();
++        connection.prepare(json: eg.newestGetMessagesResult(foundOldest: true, messages: []).toJson());
++        await tester.tap(find.text('Choose topic'));
++        await tester.pumpAndSettle();
++        check(tester.widget<MessageListPage>(find.byType(MessageListPage)).initNarrow)
++          .equals(TopicNarrow(target.streamId, const TopicName('Manual topic')));
++        check(composer(tester).content.text).contains('forward despite failed autocomplete');
++        check(sends(connection.takeRequests())).isEmpty();
++        debugNetworkImageHttpClientProvider = null;
++      });
++
++      testWidgets('cancel pending source fetch never opens a destination or changes draft', (tester) async {
++        TypingNotifier.debugEnable = false;
++        addTearDown(TypingNotifier.debugReset);
++        final source = eg.streamMessage();
++        await setupToMessageActionSheet(tester, message: source, narrow: TopicNarrow.ofMessage(source),
++          beforeLongPress: () async { composer(tester).content.text = 'existing draft'; await tester.pump(); });
++        connection.takeRequests();
++        connection.prepare(delay: const Duration(seconds: 3), json: GetMessageResult(message:
++          eg.streamMessage(id: source.id, contentMarkdown: 'synthetic source')).toJson());
++        await tapForward(tester, settle: false);
++        await tester.pump(const Duration(milliseconds: 350));
++        await tester.pump(const Duration(milliseconds: 350));
++        check(find.text('Loading original message…')).findsOne();
++        await tester.tap(find.descendant(of: find.byType(ForwardMessageSource),
++          matching: find.widgetWithText(TextButton, l10n.dialogCancel)));
++        await tester.pump(const Duration(seconds: 4));
++        await tester.pumpAndSettle();
++        check(find.byType(ShareSheet)).findsNothing();
++        check(composer(tester).content.text).equals('existing draft');
++        check(sends(connection.takeRequests())).isEmpty();
++        debugNetworkImageHttpClientProvider = null;
++      });
++
++      testWidgets('unavailable source can retry or cancel, without a destination draft', (tester) async {
++        final source = eg.streamMessage();
++        await setupToMessageActionSheet(tester, message: source, narrow: TopicNarrow.ofMessage(source));
++        connection.takeRequests();
++        connection.prepare(apiException: eg.apiBadRequest(message: 'deleted'));
++        await tapForward(tester);
++        check(find.byType(ShareSheet)).findsNothing();
++        await tester.tap(find.byWidget(checkErrorDialog(tester,
++          expectedTitle: 'Could not fetch message to forward')));
++        await tester.pumpAndSettle();
++        check(find.text('Original message unavailable')).findsOne();
++        check(find.text('Retry')).findsOne();
++        check(sends(connection.takeRequests())).isEmpty();
++        connection.prepare(json: GetMessageResult(message: eg.streamMessage(id: source.id,
++          contentMarkdown: 'recovered')).toJson());
++        await tester.tap(find.text('Retry'));
++        await tester.pumpAndSettle();
++        check(find.byType(ShareSheet)).findsOne();
++        check(sends(connection.takeRequests())).isEmpty();
++        debugNetworkImageHttpClientProvider = null;
++      });
++    });
++
+     group('QuoteAndReplyButton', () {
+       ComposeBoxController? findComposeBoxController(WidgetTester tester) {
+         return tester.stateList<ComposeBoxState>(find.byType(ComposeBox))
 diff --git a/test/widgets/recent_dm_conversations_test.dart b/test/widgets/recent_dm_conversations_test.dart
 index 79419dca23e80ae80f0e4f9cbfdd9e60427d5dcb..8e8bcf53dc580b8c2de45c8af6fdf6e74dbc3f8a 100644
 --- a/test/widgets/recent_dm_conversations_test.dart
