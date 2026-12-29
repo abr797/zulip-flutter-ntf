@@ -25,14 +25,21 @@ class ParkUxPreflightTest(unittest.TestCase):
                         WORKFLOW.index('git clone'))
 
     def test_source_pinned_and_evidence_fresh(self):
-        self.assertIn('QA_EXPECTED_MAIN: 3f4875f732e6b9b68805d74293fd426165e43dd6', WORKFLOW)
-        self.assertIn('QA_EXPECTED_TREE: dfe01f36a04113998b6ba1487486be7e5cb3fc21', WORKFLOW)
+        self.assertIn('QA_EXPECTED_MAIN: 59b080325ed2b6c6cdfe2df72185d91e0bfd57ae', WORKFLOW)
+        self.assertIn('QA_EXPECTED_TREE: 7588542a7f4f4ed732801381e23a394ad17db2ed', WORKFLOW)
         self.assertIn("execute([flutter,'analyze','--no-pub'])", PREPARE)
         self.assertIn("execute([flutter,'test','--no-pub'])", PREPARE)
         self.assertIn("execute([gradle,':app:testDebugUnitTest'])", PREPARE)
         self.assertIn("run_lint([gradle,'-q',':app:lintRelease']", PREPARE)
         self.assertIn('NtfEnrollmentRecordTest', PREPARE)
         self.assertIn('NtfStreamTest', PREPARE)
+
+    def test_failed_preflight_reports_lint_rule_locations_without_signing(self):
+        self.assertIn("failure() && steps.preflight.outcome == 'failure'", WORKFLOW)
+        self.assertIn("lint-results-release.sarif", WORKFLOW)
+        self.assertIn('result.get("level") != "error"', WORKFLOW)
+        self.assertLess(WORKFLOW.index("Report all release lint errors"),
+                        WORKFLOW.index("One exact permanent-signed release candidate"))
 
     def test_verified_monotonic_upgrade_and_identity(self):
         self.assertIn('d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d', WORKFLOW)

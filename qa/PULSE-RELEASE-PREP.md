@@ -133,3 +133,15 @@ through slow Android UI (in particular 10/11 message caps and inaccessible
 references). No extra debug or instrumentation APK is assembled; native
 instrumentation is NOT RUN, JVM/lint and actual OS synthetic UI boundaries
 are separate evidence.
+
+
+## Repeat synthetic QA after run #25 — 2026-12-29
+
+Owner admitted remediation and repeat QA, no release. #25 failed release lint
+(3 errors, first SyntheticAccessor in NtfDelivery.java:234). The corrected source
+is `59b080325ed2b6c6cdfe2df72185d91e0bfd57ae` / derived tree
+`7588542a7f4f4ed732801381e23a394ad17db2ed`, not the original pin.
+The prior exact reviewed device matrix, caches, signing identity, version
+275→276 and non-publication restrictions are unchanged. Fresh gate failures
+report rule IDs and file/line from the SARIF when available, never upload it.
+No APK/signing/device execution unless all mandatory fresh gates pass.
