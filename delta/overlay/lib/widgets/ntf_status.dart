@@ -131,7 +131,9 @@ class _AccountStatusState extends State<_AccountStatus> with WidgetsBindingObser
     });
     NtfTestResult result;
     try {
-      result = await ntfTestNotification(widget.account);
+      result = await ntfTestNotification(widget.account, canPost: () =>
+        mounted && _foreground && _timer != null && generation == _generation
+          && _status != null && (ModalRoute.isCurrentOf(context) ?? true));
     } catch (_) {
       result = NtfTestResult.failed;
     }

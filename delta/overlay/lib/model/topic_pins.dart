@@ -7,7 +7,8 @@ class TopicPin {
 
   final int channelId;
   final TopicName topic;
-  /// A confirmed move to an unavailable destination; never match a reused name.
+  /// A confirmed disappearance or move to an unavailable destination;
+  /// never match a reused name.
   final bool stale;
 
   @override
@@ -49,31 +50,83 @@ class TopicPins extends LocalPins<TopicPin> {
   bool sameItems(List<TopicPin> a, List<TopicPin> b) => super.sameItems(a, b)
     && Iterable<int>.generate(a.length).every((i) => a[i].stale == b[i].stale);
 
-  @override
-  bool isPinned(TopicPin item) => items.any((pin) => pin == item && !pin.stale);
+  // Keep confirmed disappearance non-navigable even if the sidecar cannot
+  // be read/written right now. The key is a reference, never message data.
+  final _confirmedMissing = <TopicPin>{};
+  bool get staleWriteFailed => _staleWriteFailed && _confirmedMissing.isNotEmpty;
+  bool _staleWriteFailed = false;
+
+  bool isStale(TopicPin pin) => pin.stale || _confirmedMissing.contains(pin);
 
   @override
-  Future<void> setPinned(TopicPin item, bool pinned) {
-    if (!pinned) return super.setPinned(item, false);
-    return edit((items) => items.any((pin) => pin == item && !pin.stale) ? items : [
-      TopicPin(item.channelId, item.topic), ...items.where((pin) => pin != item),
-    ]);
+  bool isPinned(TopicPin item) => items.any((pin) => pin == item && !isStale(pin));
+
+  @override
+  Future<void> setPinned(TopicPin item, bool pinned) async {
+    await load();
+    if (!pinned) {
+      await super.setPinned(item, false);
+    } else {
+      await edit((items) => items.any((pin) => pin == item && !isStale(pin)) ? items : [
+        TopicPin(item.channelId, item.topic), ...items.where((pin) => pin != item),
+      ]);
+    }
+    if (_confirmedMissing.remove(item) && !closed) notifyListeners();
   }
 
-  Future<void> markStale(TopicPin item) => edit((items) => [
-    for (final pin in items)
-      if (pin == item) TopicPin(pin.channelId, pin.topic, stale: true) else pin,
-  ]);
+  /// Record a confirmed disappearance before starting local I/O. Failed edits
+  /// stay suppressed in this account lifetime and can be retried from Settings.
+  Future<void> confirmMissing(Iterable<TopicPin> missing) async {
+    if (closed) return;
+    _confirmedMissing.addAll(missing.where((pin) =>
+      !ready || items.any((existing) => existing == pin && !existing.stale)));
+    if (_confirmedMissing.isNotEmpty) notifyListeners();
+    await load();
+  }
+
+  Future<void> markStale(TopicPin item) => confirmMissing([item]);
+
+  @override
+  Future<void> load() async {
+    await super.load();
+    if (!ready || closed || _confirmedMissing.isEmpty) return;
+    // Serialize with explicit pin edits; suppress only existing references.
+    final pending = Set<TopicPin>.of(_confirmedMissing);
+    final observed = items.where(pending.contains).toList();
+    try {
+      await edit((items) => [
+        for (final pin in items)
+          if (observed.any((old) => identical(old, pin)) && _confirmedMissing.contains(pin))
+            TopicPin(pin.channelId, pin.topic, stale: true)
+          else pin,
+      ]);
+      if (closed) return;
+      _confirmedMissing.removeAll(pending);
+      _staleWriteFailed = false;
+      notifyListeners();
+    } catch (_) {
+      // Do not lose evidence on a storage failure; no active match is shown.
+      if (!closed) {
+        _staleWriteFailed = true;
+        notifyListeners();
+      }
+    }
+  }
 
   /// Only a whole-topic move/rename gives an unambiguous new identity.
   /// Preserve order; if both sides were pinned, keep one at the earlier slot.
-  Future<void> move(TopicPin from, TopicPin to) => edit((items) {
-    if (!items.any((pin) => pin == from && !pin.stale) || from == to) return items;
-    return <TopicPin>{
-      for (final item in items)
-        if (!(item == to && item.stale)) item == from ? to : item,
-    }.toList();
-  });
+  Future<void> move(TopicPin from, TopicPin to) async {
+    bool moved = false;
+    await edit((items) {
+      if (!items.any((pin) => pin == from && !isStale(pin)) || from == to) return items;
+      moved = true;
+      return <TopicPin>{
+        for (final item in items)
+          if (!(item == to && isStale(item))) item == from ? to : item,
+      }.toList();
+    });
+    if (moved && _confirmedMissing.remove(to) && !closed) notifyListeners();
+  }
 
   /// A confirmed channel deletion makes any pins in it meaningless.
   Future<void> removeChannels(Iterable<int> ids) => edit((items) =>

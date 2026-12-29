@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:checks/checks.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zulip/model/dm_pins.dart';
+import 'package:zulip/model/local_pins.dart';
 import 'package:zulip/model/narrow.dart';
 
 void main() {
@@ -85,6 +86,35 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     await Future.wait([pending, model.removeAccount(10)]);
     check(await storage.read(10)).isNull();
+  });
+
+  test('logout attempts temporary deletion even if final file deletion fails', () async {
+    final directory = await Directory.systemTemp.createTemp('dm-pins-test');
+    addTearDown(() => directory.delete(recursive: true));
+    final storage = FileDmPinStorage(directory: () async => directory);
+    final path = '${directory.path}/pulse-dm-pins-10.json';
+    // A nonempty directory at the final path forces a deletion error.
+    await Directory(path).create();
+    await File('$path/keep').writeAsString('not a pin file');
+    final temporary = await File('$path.tmp').writeAsString('synthetic');
+    await check(storage.delete(10)).throws<FileSystemException>();
+    check(await temporary.exists()).isFalse();
+  });
+
+  test('startup removes orphan sidecars across kinds and preserves live and unrelated files', () async {
+    final directory = await Directory.systemTemp.createTemp('dm-pins-test');
+    addTearDown(() => directory.delete(recursive: true));
+    Future<File> file(String name) => File('${directory.path}/$name').writeAsString('synthetic');
+    final orphaned = [for (final kind in ['dm', 'topic', 'message'])
+      for (final suffix in ['', '.tmp']) await file('pulse-$kind-pins-10.json$suffix')];
+    final preserved = [await file('pulse-topic-pins-11.json'),
+      await file('pulse-message-pins-11.json.tmp'), await file('pulse-other-pins-10.json'),
+      await file('pulse-dm-pins-10.json.bak')];
+    final link = await Link('${directory.path}/pulse-dm-pins-12.json').create(preserved.first.path);
+    await FilePinStorage.pruneOrphans({11}, directory: () async => directory);
+    for (final entry in orphaned) { check(await entry.exists()).isFalse(); }
+    for (final entry in preserved) { check(await entry.exists()).isTrue(); }
+    check(await link.exists()).isTrue();
   });
 
   test('write failure leaves pins unchanged and another edit can succeed', () async {

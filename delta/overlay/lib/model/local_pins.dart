@@ -50,11 +50,38 @@ class FilePinStorage implements PinStorage {
   @override
   Future<void> delete(int accountId) async {
     final file = await _file(accountId);
+    FileSystemException? failure;
     for (final entry in [file, File('${file.path}.tmp')]) {
       try {
         await entry.delete();
       } on FileSystemException catch (error) {
-        if (error.osError?.errorCode != 2) rethrow;
+        if (error.osError?.errorCode != 2) failure ??= error;
+      }
+    }
+    if (failure != null) throw failure;
+  }
+
+  /// Startup recovery after interrupted logout. Run before the global store
+  /// is exposed, using the authoritative account IDs from the database.
+  static Future<void> pruneOrphans(Set<int> accountIds, {
+    Future<Directory> Function() directory = getApplicationSupportDirectory,
+  }) async {
+    final names = RegExp(r'^pulse-(dm|topic|message)-pins-([1-9][0-9]*)\.json(\.tmp)?$');
+    final dir = await directory();
+    await for (final entry in dir.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final match = names.firstMatch(p.basename(entry.path));
+      if (match == null) continue;
+      final id = int.tryParse(match.group(2)!);
+      if (id == null || accountIds.contains(id)) continue;
+      try {
+        await entry.delete();
+      } on FileSystemException catch (error) {
+        // Keep scanning: one failed deletion must not prevent the others.
+        // Another startup will retry the still-existing orphan.
+        if (error.osError?.errorCode != 2) {
+          debugPrint('Could not remove orphan local pin file');
+        }
       }
     }
   }
@@ -83,7 +110,13 @@ abstract class AccountPinRegistry<P extends LocalPins<Object>> {
       pins.dispose();
       await pins._pendingWrites;
     }
-    await storage.delete(accountId);
+    try {
+      await storage.delete(accountId);
+    } catch (_) {
+      // Retry once in this lifetime; startup reconciliation covers interruption
+      // or persistent filesystem errors without blocking future logins.
+      await storage.delete(accountId);
+    }
   }
 
   void dispose() {

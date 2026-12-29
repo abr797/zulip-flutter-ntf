@@ -15,6 +15,9 @@ import 'fake_native.dart';
 import 'tap_test.dart' show scope;
 
 import '../model/binding.dart';
+import '../model/controlled_pin_storage.dart';
+import '../model/test_store.dart';
+import 'package:zulip/ntf/native.dart';
 
 import '../api/fake_api.dart';
 import '../example_data.dart' as eg;
@@ -191,6 +194,51 @@ void main() {
     expect(native.records[key], record);
     await NtfAccounts.removalFailed(account);
     expect(await native.read(key), record);
+  });
+
+  test('native credentials are erased while local pin deletion is still pending', () async {
+    final account = eg.account(id: 1, realmUrl: Uri.parse(realmUrl), user: self);
+    final deleting = Completer<void>();
+    final gate = Completer<void>();
+    final storage = ControlledPinStorage()..beforeDelete = () async {
+      deleting.complete();
+      await gate.future;
+    };
+    final store = TestGlobalStore(accounts: [], dmPinStorage: storage);
+    testBinding.setGlobalStoreForTest(store);
+    final native = FakeNative();
+    testBinding.debugNtfNative = native;
+    addTearDown(() async {
+      if (!gate.isCompleted) gate.complete();
+      testBinding.reset();
+      await native.changed.close();
+    });
+    await store.add(account, eg.initialSnapshot());
+    final key = scope(account);
+    native.records[key] = 'synthetic encrypted record';
+    final removal = store.removeAccount(account.id);
+    await deleting.future.timeout(const Duration(seconds: 5));
+    // Give native IPC completion a turn without releasing sidecar deletion.
+    await Future<void>.delayed(Duration.zero);
+    expect(store.getAccount(account.id), isNull);
+    expect(native.records, isEmpty);
+    gate.complete();
+    await removal;
+  });
+
+  test('test notification checks current foreground route before native IPC', () async {
+    final account = eg.account(id: 1, realmUrl: Uri.parse(realmUrl), user: self);
+    final native = FakeNative();
+    testBinding.debugNtfNative = native;
+    addTearDown(() async {
+      testBinding.reset();
+      await native.changed.close();
+    });
+    await testBinding.globalStore.add(account, eg.initialSnapshot());
+    native.records[scope(account)] = const NtfRecord(botId: 77, baseUrl: baseUrl,
+      topic: topic, retryAt: 0, managed: true).encode();
+    expect(await ntfTestNotification(account, canPost: () => false), NtfTestResult.unavailable);
+    expect(await ntfTestNotification(account, canPost: () => true), NtfTestResult.submitted);
   });
 
   test('actual startup/logout hooks retry failed native cleanup after DB removal',

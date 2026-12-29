@@ -181,6 +181,30 @@ void main() {
     check(page.initNarrow).equals(TopicNarrow(2, eg.t('shared release')));
   });
 
+  testWidgets('a rendered search row cannot navigate after its topic has disappeared', (tester) async {
+    final channel = eg.subscription(eg.stream(streamId: 1, name: 'Channel'));
+    await prepare(tester, [channel]);
+    prepareTopics(['Old result']);
+    await tester.enterText(find.byType(TextField), 'old');
+    await tester.pump();
+    await tester.pump(Duration.zero);
+    await tester.pump(const Duration(milliseconds: 350));
+    final oldTap = tester.widget<ListTile>(find.widgetWithText(ListTile, 'Old result')).onTap!;
+    connection.takeRequests();
+    await store.handleEvent(eg.deleteMessageEvent([
+      eg.streamMessage(id: 1, stream: channel, topic: 'Old result'),
+    ]));
+    // The old tile has not yet been rebuilt.
+    oldTap();
+    prepareTopics([]);
+    await tester.pump();
+    await tester.pump(Duration.zero);
+    await tester.pump(const Duration(milliseconds: 350));
+    check(find.byType(MessageListPage)).findsNothing();
+    check(find.text('No matching channels or topics.')).findsOne();
+    check(connection.takeRequests().map((r) => r.url.path)).deepEquals(['/api/v1/users/me/1/topics']);
+  });
+
   testWidgets('channel result opens the standard channel feed', (tester) async {
     await prepare(tester, [eg.subscription(eg.stream(streamId: 1, name: 'Release channel'))]);
     prepareTopics([]);

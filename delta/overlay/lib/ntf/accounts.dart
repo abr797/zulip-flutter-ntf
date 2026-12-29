@@ -52,13 +52,13 @@ Future<NtfDiagnostics?> ntfDiagnostics(Account account) async {
 
 /// Explicit user action only; the native host rechecks managed ownership
 /// under its existing operation lock before posting a local notification.
-Future<NtfTestResult> ntfTestNotification(Account account) async {
+Future<NtfTestResult> ntfTestNotification(Account account, {required bool Function() canPost}) async {
   if (!ntfEligible(account) || NtfAccounts._earlyRemoving.contains(account.id)) {
     return NtfTestResult.unavailable;
   }
   final store = await ZulipBinding.instance.getGlobalStore();
   if (store.getAccount(account.id) == null || !await store.accountExists(account.id)
-      || NtfAccounts._earlyRemoving.contains(account.id)) {
+      || NtfAccounts._earlyRemoving.contains(account.id) || !canPost()) {
     return NtfTestResult.unavailable;
   }
   final result = await ZulipBinding.instance.ntfNative.testNotification(_accountKey(account));

@@ -125,7 +125,19 @@ class _ChannelNameSearchState extends State<_ChannelNameSearch> {
 
   void _open(Narrow narrow, int channelId) {
     // A channel might be archived/unsubscribed between render and tap.
-    if (_store.subscriptions[channelId]?.isArchived != false) return;
+    if (!mounted || !widget.active || !(ModalRoute.isCurrentOf(context) ?? true)
+        || !identical(GlobalStoreWidget.of(context).perAccountSync(_store.accountId), _store)
+        || _store.subscriptions[channelId]?.isArchived != false) {
+      return;
+    }
+    if (narrow case TopicNarrow(:final topic)) {
+      final channel = _store.streams[channelId];
+      if (channel == null || !_store.selfHasContentAccess(channel)
+          || !(_store.topics.channelTopics(channelId)?.any(
+              (entry) => entry.name.isSameAs(topic)) ?? false)) {
+        return;
+      }
+    }
     FocusScope.of(context).unfocus();
     Navigator.push(context,
       MessageListPage.buildRoute(context: context, narrow: narrow));

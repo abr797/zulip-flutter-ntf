@@ -148,6 +148,12 @@ class MessagePinManagementTile extends StatelessWidget {
     final store = PerAccountStoreWidget.of(context);
     final pins = store.messagePins;
     return ListenableBuilder(listenable: pins, builder: (context, _) {
+      if (pins.loadFailed) {
+        return ListTile(title: Text(_ru(context)
+          ? 'Не удалось загрузить закрепы сообщений' : 'Could not load message pins'),
+          trailing: TextButton(onPressed: pins.load,
+            child: Text(_ru(context) ? 'Повторить' : 'Retry')));
+      }
       if (pins.items.isEmpty) return const SizedBox.shrink();
       return ListTile(
         title: Text(_ru(context) ? 'Локальные закрепы сообщений' : 'Local message pins'),
