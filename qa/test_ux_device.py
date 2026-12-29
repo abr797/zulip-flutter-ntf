@@ -341,7 +341,7 @@ class UxDeviceTest(unittest.TestCase):
                 self.assertEqual(taps,[])
 
     def test_android_category_switch_requires_resolved_foreground_activity_and_unique_control(self):
-        for defect in ('none','unlabeled-header','wrong-activity','wrong-channel','ambiguous','disabled','unchecked-master','unrelated-sibling'):
+        for defect in ('none','unlabeled-header','mixed-resumed','wrong-activity','wrong-focus','unknown-focus','conflicting-focus','wrong-channel','ambiguous','disabled','unchecked-master','unrelated-sibling'):
             with self.subTest(defect=defect):
                 root=Element('hierarchy')
                 attrs={'package':'com.android.settings','bounds':'[0,0][1080,300]',
@@ -365,15 +365,25 @@ class UxDeviceTest(unittest.TestCase):
                 device,taps=self.device(root)
                 resolved='com.android.settings/.notification.app.ChannelPanelActivity'
                 resumed='com.android.settings/.Settings$AppNotificationSettingsActivity' if defect=='wrong-activity' else resolved
+                focused=resumed if defect!='wrong-focus' else APP+'/.MainActivity'
                 def adb(*args):
                     if args[:4]==('shell','cmd','package','resolve-activity'):
                         return 'priority=1\n'+resolved
                     if args==('shell','dumpsys','activity','activities'):
-                        return 'topResumedActivity: ActivityRecord{test u0 '+resumed+' t1}'
+                        report='topResumedActivity: ActivityRecord{test u0 '+resumed+' t1}'
+                        if defect=='mixed-resumed':
+                            report+='\n mResumedActivity: ActivityRecord{test u0 '+APP+'/.MainActivity t2}'
+                        return report
+                    if args==('shell','dumpsys','window'):
+                        if defect=='unknown-focus': return 'mCurrentFocus=null'
+                        report='mCurrentFocus=Window{test u0 '+focused+'}'
+                        if defect=='conflicting-focus':
+                            report+='\n mCurrentFocus=Window{test u0 '+APP+'/.MainActivity}'
+                        return report
                     self.fail('unexpected adb action')
                 device.adb=adb
                 with patch('ux_device.wait_until',side_effect=self.immediate_poll):
-                    if defect in ('none','unlabeled-header'):
+                    if defect in ('none','unlabeled-header','mixed-resumed'):
                         self.assertIs(device.default_category_switch(),switch)
                     else:
                         with self.assertRaises(RuntimeError): device.default_category_switch()

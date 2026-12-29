@@ -543,11 +543,16 @@ class DeviceUx:
         package, cls=value.split('/',1)
         return package+'/'+(package+cls if cls.startswith('.') else cls)
 
-    def resumed_components(self):
-        report=self.adb('shell','dumpsys','activity','activities')
-        return {self._component(component) for line in report.splitlines()
-                if 'topResumedActivity' in line or 'mResumedActivity' in line
-                for component in re.findall(r'(?<![\w.])([\w.]+/[\w.$]+)',line)}
+    def focused_component(self):
+        # The activity/task dump can contain several resumed records. The
+        # input window, not the set of resumed tasks, receives the user tap.
+        report=self.adb('shell','dumpsys','window')
+        values=re.findall(r'^\s*mCurrentFocus=(.+)$',report,re.MULTILINE)
+        matches=[re.fullmatch(r'Window\{\S+ u\d+ ([\w.]+/[\w.$]+)\}',value.strip())
+                 for value in values]
+        if not matches or not all(matches): return None
+        components={self._component(match.group(1)) for match in matches}
+        return next(iter(components)) if len(components)==1 else None
 
     def default_category_switch(self):
         # Android 13 can render category settings in a panel. Resolve the
@@ -566,8 +571,9 @@ class DeviceUx:
             return {part.strip().casefold() for key in ('text','content-desc')
                     for part in n.get(key,'').splitlines() if part.strip()}
         def read():
-            active=self.resumed_components()==resolved
             nodes=[n for n in self.nodes() if n.get('package')=='com.android.settings' and self.bounds(n)]
+            focused=self.focused_component()
+            active=focused in resolved
             visible=set().union(*(words(n) for n in nodes))
             wrong=any(name in visible or 'all '+name+' notifications' in visible for name in other)
             # Associate each exact master label with its nearest actionable
@@ -594,7 +600,9 @@ class DeviceUx:
             selected=next(iter(matches)) if not ambiguous and len(matches)==1 else None
             ready=(selected is not None and selected.get('checked')=='true'
                    and selected.get('enabled')=='true')
-            diagnostic.update(resolved_active=active, settings_nodes=len(nodes),
+            diagnostic.update(resolved_focused=active, focus_known=focused is not None,
+                              focused_settings=bool(focused and focused.startswith('com.android.settings/')),
+                              settings_nodes=len(nodes),
                               category_name_visible=default in visible, wrong_category=wrong,
                               master_label=bool(visible&labels), switches=len(matches),
                               ambiguous=ambiguous, ready=ready,
@@ -706,10 +714,14 @@ class DeviceUx:
         self.tap(self.default_category_switch())
         wait_until(lambda:importance_states()=={**original,3:0},
                    'specific default OS category disabled; all others preserved')
-        print('Observed user-selected default category blocked and all other category states preserved',flush=True)
+        if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',self.adb('shell','dumpsys','package',APP)):
+            raise RuntimeError('App notification permission not granted after category action')
+        print('Observed user-selected default category blocked, all other category states and app permission preserved',flush=True)
         # Some system panels close automatically after the toggle; navigate
         # back only from the actual foreground OS settings activity.
-        if any(c.startswith('com.android.settings/') for c in self.resumed_components()): self.back()
+        focused=wait_until(self.focused_component,'known foreground window after category change')
+        if focused.startswith('com.android.settings/'): self.back()
+        elif not focused.startswith(APP+'/'): raise RuntimeError('Unexpected foreground after category change')
         self.node('Default priority',clickable=True)
         self.back()
         self.node('Test notification',clickable=True)

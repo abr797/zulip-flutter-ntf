@@ -272,3 +272,36 @@ digest matches. Require all 21 cases fresh, four UX first and 17 deferred
 unless all four PASS, retaining exact APK integrity/signature enforcement.
 The scope, public dependency caches, source/tree pins, signing, no-upload
 and release restrictions remain unchanged. No new APK build by Developer.
+
+## Repeat after run #30 foreground observation
+
+Run #30 (52599306940) passed fresh dependencies/tooling, lint, Flutter
+4002 PASS/14 SKIP, build, permanent signing and predecessor/co-install gates.
+Candidate SHA-256 `fc47fe4b696c6943d97a860a9bc92e7c8936abb0b1acc99567be1800efc4d959`.
+All three navigation/DM/message-actions UX cases PASS (including actual
+DM and topic forwarding, refusal, pin anchor/restart and isolation).
+Notification UX FAIL only at the category screen observation after actual
+disconnect/reconnect, local test, real p3/p2 and full copied/pasted report
+passed. Structural log: resolved_active=false, category_name_visible=true,
+wrong_category=false, switches=1, ambiguous=false, ready=true. No toggle
+was attempted; category block/restart/permission and 17 subsequent
+mandatory cases NOT RUN, 12 historical NOT RUN, no all-gates digest/publication.
+
+The set of resumed task records does not identify which input window is
+focused. The exact device reason for the mismatch is not proved.
+Replace set equality with the unique actual WindowManager mCurrentFocus
+component, normalized against the same resolved OS category action
+(Android 13 Settings manifest declares ChannelPanelActivity, separate
+from AppNotificationSettingsActivity). No guessed component aliases or
+fallback to arbitrary Settings windows. Require the existing category
+identity/control constraints, exact p3-only importance transition and
+preserved app notification permission; use the actual focused window
+also for returning from Settings. Regressions simulate the recorded
+selector failure with correct focus and mixed resumed records, and reject
+wrong, unknown or conflicting focus, wrong category and invalid controls.
+No raw window dump logged. Device evidence is still required.
+
+Because the fixture/QA selector changed and signed bytes may differ,
+retain the complete fresh 21-case matrix (four UX first, then 17),
+permanent signer, exact source pins, and no-publication restrictions.
+Product source and workflow unchanged.
