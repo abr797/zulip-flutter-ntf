@@ -157,11 +157,17 @@ def main():
             if 'Managed synthetic fixture ready' in path.read_text(): break
             time.sleep(1)
         else: raise RuntimeError('Synthetic server not ready')
-        adb('install',apk)
+        # Only the upgrade case starts from the actual published predecessor.
+        predecessor=args.run/'pulse-v30.0.275-1.apk'
+        if name=='reinstall':
+            with predecessor.open('rb') as f:
+                if hashlib.file_digest(f,'sha256').hexdigest()!='d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d':
+                    raise RuntimeError('Published predecessor digest mismatch')
+        adb('install',predecessor if name=='reinstall' else apk)
         if not present(): raise RuntimeError('Exact app installation not observed')
         if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile',capture=True).splitlines():
             raise RuntimeError('Official upstream app not co-installed')
-        print(f'QA {name}: fresh APK install and synthetic server ready',flush=True)
+        print(f'QA {name}: fresh case-specific APK install and synthetic server ready',flush=True)
 
     def execute(name):
         return subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
@@ -199,7 +205,7 @@ def main():
     if args.suites is not None:
         print('QA selected-scope exit is not full PARK-NTF-UNI acceptance; release requires every required suite and independent gates.',flush=True)
     else:
-        print('QA full suite set requested; all actual statuses must be PASS for release.',flush=True)
+        print('QA full suite set requested; all actual notification regression statuses must be PASS; PRODUCT-02 UX gates remain separate.',flush=True)
     if args.suites is None and set(results)!=set(ALL_SUITES): return 1
     return 0 if all(status=='PASS' for status in results.values()) else 1
 

@@ -13,7 +13,7 @@ props="$workspace/android/release-keystore.properties"
 fingerprint=edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6
 test -x "$flutter"
 test -d "$run/home"
-test "$(git -C "$workspace" rev-parse HEAD^{tree})" = d8a1f0de166e802f54072caef9a785ee0a5abd8b
+test "$(git -C "$workspace" rev-parse HEAD^{tree})" = "${QA_EXPECTED_TREE:?Missing reviewed tree}"
 test -z "$(git -C "$workspace" status --porcelain --untracked-files=all)"
 test ! -e "$props"
 test ! -e "$apk"
@@ -44,14 +44,14 @@ export PATH="$(dirname "$flutter"):$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$
 export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 cd "$workspace"
 # The upstream flag requires the release key. Never assemble without it.
-ORG_GRADLE_PROJECT_signed=true "$flutter" build apk --release --no-pub
+ORG_GRADLE_PROJECT_signed=true "$flutter" build apk --release --no-pub --build-number=276 --build-name=30.0.276
 test -s "$apk"
 apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
 "$apksigner" verify --verbose --print-certs "$apk" > "$run/apksigner.txt"
 grep -Fxq "Signer #1 certificate SHA-256 digest: $fingerprint" "$run/apksigner.txt"
 test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/apksigner.txt")" = 1
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$run/apk-badging.txt"
-grep -q "^package: name='io.github.abr797.pulse' versionCode='275' versionName='30.0.275'" "$run/apk-badging.txt"
+grep -q "^package: name='io.github.abr797.pulse' versionCode='276' versionName='30.0.276'" "$run/apk-badging.txt"
 grep -Fxq "application-label:'pulse'" "$run/apk-badging.txt"
 grep -Fxq "sdkVersion:'26'" "$run/apk-badging.txt"
 if grep -q '^application-debuggable' "$run/apk-badging.txt"; then echo 'Debuggable APK rejected'; exit 1; fi

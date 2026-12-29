@@ -43,3 +43,36 @@ Exact product main, derived tree, Flutter SDK, bridge, release-signing helper an
 Actual #23 (52326302362, job 161833613960) signed build and 21/29 device cases PASS; eight FAIL. The shared chooser, all positive navigation, cold process/activity/FCM, dedup, logout/relogin, recovery, permission, locked, audit, four catalog rejection cases, catalog outage and reinstall passed. Six actionable negative failures used the older single body tap with no scoped click/auto-cancel evidence; reuse the #23 proven stable row + group expansion + exact key interaction + actual expected UI, preserving post-tap negative anchor/no-read and safe foreground assertions. The no-cache case demanded an event cursor before any event was delivered (pinned NtfDelivery correctly starts with a server timestamp); deliberately deliver a seed event then disconnect, drop an uncached event, verify actual reconnect with that exact synthetic seed cursor, then receive the fresh sentinel. The catalog replacement reached stream revocation and removed old notice, but encrypted-file observation could mistake exec-out cat error output for ciphertext. Independently test file presence using clean adb shell exit, read via non-PTY shell with remote status and stderr, confirm changed enrollment ciphertext and absent checkpoint including AtomicFile artifacts; safe boolean diagnostics only. Product defect not confirmed until device evidence. No product/source or signer change.
 
 Eight previous failures run first with fresh installs on one signed candidate, continuing independent diagnostics. The other 21 #23 PASS are not blindly repeated if any targeted check fails; their current candidate statuses are NOT RUN, historical evidence retained. All eight PASS unlock final confirmation of 21 on the same exact new APK digest because #23's failed disposable candidate was not retained. All 29 actual current-candidate PASS still required for upload/publication; no release bypass. Exact source/toolchain/test evidence and public cache reuse unchanged.
+
+## PRODUCT-02 / PARK-UX-02 — 2026-12-29 (draft, NOT RUN)
+
+This preparation is deliberately isolated from the historical live QA ref.
+**Do not push the live QA ref** until independent QA scope review and Owner
+approval. The workflow fails before checkout/build while `QA_SCOPE_READY=false`.
+No APK, Action, upload, publication or production access was performed.
+
+- Approved source main: `3f4875f732e6b9b68805d74293fd426165e43dd6`;
+  exact derived tree `dfe01f36a04113998b6ba1487486be7e5cb3fc21`.
+- Pin upstream/toolchain, retain audited public dependency-cache keys; run fresh
+  Flutter analysis/full tests/legacy policy, native JVM tests and release lint
+  on the new tree irrespective of cache hit. Bridge tests run fresh at pinned
+  `25fe40cf515d351ab1a03bdba50843450e91238d`. Historical run #24 is evidence
+  for the published predecessor, not the new candidate.
+- Candidate versionCode 276 / versionName 30.0.276 is a proposed QA-only build
+  setting. Preserve application ID, permanent signer, minimum Android version.
+  Verify published 275 APK hash/signer, enroll both isolated accounts on it,
+  perform real same-signer 275→276 install without clearing data, verify retained
+  subscriptions and official-app coexistence. Observe actual SystemUI title and
+  connected → waiting → connected over controlled synthetic HTTPS stream loss.
+  These device assertions are not yet executed.
+- Remove artifact upload and automatic release entirely. Candidate digest is
+  evidence only; runner storage is ephemeral. A later release needs separately
+  admitted exact-passing candidate retention or fresh build and re-test.
+- Existing PRODUCT-01 device cases remain available; choose impact-based
+  regression scope before admission. Missing explicit PRODUCT-02 Android
+  cases: title-only search incl. body negative; DM/group and topic pins,
+  forward send/cancel, personal message pins and persistence/account isolation;
+  status route, local test notification, sanitized clipboard diagnostics,
+  blocked permission/categories and OS sound settings. Native instrumentation,
+  physical sound/DND, SSO/external FCM and Owner phone remain NOT RUN.
+  Do not claim full PARK or release readiness from this draft.

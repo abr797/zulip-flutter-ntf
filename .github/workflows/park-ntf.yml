@@ -1,4 +1,4 @@
-name: pulse signed release QA
+name: pulse PARK-UX-02 QA only
 on:
   push:
     branches: ['qa/park-ntf-20261227']
@@ -13,9 +13,10 @@ jobs:
     if: github.repository == 'abr797/zulip-flutter-ntf' && github.ref == 'refs/heads/qa/park-ntf-20261227'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
-    outputs:
-      digest: ${{ steps.stage.outputs.digest }}
     env:
+      QA_EXPECTED_MAIN: 3f4875f732e6b9b68805d74293fd426165e43dd6
+      QA_EXPECTED_TREE: dfe01f36a04113998b6ba1487486be7e5cb3fc21
+      QA_SCOPE_READY: 'false' # Draft: full UX device matrix not yet implemented.
       CI: 'true'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       DART_SUPPRESS_ANALYTICS: 'true'
@@ -24,6 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
+          test "$QA_SCOPE_READY" = true || { echo "PARK-UX-02 scope is not admitted/complete"; exit 1; }
           git --version
           python3 --version
           df -h
@@ -32,20 +34,16 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor e7b7ebfd678961d4538a9d7d108ae8a588f2f520 "$GITHUB_SHA"
-          git -C "$RUNNER_TEMP/ntf" diff --exit-code e7b7ebfd678961d4538a9d7d108ae8a588f2f520 HEAD -- qa/universal_policy_test.dart qa/managed_fixture_export_test.dart
-          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor c6db6c8ffab6dc6c9955f2ba0339b04d180b6ba5 "$GITHUB_SHA"
-          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 0a9ee1ca1eea111de8d25bc37ccecf4ba5eaa91b "$GITHUB_SHA"
-          git -C "$RUNNER_TEMP/ntf" diff --exit-code c6db6c8ffab6dc6c9955f2ba0339b04d180b6ba5 HEAD -- qa/sign_pulse_candidate.sh qa/managed_fixture_export_test.dart qa/universal_policy_test.dart
-          git -C "$RUNNER_TEMP/ntf" diff --name-only 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 HEAD
-          for test in test_synthetic_smoke.py test_baseline_retry.py test_adb_root.py test_foreground_probe.py test_managed_selector.py test_sequential_qa.py test_warm_dependency.py test_foreground_timing_diagnostic.py; do
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor ba20c01e3e3cd8002b7d3f4d5de9d845f598c07e "$GITHUB_SHA"
+          for test in test_synthetic_smoke.py test_baseline_retry.py test_adb_root.py test_foreground_probe.py test_managed_selector.py test_sequential_qa.py test_warm_dependency.py test_foreground_timing_diagnostic.py test_park_ux_preflight.py; do
             python3 "$RUNNER_TEMP/ntf/qa/$test" -v
           done
-          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" f20eda602a9798b3abc3439834bf2cc7192f2eca
+          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" "$QA_EXPECTED_MAIN"
           cd "$RUNNER_TEMP/main-exact"
-          test "$(git rev-parse HEAD)" = f20eda602a9798b3abc3439834bf2cc7192f2eca
+          test "$(git rev-parse HEAD)" = "$QA_EXPECTED_MAIN"
           python3 scripts/roadmap_gate.py --kiss-cycle
           python3 -m unittest discover -s tests -v
-          python3 -c 'import json; d=json.load(open("delta/manifest.json")); assert d["tree"] == "d8a1f0de166e802f54072caef9a785ee0a5abd8b"'
+          python3 -c 'import json,os; d=json.load(open("delta/manifest.json")); assert d["tree"] == os.environ["QA_EXPECTED_TREE"]'
           git init "$RUNNER_TEMP/upstream"
           git -C "$RUNNER_TEMP/upstream" remote add origin https://github.com/zulip/zulip-flutter.git
           git -C "$RUNNER_TEMP/upstream" fetch --no-tags --depth=1 origin 92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1
@@ -158,19 +156,19 @@ jobs:
           set -euxo pipefail
           git init "$RUNNER_TEMP/bridge"
           git -C "$RUNNER_TEMP/bridge" remote add origin https://github.com/abr797/ntfy4zulip.git
-          git -C "$RUNNER_TEMP/bridge" fetch --no-tags --depth=1 origin c05e585ce24b0ec2f16fa0b130aeedad1dfe4ee8
+          git -C "$RUNNER_TEMP/bridge" fetch --no-tags --depth=1 origin 25fe40cf515d351ab1a03bdba50843450e91238d
           git -C "$RUNNER_TEMP/bridge" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = c05e585ce24b0ec2f16fa0b130aeedad1dfe4ee8
-          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD^{tree})" = 26ddac0112e5dbbbba9622c94643594a78311f38
+          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = 25fe40cf515d351ab1a03bdba50843450e91238d
+          git -C "$RUNNER_TEMP/bridge" rev-parse HEAD^{tree}
           test -z "$(git -C "$RUNNER_TEMP/bridge" status --porcelain --untracked-files=all)"
           python3 -m venv "$RUNNER_TEMP/bridge-venv"
           "$RUNNER_TEMP/bridge-venv/bin/python" -m pip install "$RUNNER_TEMP/bridge"
           cd "$RUNNER_TEMP/bridge"
-          echo "Bridge tests not repeated: exact bridge 71/71 passed in run 52094108387; installed for managed wire fixture."
-      - name: Exact reused Flutter/native gates, fresh synthetic wire and release configuration
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m unittest discover -s tests -v
+      - name: Fresh exact Flutter/native gates and synthetic wire
         id: preflight
         shell: bash
-        timeout-minutes: 80
+        timeout-minutes: 95
         env:
           QA_PUBLIC_GRADLE_CACHE_HIT: ${{ steps.gradle-cache.outputs.cache-hit }}
         run: |
@@ -216,7 +214,21 @@ jobs:
           # Actual signature and package/ABI are verified before emulator install.
           test -s "$run/official-zulip-v30.0.275.apk"
           printf '%s  %s\n' 7690bf1bfdb11cb31a7680c23e3bc2fae971ac9606dd149ed0d40ecc49b2b8af "$run/official-zulip-v30.0.275.apk" | sha256sum -c -
-      - name: Eight remaining diagnostics then all real API33 suites on the same signed APK
+      - name: Fetch and verify published pulse predecessor for real upgrade
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          run="$RUNNER_TEMP/main-exact/.workspace/runner-qa"
+          old="$run/pulse-v30.0.275-1.apk"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 --retry 2 -o "$old" https://github.com/abr797/zulip-flutter-ntf/releases/download/pulse-v30.0.275-1/pulse.apk
+          printf '%s  %s\n' d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d "$old" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$old" > "$run/old-apksigner.txt"
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/old-apksigner.txt"
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/old-apksigner.txt")" = 1
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$old" > "$run/old-badging.txt"
+          grep -q "^package: name='io.github.abr797.pulse' versionCode='275' versionName='30.0.275'" "$run/old-badging.txt"
+      - name: API33 existing notification regression and real upgrade on same signed APK
         id: android
         shell: bash
         timeout-minutes: 165
@@ -224,8 +236,7 @@ jobs:
           set -euo pipefail
           unset QA_SELECTED_SUITES
           bash "$RUNNER_TEMP/ntf/qa/native_device.sh" "$RUNNER_TEMP/main-exact/.workspace/runner-qa" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter"
-      - name: Stage only the exact passing APK and public digest
-        id: stage
+      - name: Record exact signed candidate digest (no artifact upload or release)
         shell: bash
         run: |
           set -euo pipefail
@@ -234,58 +245,6 @@ jobs:
           digest="$(cat "$run/configured-apk.sha256")"
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$digest"
-          test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$run/final-apksigner.txt"
           grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/final-apksigner.txt"
-          mkdir "$RUNNER_TEMP/pulse-delivery"
-          cp "$apk" "$RUNNER_TEMP/pulse-delivery/pulse.apk"
-          test "$(sha256sum "$RUNNER_TEMP/pulse-delivery/pulse.apk" | cut -d' ' -f1)" = "$digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "All mandatory synthetic QA passed; exact APK digest: $digest" >> "$GITHUB_STEP_SUMMARY"
-          echo "Actual cold background Firebase receiver exercised with synthetic transport; live external FCM/SSO and Owner phone smoke NOT RUN. First release, no earlier pulse to migrate." >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload final passing candidate only
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: pulse-verified
-          path: ${{ runner.temp }}/pulse-delivery/pulse.apk
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-
-  publish:
-    needs: qa
-    if: github.repository == 'abr797/zulip-flutter-ntf' && github.ref == 'refs/heads/qa/park-ntf-20261227' && needs.qa.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Download exact passing candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: pulse-verified
-          path: ${{ runner.temp }}/pulse-delivery
-      - name: Publish only verified pulse.apk via GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: abr797/zulip-flutter-ntf
-          EXPECTED_DIGEST: ${{ needs.qa.outputs.digest }}
-        run: |
-          set -euo pipefail
-          [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          apk="$RUNNER_TEMP/pulse-delivery/pulse.apk"
-          test -s "$apk"
-          test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$EXPECTED_DIGEST"
-          cat > "$RUNNER_TEMP/pulse-release-notes.md" <<NOTES
-          pulse 30.0.275 (Android 8+, arm64-v8a and x86_64).
-          APK SHA-256: $EXPECTED_DIGEST
-          Signing certificate SHA-256: ED:FC:CF:DD:E2:38:3C:BB:28:B7:3B:DA:13:59:FD:CF:6A:9C:05:5B:14:0F:6D:E9:ED:08:F0:7E:BB:9A:FB:E6
-          Source: f20eda602a9798b3abc3439834bf2cc7192f2eca; Zulip Flutter upstream v30.0.275.
-          QA evidence: https://github.com/abr797/zulip-flutter-ntf/actions/runs/$GITHUB_RUN_ID
-          Exact same source/toolchain Flutter analyze, 3918 passing tests (14 skipped), four legacy/E2EE policy tests: https://github.com/abr797/zulip-flutter-ntf/actions/runs/52306895534 (reused, not repeated).
-          Exact same source/toolchain native gate evidence: release lint and 16/16 JVM tests passed in run 52310847671 (reused on public cache hit; otherwise verified fresh).
-          Real isolated Android device tests, actual cold Firebase background receiver with synthetic transport, and legacy/E2EE Firebase logic tests passed. Live external Firebase/SSO and Owner phone smoke NOT RUN. Shared zulip://login scheme may show an Android chooser if official Zulip is installed. First pulse release: same-signer reinstall tested; no earlier pulse version to migrate. Rollback: uninstall pulse (local account data removed); keep untouched official Zulip separately.
-          Zulip Flutter and downstream delta are open source; see source repository and upstream licenses/notices.
-          NOTES
-          gh release create pulse-v30.0.275-1 "$apk" --repo "$GH_REPO" --target f20eda602a9798b3abc3439834bf2cc7192f2eca             --title "pulse 30.0.275" --notes-file "$RUNNER_TEMP/pulse-release-notes.md"
+          echo "Selected notification and upgrade synthetic gates passed for source $QA_EXPECTED_MAIN, tree $QA_EXPECTED_TREE, APK $digest; external FCM/SSO, Owner device, physical sound/DND and remaining PRODUCT-02 UI cases NOT RUN. No upload or publication." >> "$GITHUB_STEP_SUMMARY"

@@ -1272,14 +1272,22 @@ def main():
         print('Actual signed-release cold FlutterFire background receiver, durable managed suppression and ordinary positive control PASS; synthetic FCM transport, live external FCM NOT RUN',flush=True)
 
     def reinstall():
-        # This is the first pulse release. Test a real same-signer reinstall
-        # retaining account state; cross-version migration has no predecessor.
+        # The isolated runner installed the verified published predecessor.
+        # Prove a true upgrade, without clearing either enrolled account.
         run=args.fixture.parent
         apk=run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
         expected=(run/'configured-apk.sha256').read_text().strip()
         with apk.open('rb') as stream:
             if hashlib.file_digest(stream,'sha256').hexdigest()!=expected:
                 raise QaBlocked('Reinstall APK digest mismatch')
+        def installed_version():
+            values=set(re.findall(r'(?m)^\s*versionCode=(\d+)\b',
+                adb('shell','dumpsys','package','io.github.abr797.pulse')))
+            if len(values)!=1:
+                raise QaBlocked('Unambiguous installed pulse version unavailable')
+            return int(values.pop())
+        if installed_version()!=275:
+            raise QaBlocked('Published predecessor version not observed')
         before=control('/stats')
         if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile').splitlines():
             raise QaBlocked('Pinned official app not installed')
@@ -1304,18 +1312,48 @@ def main():
         if not foreground_app(): raise RuntimeError('Actual synthetic login link did not resolve to pulse')
         print('Actual shared Android login-link chooser and pulse selection observed (no login credential or live SSO)',flush=True)
         if 'Success' not in adb('install','-r',str(apk),timeout=120):
-            raise RuntimeError('Actual same-signer reinstall not accepted')
+            raise RuntimeError('Actual same-signer upgrade not accepted')
+        if installed_version()!=276:
+            raise RuntimeError('Candidate version not observed after upgrade')
         adb('shell','am','start','-W','-n',g['APP'])
         visible('Inbox',90)
         wait_state(lambda s:all(s['subscriptions'][str(uid)]>before['subscriptions'][str(uid)]
                        and s['active'][str(uid)]>=1 for uid in (101,102))
                    and s['logins']==before['logins'] and s['post_attempts']==before['post_attempts'],
-                   'both subscriptions restored without new login/DM after same-signer reinstall',120)
+                   'both subscriptions restored without new login/DM after same-signer upgrade',120)
         if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile').splitlines():
             raise RuntimeError('Official app lost during pulse reinstall')
         for uid in (101,102):
             event=publish(uid,1); wait_notice(event['event_id'],True)
-        print('Actual co-installation, same-signer reinstall and account retention PASS',flush=True)
+        wait_foreground('upgraded candidate')
+        def service_shade(expected_text):
+            adb('shell','cmd','statusbar','expand-notifications')
+            try:
+                deadline=time.monotonic()+60
+                while time.monotonic()<deadline:
+                    labels={n.get('text') for n in g['nodes']()
+                            if n.get('package')=='com.android.systemui'}
+                    if {'pulse notification service',expected_text} <= labels:
+                        return
+                    time.sleep(1)
+                raise RuntimeError('Expected actual foreground title/connection text not observed')
+            finally:
+                adb('shell','cmd','statusbar','collapse')
+        service_shade('Connected')
+        try:
+            for uid in (101,102):
+                if control('/stream-control',{'user':uid,'pause':True})!={'ok':True}:
+                    raise QaBlocked('Controlled stream suspension unavailable')
+            wait_state(lambda s:max(s['active'].values())==0,'both synthetic streams closed',60)
+            service_shade('Connecting or waiting for network')
+        finally:
+            for uid in (101,102):
+                if control('/stream-control',{'user':uid,'pause':False})!={'ok':True}:
+                    raise QaBlocked('Controlled stream restoration unavailable')
+        wait_state(lambda s:min(s['active'].values())>=1,'both synthetic streams restored',120)
+        service_shade('Connected')
+        print('Actual candidate foreground brand and connected/waiting/recovered text observed',flush=True)
+        print('Actual co-installation, same-signer upgrade 275 -> 276 and account retention PASS',flush=True)
 
     if args.suite=='cold-fcm':
         cold_fcm()
