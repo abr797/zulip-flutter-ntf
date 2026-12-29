@@ -48,9 +48,31 @@ def exact_report(value,forbidden):
             and not any(secret and secret in value for secret in forbidden))
 
 
-def channel_importance(report,channel):
-    values=set(re.findall(r"NotificationChannel\{mId='"+re.escape(channel)+r"'[^\n]*?mImportance=(\d+)",report))
-    return int(values.pop()) if len(values)==1 else None
+def message_channel_states(report):
+    """Read live pulse-owned preference records; absent is not unknown."""
+    section=re.search(r'(?ms)^ *PackagePreferences:[ \t]*\n(.*?)^ *Restored without uid:',report)
+    if not section: raise RuntimeError('Live OS package preference section not observed')
+    data=section[1]
+    headers=list(re.finditer(r'(?m)^ *AppSettings: ([\w.]+) \(([^)]+)\)[^\n]*$',data))
+    matches=[i for i,h in enumerate(headers) if h[1]==APP]
+    if len(matches)!=1 or not headers[matches[0]][2].isdigit():
+        raise RuntimeError('Unique live pulse OS package preference record not observed')
+    index=matches[0]
+    block=data[headers[index].end():headers[index+1].start() if index+1<len(headers) else len(data)]
+    states=dict.fromkeys(range(1,6))
+    observed=set()
+    for line in block.splitlines():
+        if not re.match(r"^ *NotificationChannel\{mId='ntf-message-",line): continue
+        identity=re.match(r"^ *NotificationChannel\{mId='ntf-message-([1-5])'",line)
+        importance=re.findall(r'\bmImportance=([0-5])(?=[,}])',line)
+        if not identity or len(importance)!=1 or 'mDeleted=true' in line:
+            raise RuntimeError('Unparseable live pulse message category record')
+        priority=int(identity[1])
+        if priority in observed: raise RuntimeError('Duplicate live pulse message category record')
+        observed.add(priority)
+        states[priority]=int(importance[0])
+    return states
+
 
 def wait_until(read,description,seconds=45):
     deadline=time.monotonic()+seconds
@@ -85,6 +107,32 @@ class DeviceUx:
         values=list(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
         return values if len(values)==4 and 0<=values[0]<values[2]<=self.width and 0<=values[1]<values[3]<=self.height else None
 
+    def _ui_failure_context(self,expected,package):
+        # Record only fixed screen/action names and structural counts, never
+        # the UI dump or arbitrary rendered content.
+        known=('Inbox','Channels','DMs','Menu','Topics','Settings',
+               'Notification sound','Diagnostics','Test notification',
+               'Pinned messages (1)','Pin message','Unpin message',
+               'Forward message','Forward to…','Choose topic','Send','Clear',
+               'No matching channels or topics.','Could not fetch message to forward',
+               'Report copied','Default priority','Allow notifications',
+               'Show notifications','Turn off notifications')
+        try:
+            nodes=[n for n in self.nodes() if self.bounds(n)]
+            target=[n for n in nodes if n.get('package')==package]
+            labels={part for n in target for part in self.label(n).splitlines()}
+            print('UI observation diagnostic:',{
+                'app_nodes':sum(n.get('package')==APP for n in nodes),
+                'settings_nodes':sum(n.get('package')=='com.android.settings' for n in nodes),
+                'system_nodes':sum(n.get('package')==SYSTEM for n in nodes),
+                'exact_matches':sum(expected in self.label(n).splitlines() for n in target),
+                'contains_matches':sum(expected in self.label(n) for n in target),
+                'scrollable':sum(n.get('scrollable')=='true' for n in target),
+                'known_labels':[label for label in known if label in labels],
+            },flush=True)
+        except Exception as error:
+            print('UI observation diagnostic unavailable:',type(error).__name__,flush=True)
+
     def node(self,text,*,package=APP,clickable=False,bottom=False,seconds=45):
         def read():
             nodes=self.candidates(text,package=package,clickable=clickable)
@@ -93,17 +141,76 @@ class DeviceUx:
                 lowest=[n for n in nodes if self.bounds(n)[1]==bottom_y]
                 return lowest[0] if len(lowest)==1 else None
             return nodes[0] if len(nodes)==1 else None
-        return wait_until(read,text,seconds)
+        try:
+            return wait_until(read,text,seconds)
+        except RuntimeError:
+            self._ui_failure_context(text,package)
+            raise
 
     def click(self,text,**kwargs):
         self.tap(self.node(text,**kwargs))
 
     def contains(self,text,seconds=45):
-        return wait_until(lambda:next((n for n in self.nodes() if n.get('package')==APP
-            and text in self.label(n) and self.bounds(n)),None),text,seconds)
+        try:
+            return wait_until(lambda:next((n for n in self.nodes() if n.get('package')==APP
+                and text in self.label(n) and self.bounds(n)),None),text,seconds)
+        except RuntimeError:
+            self._ui_failure_context(text,APP)
+            raise
 
     def back(self):
         self.adb('shell','input','keyevent','KEYCODE_BACK')
+
+    def reveal_channel_message(self,uid):
+        # A channel feed has multiple topics; the first fixture message need
+        # not fit in the viewport. Keep the same exact rendered body check and
+        # reach it only by bounded ordinary gesture on a confirmed feed.
+        marker=f'QA channel {uid}'
+        neighbors=(f'QA Unicode {uid}',f'QA empty {uid}',
+                   'QA neighbor channel','QA neighbor Unicode','QA neighbor empty')
+        swipes=0
+        diagnostic={}
+        def read():
+            nonlocal swipes
+            nodes=[n for n in self.nodes() if n.get('package')==APP and self.bounds(n)]
+            matches=[n for n in nodes if marker in self.label(n)]
+            if matches: return matches[0]
+            viewports=[n for n in nodes if n.get('scrollable')=='true'
+                       and any(c.get('package')==APP and self.bounds(c)
+                               and any(label in self.label(c) for label in neighbors)
+                               for c in n.iter('node'))]
+            diagnostic.update(viewports=len(viewports), swipes=swipes)
+            if len(viewports)==1 and swipes<3:
+                a,b,c,d=self.bounds(viewports[0])
+                x=str((a+c)//2)
+                self.adb('shell','input','swipe',x,str(b+(d-b)//4),
+                         x,str(b+3*(d-b)//4),'400')
+                swipes+=1
+                diagnostic['swipes']=swipes
+            return None
+        try:
+            return wait_until(read,'rendered account-specific channel message')
+        except RuntimeError:
+            print('Channel feed observation diagnostic:',diagnostic,flush=True)
+            raise
+
+    def pin_header(self,preview):
+        # Flutter exposes the preview and count together; its separate tooltip
+        # is not necessarily serialized by API33 UIAutomator.
+        diagnostic={}
+        expected=preview+' 1'
+        def read():
+            matches=[n for n in self.nodes() if n.get('package')==APP
+                     and n.get('clickable')=='true' and n.get('enabled')=='true'
+                     and self.bounds(n) and any(' '.join(n.get(key,'').split())==expected
+                        for key in ('text','content-desc'))]
+            diagnostic.update(matches=len(matches))
+            return matches[0] if len(matches)==1 else None
+        try:
+            return wait_until(read,'one actionable pinned message preview with count 1')
+        except RuntimeError:
+            print('Pinned header observation diagnostic:',diagnostic,flush=True)
+            raise
 
     def long_press(self,text):
         # The compact pin header repeats the exact message preview; the actual
@@ -271,7 +378,7 @@ class DeviceUx:
         before=self.control('/stats')['navigation_serial']
         self.click_search_result('qa-channel')
         self.wait_route(before,102,None)
-        self.contains('QA channel 102')
+        self.reveal_channel_message(102)
         self.back()
         self.search('neighbor',clear=True)
         self.node('No matching channels or topics.')
@@ -353,10 +460,10 @@ class DeviceUx:
     def message_actions(self):
         self.open_topic()
         self.action('QA channel 102','Pin message')
-        self.contains('Pinned messages (1)')
+        self.pin_header('QA channel 102')
         self.restart()
         self.open_topic()
-        self.contains('Pinned messages (1)')
+        self.pin_header('QA channel 102')
         self.back()
         self.switch(101)
         self.open_topic(101)
@@ -364,8 +471,7 @@ class DeviceUx:
         self.back()
         self.switch(102)
         self.open_topic()
-        self.contains('Pinned messages (1)')
-        self.click('Pinned messages (1)')
+        self.tap(self.pin_header('QA channel 102'))
         self.node('Pinned messages (1)')
         serial=self.control('/stats')['numeric_serial']
         self.click('QA channel 102',clickable=True)
@@ -388,7 +494,7 @@ class DeviceUx:
         self.check_forward_counts(['dm'])
         self.contains('QA channel 102')
         self.back()
-        self.contains('Pinned messages (1)')
+        self.pin_header('QA channel 102')
         self.forward_picker()
         self.click('Channels',clickable=True)
         self.click('qa-channel')
@@ -431,6 +537,76 @@ class DeviceUx:
 
     def test_keys(self):
         return {key for key in self.adb('shell','cmd','notification','list').splitlines() if APP in key and ':test:' in key}
+
+    @staticmethod
+    def _component(value):
+        package, cls=value.split('/',1)
+        return package+'/'+(package+cls if cls.startswith('.') else cls)
+
+    def resumed_components(self):
+        report=self.adb('shell','dumpsys','activity','activities')
+        return {self._component(component) for line in report.splitlines()
+                if 'topResumedActivity' in line or 'mResumedActivity' in line
+                for component in re.findall(r'(?<![\w.])([\w.]+/[\w.$]+)',line)}
+
+    def default_category_switch(self):
+        # Android 13 can render category settings in a panel. Resolve the
+        # same OS action without launching it; the user tap in pulse must
+        # bring that resolved activity to the foreground (not app settings).
+        response=self.adb('shell','cmd','package','resolve-activity','--brief',
+                          '-a','android.settings.CHANNEL_NOTIFICATION_SETTINGS')
+        resolved={self._component(line.strip()) for line in response.splitlines()
+                  if re.fullmatch(r'com\.android\.settings/[\w.$]+',line.strip())}
+        if len(resolved)!=1: raise RuntimeError('Unique OS channel settings activity not resolved')
+        default='ntfy messages (default priority)'
+        other={f'ntfy messages ({p} priority)' for p in ('minimum','low','high','maximum')}
+        labels={'allow notifications','show notifications','all '+default+' notifications'}
+        diagnostic={}
+        def words(n):
+            return {part.strip().casefold() for key in ('text','content-desc')
+                    for part in n.get(key,'').splitlines() if part.strip()}
+        def read():
+            active=self.resumed_components()==resolved
+            nodes=[n for n in self.nodes() if n.get('package')=='com.android.settings' and self.bounds(n)]
+            visible=set().union(*(words(n) for n in nodes))
+            wrong=any(name in visible or 'all '+name+' notifications' in visible for name in other)
+            # Associate each exact master label with its nearest actionable
+            # row. Never widen to a screen/list ancestor to find a switch.
+            parents={child:parent for parent in nodes for child in list(parent)}
+            def is_switch(n):
+                return (n.get('package')=='com.android.settings' and self.bounds(n)
+                        and n.get('checkable')=='true'
+                        and (n.get('class')=='android.widget.Switch'
+                             or n.get('resource-id','').endswith(':id/switch_widget')))
+            matches=set()
+            ambiguous=False
+            for label_node in nodes:
+                if not words(label_node)&labels: continue
+                row=label_node
+                while row is not None and row.get('clickable')!='true' and not is_switch(row):
+                    row=parents.get(row)
+                if row is None or row.get('scrollable')=='true':
+                    ambiguous=True
+                    continue
+                choices=[c for c in row.iter('node') if is_switch(c)]
+                if len(choices)!=1: ambiguous=True
+                else: matches.add(choices[0])
+            selected=next(iter(matches)) if not ambiguous and len(matches)==1 else None
+            ready=(selected is not None and selected.get('checked')=='true'
+                   and selected.get('enabled')=='true')
+            diagnostic.update(resolved_active=active, settings_nodes=len(nodes),
+                              category_name_visible=default in visible, wrong_category=wrong,
+                              master_label=bool(visible&labels), switches=len(matches),
+                              ambiguous=ambiguous, ready=ready,
+                              turn_off_label='turn off notifications' in visible)
+            # If the panel omits the category title, the exact category
+            # identity is proved by the subsequent OS importance transition.
+            return selected if active and not wrong and ready else None
+        try:
+            return wait_until(read,'resolved OS channel screen with unique enabled master switch')
+        except RuntimeError:
+            print('OS category screen observation diagnostic:',diagnostic,flush=True)
+            raise
 
     def notifications(self):
         self.settings()
@@ -476,9 +652,10 @@ class DeviceUx:
             return event
         real_notice(3,3)
         real_notice(1,2)
-        def importance(priority):
-            return channel_importance(self.adb('shell','dumpsys','notification','--noredact'),f'ntf-message-{priority}')
-        if importance(3)!=3 or importance(2)!=2: raise RuntimeError('Default/low OS channel importance not observed')
+        def importance_states():
+            return message_channel_states(self.adb('shell','dumpsys','notification','--noredact'))
+        states=importance_states()
+        if states[3]!=3 or states[2]!=2: raise RuntimeError('Default/low OS channel importance not observed')
         # Opening SystemUI may reset the route-local last-test state.
         # Submit again on the current foreground route immediately before
         # reading the report, rather than expecting an obsolete session value.
@@ -513,23 +690,19 @@ class DeviceUx:
         self.click('Notification sound',clickable=True)
         for label in ('Minimum priority','Low priority','Default priority','High priority','Maximum priority'):
             self.node(label)
-        self.click('Default priority')
-        self.node('ntfy messages (default priority)',package='com.android.settings',seconds=45)
-        def switch_node():
-            nodes=[n for n in self.nodes() if n.get('package')=='com.android.settings' and self.bounds(n)]
-            labels={'allow notifications','show notifications','all ntfy messages (default priority) notifications'}
-            def marked(node):
-                return self.label(node).casefold() in labels
-            matches=set()
-            for node in nodes:
-                if not any(marked(c) for c in node.iter('node')): continue
-                choices=[c for c in node.iter('node') if c.get('checkable')=='true'
-                         and c.get('checked')=='true' and self.bounds(c)]
-                if len(choices)==1: matches.add(choices[0])
-            return next(iter(matches)) if len(matches)==1 else None
-        self.tap(wait_until(switch_node,'enabled default category notification switch'))
-        wait_until(lambda:importance(3)==0 and importance(2)==2,'specific default OS category disabled; low preserved')
-        self.back(); self.back()
+        original=importance_states()
+        if original[3]!=3 or original[2]!=2: raise RuntimeError('Expected category states before user action missing')
+        self.click('Default priority',clickable=True)
+        self.tap(self.default_category_switch())
+        wait_until(lambda:importance_states()=={**original,3:0},
+                   'specific default OS category disabled; all others preserved')
+        print('Observed user-selected default category blocked and all other category states preserved',flush=True)
+        # Some system panels close automatically after the toggle; navigate
+        # back only from the actual foreground OS settings activity.
+        if any(c.startswith('com.android.settings/') for c in self.resumed_components()): self.back()
+        self.node('Default priority',clickable=True)
+        self.back()
+        self.node('Test notification',clickable=True)
         old=self.test_keys()
         self.click('Test notification',clickable=True)
         self.contains('Enable the default pulse message category in Android settings.')
@@ -540,7 +713,7 @@ class DeviceUx:
             raise RuntimeError('Blocked message resurfaced after unrelated priority delivery')
         self.restart()
         self.settings()
-        if importance(3)!=0 or importance(2)!=2: raise RuntimeError('Category choice not retained after restart')
+        if importance_states()!={**original,3:0}: raise RuntimeError('Category choice not retained after restart')
         self.click('Test notification',clickable=True)
         self.contains('Enable the default pulse message category in Android settings.')
         # Android permission is separate from the category, observe denial in UI.

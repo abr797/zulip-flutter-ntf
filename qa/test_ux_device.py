@@ -1,9 +1,11 @@
 """Regression fixtures for the public UI and synthetic wire boundaries."""
 import unittest
+from contextlib import redirect_stdout
+import io
 from unittest.mock import patch
 from xml.etree.ElementTree import Element, SubElement
 
-from ux_device import APP, DeviceUx, exact_notice_row, exact_report, channel_importance, wait_until
+from ux_device import APP, DeviceUx, exact_notice_row, exact_report, message_channel_states, wait_until
 from ux_fixture import channel_topics, requested_message, forward_destination
 
 
@@ -176,6 +178,174 @@ class UxDeviceTest(unittest.TestCase):
             device.paste_report('secret\ncanary',['secretcanary'])
         self.assertEqual(taps,[])
 
+    def test_channel_marker_can_be_reached_by_bounded_user_scroll(self):
+        root=Element('hierarchy')
+        viewport=SubElement(root,'node',{'package':APP,'scrollable':'true',
+            'bounds':'[0,120][1080,1650]'})
+        SubElement(viewport,'node',{'package':APP,'content-desc':'QA empty 102',
+            'bounds':'[12,500][1068,580]'})
+        device,taps=self.device(root)
+        actions=[]
+        def adb(*args):
+            actions.append(args)
+            if args[:3]==('shell','input','swipe'):
+                SubElement(viewport,'node',{'package':APP,'content-desc':'QA channel 102',
+                    'bounds':'[12,220][1068,300]'})
+            return ''
+        device.adb=adb
+        def poll(read,description,*args,**kwargs):
+            for _ in range(5):
+                result=read()
+                # ElementTree leaves are false despite a valid observation.
+                if result is not None and result is not False: return result
+            raise RuntimeError('Not observed: '+description)
+        with patch('ux_device.wait_until',side_effect=poll):
+            marker=device.reveal_channel_message(102)
+        self.assertIn('QA channel 102',device.label(marker))
+        self.assertEqual(len(actions),1)
+        self.assertEqual(actions[0][:3],('shell','input','swipe'))
+        self.assertEqual(taps,[])
+
+    def test_channel_scroll_is_bounded_even_when_old_message_missing(self):
+        root=Element('hierarchy')
+        viewport=SubElement(root,'node',{'package':APP,'scrollable':'true',
+            'bounds':'[0,120][1080,1650]'})
+        SubElement(viewport,'node',{'package':APP,'content-desc':'QA empty 102',
+            'bounds':'[12,500][1068,580]'})
+        device,taps=self.device(root)
+        actions=[]
+        device.adb=lambda *args: actions.append(args) or ''
+        def poll(read,description,*args,**kwargs):
+            for _ in range(10): self.assertIsNone(read())
+            raise RuntimeError('Not observed: '+description)
+        with patch('ux_device.wait_until',side_effect=poll):
+            with self.assertRaises(RuntimeError): device.reveal_channel_message(102)
+        self.assertEqual(len(actions),3)
+        self.assertTrue(all(a[:3]==('shell','input','swipe') for a in actions))
+        self.assertEqual(taps,[])
+
+    def test_failed_ux_observation_logs_only_allowlisted_state_and_counts(self):
+        root=Element('hierarchy')
+        SubElement(root,'node',{'package':APP,'text':'Channels',
+            'bounds':'[12,200][1068,280]'})
+        SubElement(root,'node',{'package':APP,'text':'secret-canary-do-not-log',
+            'bounds':'[12,300][1068,380]'})
+        device,_=self.device(root)
+        output=io.StringIO()
+        with redirect_stdout(output), patch('ux_device.wait_until',side_effect=self.immediate_poll):
+            with self.assertRaises(RuntimeError): device.node('qa-topic')
+            with self.assertRaises(RuntimeError): device.contains('qa-topic')
+        self.assertIn('Channels',output.getvalue())
+        self.assertIn('app_nodes',output.getvalue())
+        self.assertNotIn('secret-canary-do-not-log',output.getvalue())
+
+    def test_channel_scroll_does_not_guess_at_unrelated_or_ambiguous_viewport(self):
+        for defect in ('unrelated','ambiguous'):
+            with self.subTest(defect=defect):
+                root=Element('hierarchy')
+                for _ in range(2 if defect=='ambiguous' else 1):
+                    viewport=SubElement(root,'node',{'package':APP,'scrollable':'true',
+                        'bounds':'[0,120][1080,1650]'})
+                    SubElement(viewport,'node',{'package':APP,
+                        'content-desc':'QA empty 101' if defect=='unrelated' else 'QA empty 102',
+                        'bounds':'[12,500][1068,580]'})
+                device,taps=self.device(root)
+                device.adb=lambda *args: self.fail('unexpected swipe on unconfirmed viewport')
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    with self.assertRaises(RuntimeError): device.reveal_channel_message(102)
+                self.assertEqual(taps,[])
+
+    def test_pin_header_uses_visible_preview_and_count_not_android_tooltip(self):
+        root=Element('hierarchy')
+        row=SubElement(root,'node',{'package':APP,'clickable':'true','enabled':'true',
+            'bounds':'[0,100][1080,210]','content-desc':'QA channel 102\n1'})
+        SubElement(root,'node',{'package':APP,'clickable':'true','enabled':'true',
+            'bounds':'[20,300][1000,430]','content-desc':'QA Sender\n10:53 PM\nQA channel 102'})
+        device,taps=self.device(root)
+        with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+            with self.assertRaisesRegex(RuntimeError,'Not observed: Pinned messages'):
+                device.contains('Pinned messages (1)')
+            self.assertIs(device.pin_header('QA channel 102'),row)
+            row.set('content-desc','QA channel 102\n2')
+            with self.assertRaises(RuntimeError): device.pin_header('QA channel 102')
+        self.assertEqual(taps,[])
+
+    def test_pin_header_rejects_disabled_or_duplicate_preview_count(self):
+        for defect in ('disabled','duplicate','wrong-preview'):
+            with self.subTest(defect=defect):
+                root=Element('hierarchy')
+                attrs={'package':APP,'clickable':'true','enabled':'true',
+                    'bounds':'[0,100][1080,210]','content-desc':'QA channel 102\n1'}
+                row=SubElement(root,'node',attrs)
+                if defect=='disabled': row.set('enabled','false')
+                if defect=='duplicate': SubElement(root,'node',attrs)
+                if defect=='wrong-preview': row.set('content-desc','QA channel 101\n1')
+                device,taps=self.device(root)
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    with self.assertRaises(RuntimeError): device.pin_header('QA channel 102')
+                self.assertEqual(taps,[])
+
+    def test_android_category_switch_requires_resolved_foreground_activity_and_unique_control(self):
+        for defect in ('none','unlabeled-header','wrong-activity','wrong-channel','ambiguous','disabled','unchecked-master','unrelated-sibling'):
+            with self.subTest(defect=defect):
+                root=Element('hierarchy')
+                attrs={'package':'com.android.settings','bounds':'[0,0][1080,300]',
+                       'enabled':'true'}
+                if defect!='unlabeled-header':
+                    title='ntfy messages (low priority)' if defect=='wrong-channel' else 'ntfy messages (default priority)'
+                    for _ in range(2): SubElement(root,'node',dict(attrs,text=title))
+                bar=SubElement(root,'node',dict(attrs,clickable='true'))
+                SubElement(bar,'node',dict(attrs,text='Allow notifications'))
+                switch=SubElement(bar,'node',dict(attrs,**{'class':'android.widget.Switch',
+                    'checkable':'true','checked':'true','bounds':'[800,120][1050,250]'}))
+                if defect=='ambiguous': SubElement(bar,'node',dict(switch.attrib))
+                if defect=='disabled': switch.set('enabled','false')
+                if defect=='unchecked-master':
+                    switch.set('checked','false')
+                    SubElement(bar,'node',dict(switch.attrib,checked='true'))
+                if defect=='unrelated-sibling':
+                    bar.remove(switch)
+                    unrelated=SubElement(root,'node',dict(attrs,clickable='true'))
+                    unrelated.append(switch)
+                device,taps=self.device(root)
+                resolved='com.android.settings/.notification.app.ChannelPanelActivity'
+                resumed='com.android.settings/.Settings$AppNotificationSettingsActivity' if defect=='wrong-activity' else resolved
+                def adb(*args):
+                    if args[:4]==('shell','cmd','package','resolve-activity'):
+                        return 'priority=1\n'+resolved
+                    if args==('shell','dumpsys','activity','activities'):
+                        return 'topResumedActivity: ActivityRecord{test u0 '+resumed+' t1}'
+                    self.fail('unexpected adb action')
+                device.adb=adb
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    if defect in ('none','unlabeled-header'):
+                        self.assertIs(device.default_category_switch(),switch)
+                    else:
+                        with self.assertRaises(RuntimeError): device.default_category_switch()
+                self.assertEqual(taps,[])
+
+    def test_message_channel_states_are_package_scoped_and_fail_closed(self):
+        def row(priority,importance):
+            return f"  NotificationChannel{{mId='ntf-message-{priority}', mName=fixture, mImportance={importance}, mDeleted=false}}"
+        def report(*rows,duplicate=False):
+            return '\n'.join(['PackagePreferences:',
+                '  AppSettings: io.github.abr797.pulse (10100)',*rows,
+                '  AppSettings: official.zulip (10101)',row(3,4),row(1,1),
+                *(['  AppSettings: io.github.abr797.pulse (10102)',row(3,3)] if duplicate else []),
+                'Restored without uid:', '  AppSettings: io.github.abr797.pulse (UNKNOWN_UID)',row(3,4)])
+        before=report(row(2,2),row(3,3),row(4,4))
+        after=report(row(2,2),row(3,0),row(4,4))
+        self.assertEqual(message_channel_states(before),{1:None,2:2,3:3,4:4,5:None})
+        self.assertEqual(message_channel_states(after),{**message_channel_states(before),3:0})
+        for malformed in (report(row(2,2),row(3,3),row(4,4),row(4,2)),
+                          report(row(2,2),row(3,3),row(4,4),row(4,4)),
+                          report(row(2,2),row(3,3),row(4,'unknown')),
+                          report(row(2,2),row(3,3),duplicate=True),
+                          before.replace('Restored without uid:','Other:'),
+                          before.replace('io.github.abr797.pulse (10100)','unrelated.app (10100)')):
+            with self.subTest(malformed=malformed):
+                with self.assertRaises(RuntimeError): message_channel_states(malformed)
+
     def test_title_and_state_must_belong_to_same_leaf_notification(self):
         title='pulse notification service'
         row=self.row(title,'Connected')
@@ -212,12 +382,7 @@ class UxDeviceTest(unittest.TestCase):
         self.assertFalse(exact_report(report,['12:00:00']))
         self.assertFalse(exact_report(report.replace('Default: Enabled','Default: token'),[]))
 
-    def test_channel_state_and_leaf_wait(self):
-        report="NotificationChannel{mId='ntf-message-3', mName=default, mImportance=0, mSound=x}\nNotificationChannel{mId='ntf-message-2', mImportance=2}"
-        self.assertEqual(channel_importance(report,'ntf-message-3'),0)
-        self.assertEqual(channel_importance(report,'ntf-message-2'),2)
-        self.assertIsNone(channel_importance(report,'ntf-message-1'))
-        self.assertIsNone(channel_importance(report+"\nNotificationChannel{mId='ntf-message-3', mImportance=3}",'ntf-message-3'))
+    def test_wait_accepts_leaf_element(self):
         leaf=Element('node')
         self.assertIs(wait_until(lambda:leaf,'leaf',seconds=1),leaf)
 

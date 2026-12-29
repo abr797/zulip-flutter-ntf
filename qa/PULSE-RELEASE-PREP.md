@@ -189,3 +189,38 @@ Verify the entire LF-removed copied report exactly against the allowlisted
 on-screen value and canaries; clear the local field and observe it empty.
 No direct clipboard reads, no private text/logs, no source changes or reduced
 acceptance criteria. Actual Android retest is mandatory.
+
+## Repeat after run #28 viewport, pin header and OS category observations
+
+Run #28 (52583080694) passed all fresh gates, 4002 Flutter tests (14 skipped)
+and permanent signing on the same source/tree. Its SHA-256
+`bf016eece06067aae30320e1480547a6fe3d7dc9421d0f0205c11400d629edf8`
+differs from #26. DM and group pin suite PASS; three UX suites FAIL at:
+the rendered channel body after the authenticated channel narrow; the pin
+header tooltip after pinning the actual message; and the Android default
+category title after tapping the pulse priority row. Notification connection,
+local test, real priority 3/2 delivery and full copied diagnostic report
+passed before the latter stop. 17 mandatory regressions deferred, 12 historical
+cases NOT RUN, no publication.
+
+Two exact-source Flutter probes pass: the account-specific channel marker
+is initially outside the visible viewport and becomes visible on ordinary
+scroll; the pin header exposes preview plus count as its actionable semantic
+label, with the longer title separately in a tooltip. Use at most three
+ordinary scrolls of the unique confirmed feed and still require the same
+body; require a unique enabled actionable preview with count 1, tap it and
+observe the actual pin sheet title and the existing navigation/action outcomes.
+The Android category failure's cause is not yet confirmed on device; verify
+the actual resumed activity resolved for the OS category-settings action,
+reject ambiguous or wrong-priority screens, tap only the unique label-associated
+master switch after validating checked/enabled state. Require exactly priority
+3 to become blocked and every other category to remain unchanged, using only
+unique live pulse-owned OS preference records (lazy absent categories distinct
+from unknown/ambiguous; reject malformed and duplicate records). Retain the real blocked-default/low-delivery
+and permission/restart checks. On failed observations log only structural
+counts, flags and fixed known labels, not raw dumps or arbitrary text.
+
+Keep the exact #26 digest rule rather than introducing a third reuse path:
+the next candidate may differ, and generic observation diagnostics changed
+for all UX cases. No product code, workflow, signing, source pin, or release
+changes. Android retest is mandatory; #28 is not PARK acceptance.
