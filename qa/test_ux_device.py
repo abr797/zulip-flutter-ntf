@@ -423,6 +423,74 @@ class UxDeviceTest(unittest.TestCase):
                     self.assertIn('OS category transition diagnostic:',output.getvalue())
                     self.assertIn(str(after),output.getvalue())
 
+    def test_denied_permission_ui_requires_settled_denial_and_actual_feedback(self):
+        for defect in ('none','not-revoked','flags-not-applied','lost-denial','no-inbox','missing-feedback','new-notification','changed-during-test'):
+            with self.subTest(defect=defect):
+                root=Element('hierarchy')
+                attrs={'package':APP,'bounds':'[0,0][1080,300]','enabled':'true'}
+                def node(text,clickable=False):
+                    return SubElement(root,'node',dict(attrs,text=text,clickable=str(clickable).lower()))
+                inbox,menu,settings=node('Inbox'),node('Menu',True),node('Settings',True)
+                connection,denied,test=node('Notification connection'),node('Android notifications disabled'),node('Test notification',True)
+                feedback=node('Allow pulse notifications in Android settings.')
+                device,taps=self.device(root)
+                granted=True
+                flags={'USER_SET','USER_SENSITIVE_WHEN_DENIED'}
+                started=False
+                stopped=False
+                commands=[]
+                permission='android.permission.POST_NOTIFICATIONS'
+                def adb(*args):
+                    nonlocal granted,started,stopped
+                    commands.append(args)
+                    if args==('shell','dumpsys','package',APP):
+                        if defect=='changed-during-test' and test in taps: granted=True
+                        return permission+': granted='+str(granted).lower()+', flags=[ '+'|'.join(sorted(flags))+']'
+                    if args[:4]==('shell','pm','revoke',APP):
+                        if defect!='not-revoked': granted=False
+                    elif args[:4]==('shell','pm','set-permission-flags',APP):
+                        if defect!='flags-not-applied': flags.update(v.upper().replace('-','_') for v in args[5:])
+                    elif args[:4]==('shell','pm','clear-permission-flags',APP):
+                        flags.difference_update(v.upper().replace('-','_') for v in args[5:])
+                    elif args[:4]==('shell','pm','grant',APP): granted=True
+                    elif args==('shell','am','force-stop',APP): stopped=True
+                    elif args==('shell','am','start','-W','-n',device.activity):
+                        # Hypothetical no-UI outcome until a clean relaunch in
+                        # a settled denied state; the device cause isn't proven.
+                        started=stopped and 'USER_FIXED' in flags
+                        if defect=='lost-denial': granted=True
+                    elif args==('shell','cmd','notification','list'):
+                        return APP+':test:unexpected' if defect=='new-notification' and test in taps else ''
+                    elif args==('shell','dumpsys','window'):
+                        return 'mCurrentFocus=Window{test u0 '+APP+'/.MainActivity}'
+                    else: self.fail('unexpected adb action')
+                    return ''
+                device.adb=adb
+                def nodes():
+                    if not started or defect=='no-inbox': return []
+                    if test in taps: return [connection,denied,test] if defect=='missing-feedback' else [connection,denied,test,feedback]
+                    if settings in taps: return [connection,denied,test]
+                    if menu in taps: return [settings]
+                    return [inbox,menu]
+                device.nodes=nodes
+                device.ui_dump_status=lambda:'no idle state' if defect=='no-inbox' else 'fixture'
+                output=io.StringIO()
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll), redirect_stdout(output):
+                    if defect=='none': device.check_denied_permission_ui()
+                    else:
+                        with self.assertRaises(RuntimeError): device.check_denied_permission_ui()
+                self.assertTrue(granted)
+                self.assertEqual(flags,{'USER_SET','USER_SENSITIVE_WHEN_DENIED'})
+                if defect=='none':
+                    self.assertEqual(taps,[menu,settings,test])
+                    self.assertIn(('shell','am','force-stop',APP),commands)
+                elif defect in ('not-revoked','flags-not-applied','lost-denial','no-inbox'):
+                    self.assertEqual(taps,[])
+                if defect=='no-inbox':
+                    self.assertIn("'dump_status': 'no idle state'",output.getvalue())
+                    self.assertIn("'focused_app': True",output.getvalue())
+                    self.assertIn('Restart launch diagnostic:',output.getvalue())
+
     def test_message_channel_states_are_package_scoped_and_fail_closed(self):
         def row(priority,importance):
             return f"  NotificationChannel{{mId='ntf-message-{priority}', mName=fixture, mImportance={importance}, mDeleted=false}}"

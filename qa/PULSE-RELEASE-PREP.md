@@ -350,3 +350,48 @@ must pass on the same freshly signed candidate; never reuse #31 evidence
 as a PASS for different bytes. Default non-gated execution remains
 independent. Exact source/tree, signing, public dependency caches and
 no-upload/no-publication controls unchanged.
+
+## Repeat after run #32: isolated settled permission denial
+
+Run #32 (52617763025), job 162824177118: fresh gates incl. Flutter 4002
+PASS/14 SKIP, lint, permanent signer/build and verified predecessor/co-install
+preconditions PASS. Signed SHA-256
+`790067c0bc94103283d43aa910a31a3d5a89a8bbfbcb9bc716dd8308e05cb522`.
+Notifications first confirmed actual selected-account connection recovery,
+local test, real p3/p2 and full report paste; then **actual user-selected
+default category blocked, all other message category states and app
+permission preserved**. Actual blocked p3/test, surviving p2 delivery,
+category persistence after restart and blocked-test UI passed (execution
+reached the separate app permission check). Finally real pm revoke verified
+granted=false, am start and Inbox observation timed out, UI diagnostic had
+zero app/Settings/SystemUI nodes. Exact device cause (permission prompt,
+launch/task race or UIAutomator idle/root failure) unconfirmed; no conclusion
+of product or runner defect from zero nodes alone. 0 PASS / 1 FAIL / 20
+deferred NOT RUN, 12 historical NOT RUN, final digest step skipped, no
+publication. Earlier successes are historical, not new exact candidate PASS.
+
+Pinned upstream `lib/notifications/receive.dart` calls requestPermission
+at each process start, and revocation may terminate the process. For this
+isolated UX check, simulate an already-settled repeated Android denial
+(USER_SET/USER_FIXED, as documented by Android runtime permissions
+inspection) using pm revoke plus permission flags, confirm actual false
+grant and both flags before and after the same proven force-stop/start
+path, and again after real UI interaction. This exercises the requested
+denied-state UI, not the first user-facing request dialog. Require actual
+Inbox, settings denial label, actionable Test notification, exact refusal
+feedback, no new test ID, and still-denied OS state. Restore original
+user flags and verify regrant in finally. The existing actual initial
+grant dialog and separate baseline ordinary revoke/regrant delivery
+suite remain unchanged. No source changes and no production or real
+phone permission changes. RED on no Inbox in the synthetic restart fixture;
+GREEN, negative missing flags/grant, regrant during launch/test, missing
+Inbox/feedback and unexpected test notice. Failure-only UI diagnostics
+now include safe UI dump status and focused-app/controller booleans
+if zero nodes, plus safe am-start status/activity flags after restart
+failure; permission mismatch logs only grant/USER_SET/USER_FIXED booleans.
+
+The sole unresolved notifications UX remains first. If it passes, run the
+remaining three UX and seventeen changed-boundary regressions; all 21 fresh
+on the same newly signed candidate remain mandatory. No altered workflow,
+source/tree pins, signer, public dependency caches or release controls;
+actual denied-state Android outcome still requires retest.

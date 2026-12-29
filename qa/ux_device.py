@@ -88,6 +88,7 @@ class DeviceUx:
     """Reuse the reviewed baseline ADB and UIAutomator public interfaces."""
     def __init__(self,g,control,chooser,accounts,wait_state,notice_record,pending_intent):
         self.adb=g['adb']; self.nodes=g['nodes']; self.label=g['label']; self.tap=g['tap']
+        self.ui_dump_status=lambda:g.get('last_dump_status','unavailable')
         self.control=control; self.chooser=chooser; self.accounts=accounts
         self.wait_state=wait_state; self.notice_record=notice_record; self.pending_intent=pending_intent; self.activity=g['APP']
         sizes=re.findall(r'(?m)^\s*(?:Physical|Override) size:\s*(\d+)x(\d+)\s*$',self.adb('shell','wm','size'))
@@ -121,7 +122,7 @@ class DeviceUx:
             nodes=[n for n in self.nodes() if self.bounds(n)]
             target=[n for n in nodes if n.get('package')==package]
             labels={part for n in target for part in self.label(n).splitlines()}
-            print('UI observation diagnostic:',{
+            diagnostic={
                 'app_nodes':sum(n.get('package')==APP for n in nodes),
                 'settings_nodes':sum(n.get('package')=='com.android.settings' for n in nodes),
                 'system_nodes':sum(n.get('package')==SYSTEM for n in nodes),
@@ -129,7 +130,16 @@ class DeviceUx:
                 'contains_matches':sum(expected in self.label(n) for n in target),
                 'scrollable':sum(n.get('scrollable')=='true' for n in target),
                 'known_labels':[label for label in known if label in labels],
-            },flush=True)
+                'dump_status':self.ui_dump_status(),
+            }
+            if not nodes:
+                try: focused=self.focused_component()
+                except Exception: focused=None
+                diagnostic.update(focus_known=focused is not None,
+                    focused_app=bool(focused and focused.startswith(APP+'/')),
+                    focused_permission_controller=bool(focused and focused.split('/',1)[0] in
+                        {'com.android.permissioncontroller','com.google.android.permissioncontroller'}))
+            print('UI observation diagnostic:',diagnostic,flush=True)
         except Exception as error:
             print('UI observation diagnostic unavailable:',type(error).__name__,flush=True)
 
@@ -288,8 +298,15 @@ class DeviceUx:
 
     def restart(self):
         self.adb('shell','am','force-stop',APP)
-        self.adb('shell','am','start','-W','-n',self.activity)
-        self.node('Inbox',bottom=True,seconds=90)
+        launch=self.adb('shell','am','start','-W','-n',self.activity)
+        try:
+            self.node('Inbox',bottom=True,seconds=90)
+        except RuntimeError:
+            print('Restart launch diagnostic:',{
+                'status_ok':bool(re.search(r'(?m)^Status: ok *$',launch or '')),
+                'activity_reported':bool(re.search(r'(?m)^Activity: '+re.escape(APP)+r'/',launch or '')),
+            },flush=True)
+            raise
 
     def search(self,query,*,clear=False):
         if clear: self.click('Clear',clickable=True)
@@ -660,6 +677,52 @@ class DeviceUx:
         self.input_field('Find channels and topics',expected_value='')
         self.hide_keyboard()
 
+    def check_denied_permission_ui(self):
+        # The pinned upstream requests permission at every process start.
+        # Test the settled, user-denied Android state, not a transient request
+        # dialog. USER_FIXED represents a repeated denial; this is a real OS
+        # permission fixture, not a production permission-setting change.
+        permission='android.permission.POST_NOTIFICATIONS'
+        def state():
+            report=self.adb('shell','dumpsys','package',APP)
+            rows=re.findall(r'(?m)^[ \t]*android\.permission\.POST_NOTIFICATIONS: granted=(true|false), flags=\[([^\]\n]*)\][ \t]*$',report)
+            if len(rows)!=1: raise RuntimeError('Unique live notification permission state not observed')
+            granted,flags=rows[0]
+            return granted=='true',{flag.strip() for flag in flags.split('|') if flag.strip()}
+        def require_denied():
+            granted,flags=state()
+            if granted or not {'USER_SET','USER_FIXED'}<=flags:
+                print('Permission denial diagnostic:',{'granted':granted,'user_set':'USER_SET' in flags,'user_fixed':'USER_FIXED' in flags},flush=True)
+                raise RuntimeError('Settled OS notification permission denial not observed')
+        granted,initial_flags=state()
+        if not granted: raise RuntimeError('Expected granted notification permission before denial')
+        introduced=[flag for flag in ('user-set','user-fixed')
+                    if flag.upper().replace('-','_') not in initial_flags]
+        try:
+            self.adb('shell','pm','revoke',APP,permission)
+            self.adb('shell','pm','set-permission-flags',APP,permission,'user-set','user-fixed')
+            require_denied()
+            # Revocation can kill the app. Use the same clean restart path
+            # already proved for the category-retention scenario.
+            self.restart()
+            require_denied()
+            self.settings()
+            self.contains('Android notifications disabled')
+            old=self.test_keys()
+            self.click('Test notification',clickable=True)
+            self.contains('Allow pulse notifications in Android settings.')
+            if self.test_keys()-old: raise RuntimeError('Denied permission generated a test notification')
+            require_denied()
+            print('Observed settled Android permission denial, UI feedback and no new test notification',flush=True)
+        finally:
+            if introduced:
+                self.adb('shell','pm','clear-permission-flags',APP,permission,*introduced)
+            self.adb('shell','pm','grant',APP,permission)
+            restored,flags=state()
+            if not restored: raise RuntimeError('Actual OS notification permission regrant not observed')
+            user_flags={'USER_SET','USER_FIXED'}
+            if flags&user_flags!=initial_flags&user_flags: raise RuntimeError('Initial notification permission flags not restored')
+
     def notifications(self):
         self.settings()
         self.contains('Connected')
@@ -746,19 +809,5 @@ class DeviceUx:
         if self.category_states()!={**original,3:0}: raise RuntimeError('Category choice not retained after restart')
         self.click('Test notification',clickable=True)
         self.contains('Enable the default pulse message category in Android settings.')
-        # Android permission is separate from the category, observe denial in UI.
-        self.adb('shell','pm','revoke',APP,'android.permission.POST_NOTIFICATIONS')
-        try:
-            if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',self.adb('shell','dumpsys','package',APP)):
-                raise RuntimeError('Actual OS permission denial not observed')
-            self.adb('shell','am','start','-W','-n',self.activity)
-            self.node('Inbox',bottom=True,seconds=90)
-            self.settings()
-            self.contains('Android notifications disabled')
-            old=self.test_keys()
-            self.click('Test notification',clickable=True)
-            self.contains('Allow pulse notifications in Android settings.')
-            if self.test_keys()-old: raise RuntimeError('Denied permission generated a test notification')
-        finally:
-            self.adb('shell','pm','grant',APP,'android.permission.POST_NOTIFICATIONS')
+        self.check_denied_permission_ui()
         print('NTF-UX-01 state, 02 actual local notice and blocked category, 03 safe report/copy, 04 Android category launch PASS',flush=True)
