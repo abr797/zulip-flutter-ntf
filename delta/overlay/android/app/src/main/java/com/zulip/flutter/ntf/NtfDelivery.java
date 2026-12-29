@@ -63,8 +63,15 @@ final class NtfDelivery implements AutoCloseable {
         }
     }
 
-    private static final class CheckpointFailure extends IllegalStateException {}
-    private static final class DisplayFailure extends IllegalStateException {}
+    // Keep the exception types private; explicit package-visible constructors
+    // avoid synthetic accessors when Android desugars the enclosing callbacks.
+    private static final class CheckpointFailure extends IllegalStateException {
+        CheckpointFailure() {}
+    }
+
+    private static final class DisplayFailure extends IllegalStateException {
+        DisplayFailure() {}
+    }
 
     NtfDelivery(String baseUrl, String topic, Checkpoint checkpoint,
                 Consumer<NtfStream.Message> display, Runnable statusChanged) {
