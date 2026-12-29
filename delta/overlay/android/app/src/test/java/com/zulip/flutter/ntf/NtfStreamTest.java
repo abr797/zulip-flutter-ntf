@@ -103,6 +103,48 @@ public class NtfStreamTest {
     }
 
     @Test
+    public void connectionStateRequiresAcceptedStreamAndReflectsFailure() throws Exception {
+        CountDownLatch requested = new CountDownLatch(1);
+        CountDownLatch accept = new CountDownLatch(1);
+        CountDownLatch disconnect = new CountDownLatch(1);
+        server.createContext("/", exchange -> {
+            requested.countDown();
+            try {
+                assertTrue(accept.await(10, TimeUnit.SECONDS));
+                exchange.sendResponseHeaders(200, 0);
+                assertTrue(disconnect.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        NtfDelivery.Checkpoint checkpoint = new NtfDelivery.Checkpoint() {
+            public String read() { return null; }
+            public void write(String value) {}
+        };
+        try (NtfDelivery delivery = new NtfDelivery(baseUrl, TOPIC, checkpoint,
+                ignored -> {}, () -> {}, new long[]{60_000})) {
+            delivery.start();
+            assertTrue(requested.await(5, TimeUnit.SECONDS));
+            assertEquals(NtfDelivery.State.CONNECTING, delivery.state());
+            accept.countDown();
+            awaitState(delivery, NtfDelivery.State.CONNECTED);
+            disconnect.countDown();
+            awaitState(delivery, NtfDelivery.State.FAILED);
+            assertFalse(delivery.connected());
+        } finally {
+            accept.countDown();
+            disconnect.countDown();
+        }
+    }
+
+    private static void awaitState(NtfDelivery delivery, NtfDelivery.State expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (delivery.state() != expected && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(expected, delivery.state());
+    }
+
+    @Test
     public void receivesMessageOverHttpsWithoutRequestingHistory() throws Exception {
         AtomicReference<String> request = new AtomicReference<>();
         server.createContext("/", exchange -> {

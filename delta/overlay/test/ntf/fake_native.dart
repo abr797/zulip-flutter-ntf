@@ -50,6 +50,10 @@ class FakeNative implements NtfNative {
     && NtfRecord.decode(records[key]!).managed;
 
   @override
+  Future<NtfStatus?> status(String key) async => await managed(key)
+    ? (connection: NtfConnectionState.unknown, notificationsAllowed: null) : null;
+
+  @override
   Future<bool> ordinaryAllowed(String key) async => !removed.contains(key) && !await managed(key);
 
   @override

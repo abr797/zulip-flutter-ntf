@@ -1,11 +1,19 @@
 import 'package:flutter/services.dart';
 
+enum NtfConnectionState { connected, connecting, offline, notConfigured, failed, unknown }
+
+/// A sanitized, transient snapshot. Null at the API boundary means unmanaged.
+/// A null permission or unknown connection is not evidence of success.
+typedef NtfStatus = ({NtfConnectionState connection, bool? notificationsAllowed});
+
+
 /// The one native enrollment API, exposed via ZulipBinding for testing.
 abstract interface class NtfNative {
   Future<String?> read(String key);
   Future<void> write(String key, String record);
   Future<void> activate(String key);
   Future<bool> managed(String key);
+  Future<NtfStatus?> status(String key);
   Future<bool> ordinaryAllowed(String key);
   Future<void> restore(String key);
   Future<void> prepareRemove(String key);
@@ -33,6 +41,22 @@ class MethodChannelNtfNative implements NtfNative {
   @override
   Future<bool> managed(String key) async =>
     await _channel.invokeMethod<bool>('managed', {'key': key}) ?? false;
+
+  @override
+  Future<NtfStatus?> status(String key) async {
+    final snapshot = await _channel.invokeMapMethod<String, Object?>('status', {'key': key});
+    if (snapshot == null) return null;
+    final connection = switch (snapshot['connection']) {
+      'connected' => NtfConnectionState.connected,
+      'connecting' => NtfConnectionState.connecting,
+      'offline' => NtfConnectionState.offline,
+      'notConfigured' => NtfConnectionState.notConfigured,
+      'failed' => NtfConnectionState.failed,
+      _ => NtfConnectionState.unknown,
+    };
+    final permission = snapshot['notificationsAllowed'];
+    return (connection: connection, notificationsAllowed: permission is bool ? permission : null);
+  }
 
   @override
   Future<bool> ordinaryAllowed(String key) async =>

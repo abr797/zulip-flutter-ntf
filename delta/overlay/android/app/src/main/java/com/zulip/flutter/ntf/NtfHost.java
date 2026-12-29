@@ -2,6 +2,7 @@ package com.zulip.flutter.ntf;
 
 import android.content.Context;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -10,8 +11,10 @@ import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.StandardMethodCodec;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Small Android-only Flutter host seam. Storage and receiver changes are serial. */
@@ -101,6 +104,9 @@ public final class NtfHost implements AutoCloseable {
                     result.success(!INVALIDATION_PENDING.contains(account) && status != null
                         && NtfEnrollmentRecord.isManaged(JsonParser.parseString(status).getAsJsonObject()));
                     return;
+                case "status":
+                    result.success(statusSnapshot(context, store, account));
+                    return;
                 case "ordinaryAllowed":
                     if (REMOVED.contains(account)) { result.success(false); return; }
                     try {
@@ -157,6 +163,37 @@ public final class NtfHost implements AutoCloseable {
         } catch (Exception ignored) {
             // TLS URLs, bot replies and Keystore error detail must not cross into logs.
             result.error("ntf_operation_failed", null, null);
+        }
+    }
+
+    /** A sanitized read under the same lock as activation, revocation and logout. */
+    @Nullable static Map<String, Object> statusSnapshot(
+            Context context, NtfSecureStore store, String account) throws Exception {
+        synchronized (OPERATIONS) {
+            if (REMOVED.contains(account) || INVALIDATION_PENDING.contains(account)) return null;
+            String connection;
+            try {
+                String enrollment = store.read(account);
+                if (enrollment == null
+                        || !NtfEnrollmentRecord.isManaged(JsonParser.parseString(enrollment).getAsJsonObject())) {
+                    return null;
+                }
+                connection = NtfSubscriberService.connectionStatus(context, account);
+            } catch (Exception storageFailure) {
+                // A worker for this exact lifetime is evidence of prior activation:
+                // the host removes a first-time worker if durable activation fails.
+                // Keep its status visible, but do not claim a verified connection.
+                if (!NtfSubscriberService.hasLiveReceiver(account)) throw storageFailure;
+                connection = "unknown";
+            }
+            Map<String, Object> snapshot = new HashMap<>();
+            snapshot.put("connection", connection);
+            try {
+                snapshot.put("notificationsAllowed", NtfNotifications.notificationsAllowed(context));
+            } catch (RuntimeException ignored) {
+                // Permission unknown, not assumed granted.
+            }
+            return snapshot;
         }
     }
 

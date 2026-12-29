@@ -41,6 +41,7 @@ public final class NtfReceiver implements AutoCloseable {
     }
 
     boolean connected() { return delivery.connected(); }
+    NtfDelivery.State state() { return delivery.state(); }
     void reconnect() { delivery.reconnect(); }
     void cancel() { delivery.cancel(); }
 

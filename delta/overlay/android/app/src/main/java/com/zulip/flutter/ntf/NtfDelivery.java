@@ -35,7 +35,8 @@ final class NtfDelivery implements AutoCloseable {
     private boolean closed;
     private boolean started;
     private long generation;
-    private volatile boolean connected;
+    enum State { CONNECTING, CONNECTED, FAILED, UNKNOWN }
+    private volatile State state = State.CONNECTING;
 
     NtfDelivery(String baseUrl, String topic, Checkpoint checkpoint,
                 Consumer<NtfStream.Message> display, Runnable statusChanged) {
@@ -74,13 +75,14 @@ final class NtfDelivery implements AutoCloseable {
         }
     }
 
-    boolean connected() { return connected; }
+    State state() { return state; }
+    boolean connected() { return state == State.CONNECTED; }
 
-    private void setConnected(boolean value) {
-        if (connected != value) {
-            connected = value;
-            statusChanged.run();
-        }
+    private void setState(State value) {
+        boolean wasConnected = connected();
+        state = value;
+        // The existing foreground notice only changes when connectivity does.
+        if (wasConnected != connected()) statusChanged.run();
     }
 
     void reconnect() {
@@ -88,7 +90,7 @@ final class NtfDelivery implements AutoCloseable {
             if (closed) return;
             generation++;
             if (stream != null) stream.cancelAsync();
-            setConnected(false);
+            setState(State.CONNECTING);
             lock.notifyAll();
         }
     }
@@ -98,7 +100,7 @@ final class NtfDelivery implements AutoCloseable {
         synchronized (lock) {
             closed = true;
             if (stream != null) stream.cancelAsync();
-            setConnected(false);
+            setState(State.UNKNOWN);
             lock.notifyAll();
         }
     }
@@ -167,6 +169,7 @@ final class NtfDelivery implements AutoCloseable {
             synchronized (lock) {
                 if (closed) return;
                 attemptGeneration = generation;
+                setState(State.CONNECTING);
             }
             long start = System.nanoTime();
             try {
@@ -202,7 +205,7 @@ final class NtfDelivery implements AutoCloseable {
                                 }
                             }
                             synchronized (lock) {
-                                if (current(attemptGeneration)) setConnected(true);
+                                if (current(attemptGeneration)) setState(State.CONNECTED);
                             }
                         }
                     }, message -> {
@@ -232,7 +235,7 @@ final class NtfDelivery implements AutoCloseable {
             } finally {
                 synchronized (lock) {
                     stream = null;
-                    setConnected(false);
+                    if (!closed && generation == attemptGeneration) setState(State.FAILED);
                 }
             }
             synchronized (lock) {

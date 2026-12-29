@@ -32,22 +32,38 @@ public class NtfForegroundTest {
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity = instrumentation.startActivitySync(launch);
         instrumentation.waitForIdleSync();
+        NtfSecureStore enrollment = new NtfSecureStore(context);
         NtfSecureStore delivery = new NtfSecureStore(context, true);
         try {
             NtfSubscriberService.activate(context, first, base, "synthetic_ntf_03_first");
             NtfSubscriberService.activate(context, second, base, "synthetic_ntf_03_second");
             waitForNotice(notifications, true);
+            assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, first));
+            assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, second));
+            // A corrupted synthetic record cannot establish durable ownership.
+            // A live receiver still identifies which account needs an unknown status.
+            enrollment.write(first, "{");
+            var snapshot = NtfHost.statusSnapshot(context, enrollment, first);
+            assertNotNull(snapshot);
+            assertEquals("unknown", snapshot.get("connection"));
+            assertEquals(true, snapshot.get("notificationsAllowed"));
+            assertNull(NtfHost.statusSnapshot(context, enrollment, second));
             NtfSubscriberService.remove(first);
+            assertThrows(Exception.class, () -> NtfHost.statusSnapshot(context, enrollment, first));
+            assertEquals("notConfigured", NtfSubscriberService.connectionStatus(context, first));
+            assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, second));
             assertFalse(NtfSubscriberService.accountKeys().contains(first));
             assertTrue(NtfSubscriberService.accountKeys().contains(second));
             waitForNotice(notifications, true);
             NtfSubscriberService.remove(second);
+            assertEquals("notConfigured", NtfSubscriberService.connectionStatus(context, second));
             waitForNotice(notifications, false);
         } finally {
             NtfSubscriberService.remove(first);
             NtfSubscriberService.remove(second);
             NtfNotifications.removeAccount(context, first);
             NtfNotifications.removeAccount(context, second);
+            enrollment.remove(first);
             delivery.remove(first);
             delivery.remove(second);
             instrumentation.runOnMainSync(activity::finish);

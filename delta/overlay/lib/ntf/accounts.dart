@@ -31,6 +31,13 @@ Future<bool> ntfManages(Account account) async {
   }
 }
 
+/// Read just the current account's native status. No enrollment or network I/O.
+Future<NtfStatus?> ntfStatus(Account account) async {
+  if (!ntfEligible(account) || NtfAccounts._earlyRemoving.contains(account.id)) return null;
+  final status = await ZulipBinding.instance.ntfNative.status(_accountKey(account));
+  return NtfAccounts._earlyRemoving.contains(account.id) ? null : status;
+}
+
 /// Recheck the exact local lifetime, not just the realm/user, after async
 /// notification preparation. Logout can have started before its DB deletion.
 Future<bool> ntfOrdinaryDisplayAllowed(Account account) async {

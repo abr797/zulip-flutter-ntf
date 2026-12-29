@@ -5,7 +5,6 @@ package com.zulip.flutter.ntf;
 // Modified: non-exported, one service for validated accounts, no boot/work alarms,
 // no FCM or battery exemption, no plaintext configuration in intents or logs.
 
-import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -14,7 +13,6 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -105,6 +103,34 @@ public final class NtfSubscriberService extends Service {
             keys.addAll(retiring.keySet());
             if (running != null) keys.addAll(running.receivers.keySet());
             return keys;
+        }
+    }
+
+    static boolean hasLiveReceiver(String account) {
+        synchronized (LOCK) {
+            return running != null && running.receivers.containsKey(account);
+        }
+    }
+
+    /** Read only the requested account's live worker state, never its credentials. */
+    @NonNull static String connectionStatus(Context context, String account) {
+        synchronized (LOCK) {
+            NtfReceiver receiver = running == null ? null : running.receivers.get(account);
+            if (receiver == null && !pending.containsKey(account)) return "notConfigured";
+            try {
+                ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+                if (manager == null) return "unknown";
+                if (manager.getActiveNetwork() == null) return "offline";
+            } catch (RuntimeException ignored) {
+                return "unknown";
+            }
+            if (receiver == null) return "connecting";
+            return switch (receiver.state()) {
+                case CONNECTING -> "connecting";
+                case CONNECTED -> "connected";
+                case FAILED -> "failed";
+                case UNKNOWN -> "unknown";
+            };
         }
     }
 
@@ -242,10 +268,7 @@ public final class NtfSubscriberService extends Service {
                 for (NtfReceiver receiver : receivers.values()) connected &= receiver.connected();
                 try {
                     NotificationManager manager = getSystemService(NotificationManager.class);
-                    if (manager.areNotificationsEnabled()
-                        && (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-                            || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                                == PackageManager.PERMISSION_GRANTED)) {
+                    if (NtfNotifications.notificationsAllowed(this)) {
                         manager.notify(SERVICE_ID, notice(connected));
                     }
                 } catch (RuntimeException ignored) {

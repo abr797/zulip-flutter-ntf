@@ -21,6 +21,31 @@ public class NtfSecureStoreTest {
     }
 
     @Test
+    public void statusSnapshotIsSanitizedAndDoesNotActivateStoredEnrollment() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NtfSecureStore store = new NtfSecureStore(context);
+        String account = account();
+        String record = "{\"botId\":1,\"retryAt\":0,\"managed\":true,"
+            + "\"baseUrl\":\"https://example.invalid\","
+            + "\"topic\":\"synthetic_abcdefghijklmnopqrstuvwxyzABCDEF\"}";
+        try {
+            assertNull(NtfHost.statusSnapshot(context, store, account));
+            store.write(account, record);
+            var snapshot = NtfHost.statusSnapshot(context, store, account);
+            assertNotNull(snapshot);
+            assertEquals(2, snapshot.size());
+            assertTrue(snapshot.containsKey("connection"));
+            assertTrue(snapshot.containsKey("notificationsAllowed"));
+            assertEquals("notConfigured", snapshot.get("connection"));
+            assertEquals(NtfNotifications.notificationsAllowed(context), snapshot.get("notificationsAllowed"));
+            assertEquals(record, store.read(account));
+            assertFalse(NtfSubscriberService.accountKeys().contains(account));
+        } finally {
+            store.remove(account);
+        }
+    }
+
+    @Test
     public void recordsAreEncryptedPersistentAndIsolated() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         NtfSecureStore store = new NtfSecureStore(context);

@@ -1817,18 +1817,25 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..07c1b4cc4b433c1c89ca008345baa526
            child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
              Padding(padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 0, 8),
 diff --git a/lib/widgets/settings.dart b/lib/widgets/settings.dart
-index 5a1903c52d41ffd57f23b55f4a4ab66c63eff39b..90fe2638fc828f1848549cf9d8a933b240851cb7 100644
+index 5a1903c52d41ffd57f23b55f4a4ab66c63eff39b..e2ba9cb2bf3c917e7b8cb971067b53a5c61c4971 100644
 --- a/lib/widgets/settings.dart
 +++ b/lib/widgets/settings.dart
-@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
+@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
  import '../generated/l10n/zulip_localizations.dart';
  import '../model/settings.dart';
  import 'app_bar.dart';
 +import 'message_pin_header.dart';
  import 'page.dart';
++import 'ntf_status.dart';
  import 'store.dart';
  
-@@ -25,6 +26,7 @@ class SettingsPage extends StatelessWidget {
+ class SettingsPage extends StatelessWidget {
+@@ -21,10 +23,12 @@ class SettingsPage extends StatelessWidget {
+       appBar: ZulipAppBar(
+         title: Text(zulipLocalizations.settingsPageTitle)),
+       body: ListView(children: [
++        const NtfStatusTile(),
+         const _ThemeSetting(),
          const _BrowserPreferenceSetting(),
          const _VisitFirstUnreadSetting(),
          const _MarkReadOnScrollSetting(),
@@ -2246,7 +2253,7 @@ index 5f76d8844fbe538cb08ef9915baeafa31fd3b01f..2c7509ef8de28725445812e3001c5d9c
          .single.equals(eg.selfAccount.id);
  
 diff --git a/test/model/binding.dart b/test/model/binding.dart
-index a3b7dab37921df0ec3180652b843c3584767105d..7172bee29d18ba382a58b8b88ead880836dae40d 100644
+index a3b7dab37921df0ec3180652b843c3584767105d..3b9c414505f043bc73df1b7a6bf5317bc2ccf0fb 100644
 --- a/test/model/binding.dart
 +++ b/test/model/binding.dart
 @@ -18,6 +18,8 @@ import 'package:zulip/host/ios_notifications.g.dart';
@@ -2281,7 +2288,7 @@ index a3b7dab37921df0ec3180652b843c3584767105d..7172bee29d18ba382a58b8b88ead8808
    @override
    Stopwatch stopwatch() => clock.stopwatch();
  
-@@ -1115,3 +1125,28 @@ typedef CopySoundResourceToMediaStoreCall = ({
+@@ -1115,3 +1125,30 @@ typedef CopySoundResourceToMediaStoreCall = ({
    String targetFileDisplayName,
    String sourceResourceName,
  });
@@ -2293,6 +2300,8 @@ index a3b7dab37921df0ec3180652b843c3584767105d..7172bee29d18ba382a58b8b88ead8808
 +  Future<String?> read(String key) async => null;
 +  @override
 +  Future<bool> managed(String key) async => false;
++  @override
++  Future<NtfStatus?> status(String key) async => null;
 +  @override
 +  Future<bool> ordinaryAllowed(String key) async => true;
 +  @override

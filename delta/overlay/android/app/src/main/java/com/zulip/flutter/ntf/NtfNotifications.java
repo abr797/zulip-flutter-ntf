@@ -51,14 +51,18 @@ public final class NtfNotifications {
         return id != null && (id.startsWith(CHANNEL_PREFIX) || id.equals(SERVICE_CHANNEL));
     }
 
+    /** App-level OS permission, independent of whether the worker is connected. */
+    static boolean notificationsAllowed(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        return manager.areNotificationsEnabled()
+            && (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED);
+    }
+
     @SuppressLint("MissingPermission") // OS permission is checked immediately before post.
     void show(NtfStream.Message message) {
-        if (!manager.areNotificationsEnabled()
-            || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED)) {
-            return;
-        }
+        if (!notificationsAllowed(context)) return;
 
         final int importance;
         final int name;
