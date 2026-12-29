@@ -1,6 +1,9 @@
 package com.zulip.flutter.ntf;
 
+import android.app.ActivityManager;
 import android.content.Context;
+import android.os.Build;
+import android.os.PowerManager;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.google.gson.JsonObject;
@@ -107,6 +110,9 @@ public final class NtfHost implements AutoCloseable {
                 case "status":
                     result.success(statusSnapshot(context, store, account));
                     return;
+                case "diagnostics":
+                    result.success(diagnosticSnapshot(context, store, account));
+                    return;
                 case "testNotification":
                     result.success(testNotification(context, store, account));
                     return;
@@ -172,15 +178,27 @@ public final class NtfHost implements AutoCloseable {
     /** A sanitized read under the same lock as activation, revocation and logout. */
     @Nullable static Map<String, Object> statusSnapshot(
             Context context, NtfSecureStore store, String account) throws Exception {
+        return statusSnapshot(context, store, account, false);
+    }
+
+    @Nullable static Map<String, Object> diagnosticSnapshot(
+            Context context, NtfSecureStore store, String account) throws Exception {
+        return statusSnapshot(context, store, account, true);
+    }
+
+    private static Map<String, Object> statusSnapshot(Context context, NtfSecureStore store,
+            String account, boolean detailed) throws Exception {
         synchronized (OPERATIONS) {
             if (REMOVED.contains(account) || INVALIDATION_PENDING.contains(account)) return null;
             String connection;
+            boolean configured = false;
             try {
                 String enrollment = store.read(account);
                 if (enrollment == null
                         || !NtfEnrollmentRecord.isManaged(JsonParser.parseString(enrollment).getAsJsonObject())) {
                     return null;
                 }
+                configured = true;
                 connection = NtfSubscriberService.connectionStatus(context, account);
             } catch (Exception storageFailure) {
                 // A worker for this exact lifetime is evidence of prior activation:
@@ -196,8 +214,38 @@ public final class NtfHost implements AutoCloseable {
             } catch (RuntimeException ignored) {
                 // Permission unknown, not assumed granted.
             }
+            if (detailed) {
+                if (configured) snapshot.put("configured", true);
+                NtfSubscriberService.addDiagnostics(account, snapshot);
+                try { NtfNotifications.addChannelDiagnostics(context, snapshot); }
+                catch (RuntimeException ignored) { /* Unknown. */ }
+                addSystemDiagnostics(context, snapshot);
+            }
             return snapshot;
         }
+    }
+
+    /** Read public Android state only; no permission requests or mutations. */
+    private static void addSystemDiagnostics(Context context, Map<String, Object> snapshot) {
+        try {
+            PowerManager power = context.getSystemService(PowerManager.class);
+            if (power != null) {
+                snapshot.put("powerSave", power.isPowerSaveMode());
+                snapshot.put("batteryExempt", power.isIgnoringBatteryOptimizations(context.getPackageName()));
+            }
+        } catch (RuntimeException ignored) { /* Unknown. */ }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                ActivityManager activity = context.getSystemService(ActivityManager.class);
+                if (activity != null) snapshot.put("backgroundRestricted", activity.isBackgroundRestricted());
+            } catch (RuntimeException ignored) { /* Unknown. */ }
+        }
+        try {
+            String version = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;
+            if (version != null && version.matches("[0-9]{1,6}(\\.[0-9]{1,6}){1,3}")) {
+                snapshot.put("version", version);
+            }
+        } catch (Exception ignored) { /* Unknown. */ }
     }
 
     /** Only the currently managed account may explicitly ask for a local test. */

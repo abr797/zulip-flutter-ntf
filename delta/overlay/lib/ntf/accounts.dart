@@ -38,6 +38,18 @@ Future<NtfStatus?> ntfStatus(Account account) async {
   return NtfAccounts._earlyRemoving.contains(account.id) ? null : status;
 }
 
+/// Read diagnostics only for this exact, still-live account lifetime.
+Future<NtfDiagnostics?> ntfDiagnostics(Account account) async {
+  if (!ntfEligible(account)) return null;
+  final store = await ZulipBinding.instance.getGlobalStore();
+  Future<bool> live() async => store.getAccount(account.id) != null
+    && await store.accountExists(account.id)
+    && !NtfAccounts._earlyRemoving.contains(account.id);
+  if (!await live()) return null;
+  final snapshot = await ZulipBinding.instance.ntfNative.diagnostics(_accountKey(account));
+  return await live() ? snapshot : null;
+}
+
 /// Explicit user action only; the native host rechecks managed ownership
 /// under its existing operation lock before posting a local notification.
 Future<NtfTestResult> ntfTestNotification(Account account) async {

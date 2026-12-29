@@ -49,6 +49,46 @@ public class NtfSecureStoreTest {
     }
 
     @Test
+    public void diagnosticsIsReadOnlyAndContainsOnlySafeFields() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        NtfSecureStore store = new NtfSecureStore(context);
+        String account = account();
+        String record = "{\"botId\":1,\"retryAt\":0,\"managed\":true,"
+            + "\"baseUrl\":\"https://example.invalid\","
+            + "\"topic\":\"synthetic_abcdefghijklmnopqrstuvwxyzABCDEF\"}";
+        try {
+            assertNull(NtfHost.diagnosticSnapshot(context, store, account));
+            store.write(account, record);
+            var before = manager.getNotificationChannels();
+            var snapshot = NtfHost.diagnosticSnapshot(context, store, account);
+            assertNotNull(snapshot);
+            assertEquals("notConfigured", snapshot.get("connection"));
+            assertEquals(true, snapshot.get("configured"));
+            assertEquals(NtfNotifications.notificationsAllowed(context), snapshot.get("notificationsAllowed"));
+            for (int i = 1; i <= 5; i++) {
+                var channel = manager.getNotificationChannel("ntf-message-" + i);
+                String expected = channel == null ? "notCreated"
+                    : channel.getImportance() == NotificationManager.IMPORTANCE_NONE ? "blocked" : "enabled";
+                assertEquals(expected, snapshot.get("channel" + i));
+            }
+            assertTrue(java.util.Arrays.asList("connection", "configured", "notificationsAllowed",
+                "channel1", "channel2", "channel3", "channel4", "channel5", "powerSave",
+                "batteryExempt", "backgroundRestricted", "version").containsAll(snapshot.keySet()));
+            assertFalse(snapshot.toString().contains(account));
+            assertFalse(snapshot.toString().contains("example.invalid"));
+            assertFalse(snapshot.toString().contains("synthetic_"));
+            assertEquals(new java.util.HashSet<>(before), new java.util.HashSet<>(manager.getNotificationChannels()));
+            assertEquals(record, store.read(account));
+            assertFalse(NtfSubscriberService.accountKeys().contains(account));
+            store.remove(account);
+            assertNull(NtfHost.diagnosticSnapshot(context, store, account));
+        } finally {
+            store.remove(account);
+        }
+    }
+
+    @Test
     public void explicitLocalTestUsesMessageChannelWithoutReplacingRealNotifications() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         NotificationManager manager = context.getSystemService(NotificationManager.class);

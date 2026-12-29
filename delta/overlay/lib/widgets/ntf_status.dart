@@ -7,6 +7,8 @@ import '../model/store.dart';
 import '../ntf/accounts.dart';
 import '../ntf/native.dart';
 import 'store.dart';
+import 'ntf_diagnostics.dart';
+import 'page.dart';
 
 /// Account-specific notification status and explicit local test in Settings.
 class NtfStatusTile extends StatelessWidget {
@@ -198,6 +200,13 @@ class _AccountStatusState extends State<_AccountStatus> with WidgetsBindingObser
           : 'Checks local display and sound, not network or bridge delivery.'),
         if (_testing) Text(ru ? 'Отправка запроса…' : 'Submitting request…'),
         if (testLabel != null) Text(testLabel),
+        Align(alignment: AlignmentDirectional.centerStart, child: TextButton(
+          onPressed: _timer == null ? null : () {
+            final test = _testResult;
+            unawaited(Navigator.of(context).push(MaterialAccountWidgetRoute<void>(context: context,
+              page: NtfDiagnosticsPage(account: widget.account, testResult: test))));
+          },
+          child: Text(ru ? 'Диагностика' : 'Diagnostics'))),
       ]));
   }
 }

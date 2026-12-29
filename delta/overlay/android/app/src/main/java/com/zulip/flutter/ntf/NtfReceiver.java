@@ -10,7 +10,12 @@ public final class NtfReceiver implements AutoCloseable {
     private NtfReceiver(Context context, String baseUrl, String topic, String account,
                         NtfDelivery.Checkpoint checkpoint, Runnable statusChanged) {
         NtfNotifications notifications = new NtfNotifications(context, account);
-        delivery = new NtfDelivery(baseUrl, topic, checkpoint, notifications::show, statusChanged);
+        delivery = new NtfDelivery(baseUrl, topic, checkpoint,
+            message -> display(notifications, message), statusChanged);
+    }
+
+    private void display(NtfNotifications notifications, NtfStream.Message message) {
+        delivery.recordDisplayOutcome(notifications.show(message));
     }
 
     /** Instrumentation-only synthetic start; no durable synthetic account. */
@@ -42,6 +47,7 @@ public final class NtfReceiver implements AutoCloseable {
 
     boolean connected() { return delivery.connected(); }
     NtfDelivery.State state() { return delivery.state(); }
+    void addDiagnostics(java.util.Map<String, Object> snapshot) { delivery.addDiagnostics(snapshot); }
     void reconnect() { delivery.reconnect(); }
     void cancel() { delivery.cancel(); }
 

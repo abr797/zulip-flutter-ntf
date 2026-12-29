@@ -134,6 +134,14 @@ public final class NtfSubscriberService extends Service {
         }
     }
 
+    /** Only the live receiver for this account, never retiring or other workers. */
+    static void addDiagnostics(String account, Map<String, Object> snapshot) {
+        synchronized (LOCK) {
+            NtfReceiver receiver = running == null ? null : running.receivers.get(account);
+            if (receiver != null) receiver.addDiagnostics(snapshot);
+        }
+    }
+
     /** Stop before deleting credentials/checkpoint. Safe against in-flight posting. */
     static void remove(String account) {
         NtfReceiver receiver;

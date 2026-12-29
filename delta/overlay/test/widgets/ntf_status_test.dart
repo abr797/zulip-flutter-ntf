@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:zulip/ntf/native.dart';
 import 'package:zulip/widgets/settings.dart';
+import 'package:zulip/widgets/page.dart';
 import 'package:zulip/widgets/store.dart';
 
 import '../example_data.dart' as eg;
@@ -18,7 +19,7 @@ void main() {
 
   Future<void> prepare(WidgetTester tester,
       Future<Object?> Function(MethodCall) handler, {bool secondAccount = false,
-        bool allowTest = false}) async {
+        bool allowTest = false, bool allowDiagnostics = false}) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -31,7 +32,8 @@ void main() {
         realmUsers: [eg.otherUser]));
     }
     messenger.setMockMethodCallHandler(channel, (call) {
-      expect(call.method, isIn(allowTest ? ['status', 'testNotification'] : ['status']));
+      expect(call.method, isIn(['status', if (allowTest) 'testNotification',
+        if (allowDiagnostics) 'diagnostics']));
       expect((call.arguments as Map).keys, ['key']);
       return handler(call);
     });
@@ -55,6 +57,118 @@ void main() {
     expect(find.text('Notification connection'), findsOneWidget);
     expect(find.text('Connected'), findsOneWidget);
     expect(find.text('Android notifications disabled'), findsOneWidget);
+  });
+
+  testWidgets('diagnostics reads only on demand and copies an allowlisted report', (tester) async {
+    var reads = 0;
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await prepare(tester, (call) async {
+      if (call.method == 'status') return {'connection': 'connected'};
+      reads++;
+      return {'connection': 'offline', 'notificationsAllowed': false, 'configured': true,
+        'channel3': 'blocked', 'powerSave': true, 'lastConnection': 1760000000000,
+        'lastError': 'https://secret.example/topic', 'version': 'token-secret',
+        'topic': 'secret-topic', 'account': 'secret-account'};
+    }, allowDiagnostics: true);
+    await showSettings(tester);
+    expect(reads, 0);
+    final button = find.text('Diagnostics');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(reads, 1);
+    expect(find.textContaining('No network'), findsOneWidget);
+    expect(find.textContaining('Default: Blocked'), findsOneWidget);
+    expect(find.textContaining('secret'), findsNothing);
+    final copy = find.text('Copy report');
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(copied, contains('Default: Blocked'));
+    expect(copied, contains('No network'));
+    expect(copied, isNot(contains('secret')));
+  });
+
+  testWidgets('diagnostics copy revalidates ownership; expired snapshot cannot be copied', (tester) async {
+    var available = true;
+    var copies = 0;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copies++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await prepare(tester, (call) async {
+      if (call.method == 'status') return {'connection': 'connected'};
+      return available ? {'connection': 'connected', 'channel3': 'blocked',
+        'version': '30.0.275', 'lastError': 'checkpoint', 'lastReceipt': 1760000000000} : null;
+    }, allowDiagnostics: true);
+    await showSettings(tester);
+    final button = find.text('Diagnostics');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('pulse 30.0.275'), findsOneWidget);
+    expect(find.textContaining('Local checkpoint'), findsOneWidget);
+    expect(find.textContaining('Default: Blocked'), findsOneWidget);
+    available = false;
+    final copy = find.text('Copy report');
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(copies, 0);
+    expect(find.text('Diagnostics unavailable'), findsOneWidget);
+    expect(find.textContaining('pulse 30.0.275'), findsNothing);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Copy report')).onPressed, isNull);
+  });
+
+  testWidgets('logout closes diagnostics and discards a pending copy', (tester) async {
+    final pending = Completer<Object?>();
+    var reads = 0;
+    var copies = 0;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copies++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await prepare(tester, (call) async {
+      if (call.method == 'status') return {'connection': 'connected'};
+      if (++reads == 1) return {'connection': 'connected', 'configured': true};
+      return pending.future;
+    }, allowDiagnostics: true);
+    await tester.pumpWidget(const TestZulipApp());
+    await tester.pumpAndSettle();
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(navigator.push(MaterialAccountWidgetRoute<void>(accountId: eg.selfAccount.id,
+      page: const SettingsPage())));
+    await tester.pumpAndSettle();
+    final button = find.text('Diagnostics');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Subscription configured: Yes'), findsOneWidget);
+    await tester.tap(find.text('Copy report'));
+    await tester.pump();
+    expect(reads, 2);
+    // Keep the already-issued IPC pending while the account is removed.
+    testBinding.debugNtfNative = const NoNtfNative();
+    final removal = testBinding.globalStore.removeAccount(eg.selfAccount.id);
+    await tester.pumpAndSettle();
+    await removal;
+    await tester.pumpAndSettle();
+    expect(find.text('Diagnostics'), findsNothing);
+    expect(navigator.canPop(), isFalse);
+    pending.complete({'connection': 'connected', 'configured': true});
+    await tester.pumpAndSettle();
+    expect(copies, 0);
+    expect(find.textContaining('Subscription configured: Yes'), findsNothing);
   });
 
   testWidgets('one explicit local notification test, even offline, reports only submitted request', (tester) async {

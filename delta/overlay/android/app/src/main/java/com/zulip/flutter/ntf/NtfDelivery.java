@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /** Owns one worker, at most one stream, and an account-scoped delivery checkpoint. */
@@ -37,6 +38,33 @@ final class NtfDelivery implements AutoCloseable {
     private long generation;
     enum State { CONNECTING, CONNECTED, FAILED, UNKNOWN }
     private volatile State state = State.CONNECTING;
+    // Bounded observations for the active worker only; never persisted.
+    private volatile long lastConnection;
+    private volatile long lastReceipt;
+    private volatile String lastError;
+
+    void addDiagnostics(Map<String, Object> snapshot) {
+        long connection = lastConnection;
+        long receipt = lastReceipt;
+        String error = lastError;
+        if (connection != 0) snapshot.put("lastConnection", connection);
+        if (receipt != 0) snapshot.put("lastReceipt", receipt);
+        if (error != null) snapshot.put("lastError", error);
+    }
+
+    // A nonexceptional Android rejection is an observation too. It must not
+    // restart the stream or undo an already committed delivery checkpoint.
+    void recordDisplayOutcome(String outcome) {
+        switch (outcome) {
+            case "permissionDenied": lastError = "permissionDenied"; break;
+            case "channelBlocked": lastError = "channelBlocked"; break;
+            case "failed": lastError = "display"; break;
+            default: break;
+        }
+    }
+
+    private static final class CheckpointFailure extends IllegalStateException {}
+    private static final class DisplayFailure extends IllegalStateException {}
 
     NtfDelivery(String baseUrl, String topic, Checkpoint checkpoint,
                 Consumer<NtfStream.Message> display, Runnable statusChanged) {
@@ -172,6 +200,7 @@ final class NtfDelivery implements AutoCloseable {
                 setState(State.CONNECTING);
             }
             long start = System.nanoTime();
+            String error = "checkpoint";
             try {
                 final Recent recent;
                 synchronized (deliveryGate) {
@@ -183,6 +212,7 @@ final class NtfDelivery implements AutoCloseable {
                         recent.watermarkSaved = true;
                     }
                 }
+                error = "stream";
                 final NtfStream attempt = new NtfStream(baseUrl, topic, recent.cursor());
                 synchronized (lock) {
                     if (closed) return;
@@ -201,11 +231,14 @@ final class NtfDelivery implements AutoCloseable {
                                 try { recent.save(); recent.watermarkSaved = true; }
                                 catch (Exception e) {
                                     // Retain the watermark in memory for the retry.
-                                    throw new IllegalStateException("NTF checkpoint unavailable");
+                                    throw new CheckpointFailure();
                                 }
                             }
                             synchronized (lock) {
-                                if (current(attemptGeneration)) setState(State.CONNECTED);
+                                if (current(attemptGeneration)) {
+                                    lastConnection = System.currentTimeMillis();
+                                    setState(State.CONNECTED);
+                                }
                             }
                         }
                     }, message -> {
@@ -221,21 +254,33 @@ final class NtfDelivery implements AutoCloseable {
                             } catch (Exception e) {
                                 recent.ids.clear();
                                 recent.ids.addAll(old);
-                                throw new IllegalStateException("NTF checkpoint unavailable");
+                                throw new CheckpointFailure();
                             }
                             // Reconnect does not invalidate an authenticated event already
                             // accepted for this account; logout/stop does.
-                            if (!stopped()) display.accept(message);
+                            if (!stopped()) {
+                                lastReceipt = System.currentTimeMillis();
+                                try { display.accept(message); }
+                                catch (RuntimeException e) { throw new DisplayFailure(); }
+                            }
                         }
                     });
+                    error = "streamEnded";
                 }
+            } catch (CheckpointFailure ignored) {
+                error = "checkpoint";
+            } catch (DisplayFailure ignored) {
+                error = "display";
             } catch (Exception ignored) {
                 // Storage, transport and network errors may include secrets.
                 // Retry without logging and without advancing an unsaved cursor.
             } finally {
                 synchronized (lock) {
                     stream = null;
-                    if (!closed && generation == attemptGeneration) setState(State.FAILED);
+                    if (!closed && generation == attemptGeneration) {
+                        lastError = error;
+                        setState(State.FAILED);
+                    }
                 }
             }
             synchronized (lock) {

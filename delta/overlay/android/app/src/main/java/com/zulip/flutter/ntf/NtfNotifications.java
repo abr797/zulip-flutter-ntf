@@ -65,10 +65,23 @@ public final class NtfNotifications {
                     == PackageManager.PERMISSION_GRANTED);
     }
 
-    void show(NtfStream.Message message) {
+    /** Inspect existing message channels without creating or changing any. */
+    static void addChannelDiagnostics(Context context, java.util.Map<String, Object> snapshot) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        for (int priority = 1; priority <= 5; priority++) {
+            try {
+                NotificationChannel channel = manager.getNotificationChannel(CHANNEL_PREFIX + priority);
+                snapshot.put("channel" + priority, channel == null ? "notCreated"
+                    : channel.getImportance() == NotificationManager.IMPORTANCE_NONE ? "blocked" : "enabled");
+            } catch (RuntimeException ignored) { /* Unknown. */ }
+        }
+    }
+
+    @NonNull String show(NtfStream.Message message) {
         CharSequence title = message.title.isEmpty()
             ? context.getApplicationInfo().loadLabel(context.getPackageManager()) : message.title;
-        post(message.priority, title, message.body, message.id,
+        return post(message.priority, title, message.body, message.id,
             () -> NtfTap.contentIntent(context, account, message.id, message.click));
     }
 
