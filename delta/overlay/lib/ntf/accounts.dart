@@ -65,6 +65,23 @@ Future<NtfTestResult> ntfTestNotification(Account account) async {
   return NtfAccounts._earlyRemoving.contains(account.id) ? NtfTestResult.unavailable : result;
 }
 
+/// Explicit settings launch for a still-live account. Recheck the calling
+/// route immediately before IPC; the host checks durable managed ownership.
+Future<NtfSoundSettingsResult> ntfOpenSoundSettings(Account account, int priority,
+    {required bool Function() canOpen}) async {
+  if (!ntfEligible(account) || NtfAccounts._earlyRemoving.contains(account.id)) {
+    return NtfSoundSettingsResult.unavailable;
+  }
+  final store = await ZulipBinding.instance.getGlobalStore();
+  if (store.getAccount(account.id) == null || !await store.accountExists(account.id)
+      || NtfAccounts._earlyRemoving.contains(account.id) || !canOpen()) {
+    return NtfSoundSettingsResult.unavailable;
+  }
+  final result = await ZulipBinding.instance.ntfNative.openSoundSettings(_accountKey(account), priority);
+  return NtfAccounts._earlyRemoving.contains(account.id) || store.getAccount(account.id) == null
+    ? NtfSoundSettingsResult.unavailable : result;
+}
+
 /// Recheck the exact local lifetime, not just the realm/user, after async
 /// notification preparation. Logout can have started before its DB deletion.
 Future<bool> ntfOrdinaryDisplayAllowed(Account account) async {

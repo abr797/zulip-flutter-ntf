@@ -2253,7 +2253,7 @@ index 5f76d8844fbe538cb08ef9915baeafa31fd3b01f..2c7509ef8de28725445812e3001c5d9c
          .single.equals(eg.selfAccount.id);
  
 diff --git a/test/model/binding.dart b/test/model/binding.dart
-index a3b7dab37921df0ec3180652b843c3584767105d..3d8af93c51bc7bff1bbe10a5bbfddb28522b4191 100644
+index a3b7dab37921df0ec3180652b843c3584767105d..f45d5ebe98e210fd927c928ca720ac3adfabec6d 100644
 --- a/test/model/binding.dart
 +++ b/test/model/binding.dart
 @@ -18,6 +18,8 @@ import 'package:zulip/host/ios_notifications.g.dart';
@@ -2288,7 +2288,7 @@ index a3b7dab37921df0ec3180652b843c3584767105d..3d8af93c51bc7bff1bbe10a5bbfddb28
    @override
    Stopwatch stopwatch() => clock.stopwatch();
  
-@@ -1115,3 +1125,35 @@ typedef CopySoundResourceToMediaStoreCall = ({
+@@ -1115,3 +1125,39 @@ typedef CopySoundResourceToMediaStoreCall = ({
    String targetFileDisplayName,
    String sourceResourceName,
  });
@@ -2307,6 +2307,10 @@ index a3b7dab37921df0ec3180652b843c3584767105d..3d8af93c51bc7bff1bbe10a5bbfddb28
 +
 +  @override
 +  Future<NtfTestResult> testNotification(String key) async => NtfTestResult.unavailable;
++  @override
++  Future<NtfSoundSettingsResult> openSoundSettings(String key, int priority) async =>
++    NtfSoundSettingsResult.unavailable;
++
 +  @override
 +  Future<bool> ordinaryAllowed(String key) async => true;
 +  @override

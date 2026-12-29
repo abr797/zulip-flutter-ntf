@@ -19,7 +19,7 @@ void main() {
 
   Future<void> prepare(WidgetTester tester,
       Future<Object?> Function(MethodCall) handler, {bool secondAccount = false,
-        bool allowTest = false, bool allowDiagnostics = false}) async {
+        bool allowTest = false, bool allowDiagnostics = false, bool allowSound = false}) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -33,8 +33,8 @@ void main() {
     }
     messenger.setMockMethodCallHandler(channel, (call) {
       expect(call.method, isIn(['status', if (allowTest) 'testNotification',
-        if (allowDiagnostics) 'diagnostics']));
-      expect((call.arguments as Map).keys, ['key']);
+        if (allowDiagnostics) 'diagnostics', if (allowSound) 'openSoundSettings']));
+      expect((call.arguments as Map).keys, ['key', if (call.method == 'openSoundSettings') 'priority']);
       return handler(call);
     });
   }
@@ -57,6 +57,116 @@ void main() {
     expect(find.text('Notification connection'), findsOneWidget);
     expect(find.text('Connected'), findsOneWidget);
     expect(find.text('Android notifications disabled'), findsOneWidget);
+  });
+
+  testWidgets('notification sound opens only the selected real message category on tap', (tester) async {
+    final opened = <int>[];
+    String? statusKey;
+    await prepare(tester, (call) async {
+      final args = call.arguments as Map;
+      if (call.method == 'status') {
+        statusKey = args['key'] as String;
+        return {'connection': 'offline', 'notificationsAllowed': false};
+      }
+      expect(args['key'], statusKey);
+      opened.add(args['priority'] as int);
+      return 'channel';
+    }, allowSound: true);
+    await showSettings(tester);
+    final button = find.text('Notification sound');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(opened, isEmpty);
+    for (final (label, priority) in [
+      ('Minimum priority', 1), ('Low priority', 2), ('Default priority', 3),
+      ('High priority', 4), ('Maximum priority', 5),
+    ]) {
+      final row = find.text(label);
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(opened.last, priority);
+    }
+    expect(opened, [1, 2, 3, 4, 5]);
+    expect(find.textContaining('Test notification'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Test notification'), findsOneWidget);
+    await tick(tester);
+    expect(opened, [1, 2, 3, 4, 5]);
+  });
+
+  testWidgets('sound settings fallback and launch failure give guidance without auto-retry', (tester) async {
+    var response = 'app';
+    var calls = 0;
+    await prepare(tester, (call) async {
+      if (call.method == 'status') return {'connection': 'connected'};
+      expect((call.arguments as Map)['priority'], 3);
+      calls++;
+      if (response == 'error') throw PlatformException(code: 'ntf_operation_failed');
+      return response;
+    }, allowSound: true);
+    await showSettings(tester);
+    final button = find.text('Notification sound');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    final regular = find.text('Default priority');
+    for (final (code, guidance) in [
+      ('app', 'Category settings unavailable.'),
+      ('unavailable', 'Managed account unavailable.'),
+      ('error', 'Could not open settings.'),
+      ('unexpectedCode', 'Could not open settings.'),
+    ]) {
+      response = code;
+      await tester.ensureVisible(regular);
+      await tester.tap(regular);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(guidance), findsOneWidget);
+    }
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(calls, 4);
+  });
+
+  testWidgets('sound settings do not overlap requests and logout removes the page', (tester) async {
+    final pending = Completer<Object?>();
+    var calls = 0;
+    await prepare(tester, (call) async {
+      if (call.method == 'status') return {'connection': 'connected'};
+      calls++;
+      return pending.future;
+    }, allowSound: true);
+    await tester.pumpWidget(const TestZulipApp());
+    await tester.pumpAndSettle();
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(navigator.push(MaterialAccountWidgetRoute<void>(accountId: eg.selfAccount.id,
+      page: const SettingsPage())));
+    await tester.pumpAndSettle();
+    final button = find.text('Notification sound');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Default priority'));
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    final other = find.widgetWithText(ListTile, 'High priority');
+    expect(tester.widget<ListTile>(other).onTap, isNull);
+
+    testBinding.debugNtfNative = const NoNtfNative();
+    final removal = testBinding.globalStore.removeAccount(eg.selfAccount.id);
+    await tester.pumpAndSettle();
+    await removal;
+    await tester.pumpAndSettle();
+    expect(navigator.canPop(), isFalse);
+    pending.complete('app');
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(find.text('Notification sound'), findsNothing);
+    expect(find.textContaining('Category settings unavailable.'), findsNothing);
   });
 
   testWidgets('diagnostics reads only on demand and copies an allowlisted report', (tester) async {
@@ -322,6 +432,7 @@ void main() {
     await showSettings(tester);
     expect(find.text('Notification connection'), findsNothing);
     expect(find.text('Test notification'), findsNothing);
+    expect(find.text('Notification sound'), findsNothing);
     expect(find.text('System'), findsOneWidget);
     error = false;
     await tick(tester);

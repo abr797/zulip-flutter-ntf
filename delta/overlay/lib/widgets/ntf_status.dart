@@ -8,6 +8,7 @@ import '../ntf/accounts.dart';
 import '../ntf/native.dart';
 import 'store.dart';
 import 'ntf_diagnostics.dart';
+import 'ntf_sound_settings.dart';
 import 'page.dart';
 
 /// Account-specific notification status and explicit local test in Settings.
@@ -207,6 +208,12 @@ class _AccountStatusState extends State<_AccountStatus> with WidgetsBindingObser
               page: NtfDiagnosticsPage(account: widget.account, testResult: test))));
           },
           child: Text(ru ? 'Диагностика' : 'Diagnostics'))),
+        Align(alignment: AlignmentDirectional.centerStart, child: TextButton(
+          onPressed: _timer == null ? null : () {
+            unawaited(Navigator.of(context).push(MaterialAccountWidgetRoute<void>(context: context,
+              page: NtfSoundSettingsPage(account: widget.account))));
+          },
+          child: Text(ru ? 'Звук уведомлений' : 'Notification sound'))),
       ]));
   }
 }

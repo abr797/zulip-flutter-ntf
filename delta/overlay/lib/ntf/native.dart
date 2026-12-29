@@ -5,6 +5,9 @@ enum NtfConnectionState { connected, connecting, offline, notConfigured, failed,
 /// Local display request outcome, not proof of actual delivery.
 enum NtfTestResult { submitted, permissionDenied, channelBlocked, unavailable, failed }
 
+/// Launch request outcome, not proof of an OEM settings screen or sound change.
+enum NtfSoundSettingsResult { channel, app, unavailable, failed }
+
 /// A sanitized, transient snapshot. Null at the API boundary means unmanaged.
 /// A null permission or unknown connection is not evidence of success.
 typedef NtfStatus = ({NtfConnectionState connection, bool? notificationsAllowed});
@@ -77,6 +80,7 @@ abstract interface class NtfNative {
   Future<NtfStatus?> status(String key);
   Future<NtfDiagnostics?> diagnostics(String key);
   Future<NtfTestResult> testNotification(String key);
+  Future<NtfSoundSettingsResult> openSoundSettings(String key, int priority);
   Future<bool> ordinaryAllowed(String key);
   Future<void> restore(String key);
   Future<void> prepareRemove(String key);
@@ -127,6 +131,15 @@ class MethodChannelNtfNative implements NtfNative {
       'channelBlocked' => NtfTestResult.channelBlocked,
       'unavailable' => NtfTestResult.unavailable,
       _ => NtfTestResult.failed,
+    };
+
+  @override
+  Future<NtfSoundSettingsResult> openSoundSettings(String key, int priority) async =>
+    switch (await _channel.invokeMethod<String>('openSoundSettings', {'key': key, 'priority': priority})) {
+      'channel' => NtfSoundSettingsResult.channel,
+      'app' => NtfSoundSettingsResult.app,
+      'unavailable' => NtfSoundSettingsResult.unavailable,
+      _ => NtfSoundSettingsResult.failed,
     };
 
   @override

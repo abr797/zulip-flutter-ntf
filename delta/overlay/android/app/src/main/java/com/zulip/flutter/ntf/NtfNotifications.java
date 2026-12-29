@@ -11,8 +11,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.provider.Settings;
 import androidx.annotation.Nullable;
 import androidx.annotation.NonNull;
 
@@ -93,11 +95,13 @@ public final class NtfNotifications {
             context.getString(R.string.ntf_test_body), "test:" + UUID.randomUUID(), () -> null);
     }
 
-    /** "submitted" means only that the Android notification request returned. */
-    @SuppressLint("MissingPermission") // OS permission is checked immediately before post.
-    @NonNull private String post(int priority, CharSequence title, String body,
-                                 String suffix, Supplier<PendingIntent> tap) {
-        if (!notificationsAllowed(context)) return "permissionDenied";
+    /** The same IDs and defaults for real, test and user-created categories.
+     * Existing categories are never re-registered or modified. */
+    @Nullable private static NotificationChannel ensureMessageChannel(
+            Context context, NotificationManager manager, int priority) {
+        String channelId = CHANNEL_PREFIX + priority;
+        NotificationChannel existing = manager.getNotificationChannel(channelId);
+        if (existing != null) return existing;
         final int importance;
         final int name;
         switch (priority) {
@@ -124,18 +128,51 @@ public final class NtfNotifications {
                 break;
         }
 
-        String channelId = CHANNEL_PREFIX + priority;
+        manager.createNotificationChannel(new NotificationChannel(
+            channelId, context.getString(name), importance));
+        return manager.getNotificationChannel(channelId);
+    }
+
+    /** Explicit Android settings launch. Extras carry only app package and category ID. */
+    @NonNull static String openSoundSettings(Context context, int priority) {
+        if (priority < 1 || priority > 5) return "failed";
         try {
-            // Existing channels keep user-selected importance, sound and DND behavior.
-            manager.createNotificationChannel(new NotificationChannel(
-                channelId, context.getString(name), importance));
-            NotificationChannel channel = manager.getNotificationChannel(channelId);
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            NotificationChannel channel = manager == null ? null : ensureMessageChannel(context, manager, priority);
+            if (channel != null) {
+                context.startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, channel.getId())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return "channel";
+            }
+        } catch (RuntimeException ignored) {
+            // OEM may not expose the category screen or channel creation may fail.
+            // Fall back to the app notification settings without logging details.
+        }
+        try {
+            context.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "app";
+        } catch (RuntimeException ignored) {
+            return "failed";
+        }
+    }
+
+    /** "submitted" means only that the Android notification request returned. */
+    @SuppressLint("MissingPermission") // OS permission is checked immediately before post.
+    @NonNull private String post(int priority, CharSequence title, String body,
+                                 String suffix, Supplier<PendingIntent> tap) {
+        if (!notificationsAllowed(context)) return "permissionDenied";
+        try {
+            NotificationChannel channel = ensureMessageChannel(context, manager, priority);
             if (channel == null) return "failed";
             if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
                 return "channelBlocked";
             }
             if (!notificationsAllowed(context)) return "permissionDenied";
-            Notification notification = new Notification.Builder(context, channelId)
+            Notification notification = new Notification.Builder(context, channel.getId())
                 .setSmallIcon(R.drawable.zulip_notification)
                 .setContentTitle(title)
                 .setContentText(body)

@@ -3,6 +3,10 @@ package com.zulip.flutter.ntf;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.provider.Settings;
 import android.os.SystemClock;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -13,6 +17,9 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.UUID;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 
 import static org.junit.Assert.*;
 
@@ -83,6 +90,97 @@ public class NtfSecureStoreTest {
             assertFalse(NtfSubscriberService.accountKeys().contains(account));
             store.remove(account);
             assertNull(NtfHost.diagnosticSnapshot(context, store, account));
+        } finally {
+            store.remove(account);
+        }
+    }
+
+    /** Observe the exact outgoing Intent without actually navigating away from the test. */
+    private static final class SettingsContext extends ContextWrapper {
+        final ArrayList<Intent> attempts = new ArrayList<>();
+        boolean rejectCategory;
+        boolean rejectApp;
+
+        SettingsContext(Context base) { super(base); }
+
+        @Override public void startActivity(Intent intent) {
+            attempts.add(intent);
+            if ((rejectCategory && Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS.equals(intent.getAction()))
+                    || (rejectApp && Settings.ACTION_APP_NOTIFICATION_SETTINGS.equals(intent.getAction()))) {
+                throw new ActivityNotFoundException();
+            }
+        }
+    }
+
+    @Test
+    public void soundSettingsUseOnlyRealMessageCategoriesAndSafeFallback() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SettingsContext launcher = new SettingsContext(context);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        NtfSecureStore store = new NtfSecureStore(context);
+        String account = account();
+        String record = "{\"botId\":1,\"retryAt\":0,\"managed\":true,"
+            + "\"baseUrl\":\"https://example.invalid\","
+            + "\"topic\":\"synthetic_abcdefghijklmnopqrstuvwxyzABCDEF\"}";
+        try {
+            var before = new HashSet<>(manager.getNotificationChannels());
+            assertEquals("unavailable", NtfHost.openSoundSettings(launcher, store, account, 3));
+            assertTrue(launcher.attempts.isEmpty());
+            assertEquals(before, new HashSet<>(manager.getNotificationChannels()));
+            store.write(account, record);
+            assertEquals("failed", NtfHost.openSoundSettings(launcher, store, account, 0));
+            assertEquals("failed", NtfHost.openSoundSettings(launcher, store, account, 6));
+            assertTrue(launcher.attempts.isEmpty());
+            assertEquals(before, new HashSet<>(manager.getNotificationChannels()));
+
+            int[] importance = {NotificationManager.IMPORTANCE_MIN, NotificationManager.IMPORTANCE_LOW,
+                NotificationManager.IMPORTANCE_DEFAULT, NotificationManager.IMPORTANCE_HIGH,
+                NotificationManager.IMPORTANCE_HIGH};
+            for (int p = 1; p <= 5; p++) {
+                String id = "ntf-message-" + p;
+                var original = manager.getNotificationChannel(id);
+                assertEquals("channel", NtfHost.openSoundSettings(launcher, store, account, p));
+                Intent intent = launcher.attempts.get(p - 1);
+                assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, intent.getAction());
+                assertEquals(context.getPackageName(), intent.getStringExtra(Settings.EXTRA_APP_PACKAGE));
+                assertEquals(id, intent.getStringExtra(Settings.EXTRA_CHANNEL_ID));
+                assertEquals(new HashSet<>(Arrays.asList(Settings.EXTRA_APP_PACKAGE, Settings.EXTRA_CHANNEL_ID)),
+                    intent.getExtras().keySet());
+                assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+                assertNull(intent.getData());
+                var channel = manager.getNotificationChannel(id);
+                assertNotNull(channel);
+                if (original != null) {
+                    assertEquals(original, channel);
+                } else {
+                    assertEquals(importance[p - 1], channel.getImportance());
+                }
+            }
+            // No other category (service/FCM) has been added or changed.
+            var existingOther = new HashSet<>(before);
+            existingOther.removeIf(c -> c.getId().startsWith("ntf-message-"));
+            var afterOther = new HashSet<>(manager.getNotificationChannels());
+            afterOther.removeIf(c -> c.getId().startsWith("ntf-message-"));
+            assertEquals(existingOther, afterOther);
+
+            launcher.rejectCategory = true;
+            launcher.attempts.clear();
+            assertEquals("app", NtfHost.openSoundSettings(launcher, store, account, 3));
+            assertEquals(2, launcher.attempts.size());
+            var fallback = launcher.attempts.get(1);
+            assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, fallback.getAction());
+            assertEquals(context.getPackageName(), fallback.getStringExtra(Settings.EXTRA_APP_PACKAGE));
+            assertEquals(java.util.Collections.singleton(Settings.EXTRA_APP_PACKAGE), fallback.getExtras().keySet());
+            launcher.rejectApp = true;
+            launcher.attempts.clear();
+            assertEquals("failed", NtfHost.openSoundSettings(launcher, store, account, 3));
+            assertEquals(2, launcher.attempts.size());
+            assertEquals(record, store.read(account));
+            assertFalse(NtfSubscriberService.accountKeys().contains(account));
+            store.remove(account);
+            launcher.attempts.clear();
+            assertEquals("unavailable", NtfHost.openSoundSettings(launcher, store, account, 3));
+            assertTrue(launcher.attempts.isEmpty());
         } finally {
             store.remove(account);
         }

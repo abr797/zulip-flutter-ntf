@@ -61,6 +61,10 @@ class FakeNative implements NtfNative {
     ? NtfTestResult.submitted : NtfTestResult.unavailable;
 
   @override
+  Future<NtfSoundSettingsResult> openSoundSettings(String key, int priority) async =>
+    NtfSoundSettingsResult.unavailable;
+
+  @override
   Future<bool> ordinaryAllowed(String key) async => !removed.contains(key) && !await managed(key);
 
   @override

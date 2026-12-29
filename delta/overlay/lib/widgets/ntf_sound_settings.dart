@@ -1,0 +1,93 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../generated/l10n/zulip_localizations.dart';
+import '../model/store.dart';
+import '../ntf/accounts.dart';
+import '../ntf/native.dart';
+
+/// Android owns sound and silence for each app-wide message category.
+class NtfSoundSettingsPage extends StatefulWidget {
+  const NtfSoundSettingsPage({super.key, required this.account});
+
+  final Account account;
+
+  @override
+  State<NtfSoundSettingsPage> createState() => _NtfSoundSettingsPageState();
+}
+
+class _NtfSoundSettingsPageState extends State<NtfSoundSettingsPage> {
+  bool _opening = false;
+  NtfSoundSettingsResult? _result;
+
+  bool _canOpen() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return mounted && ModalRoute.isCurrentOf(context) == true
+      && (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+  }
+
+  Future<void> _open(int priority) async {
+    if (_opening || !_canOpen()) return;
+    setState(() {
+      _opening = true;
+      _result = null;
+    });
+    NtfSoundSettingsResult result;
+    try {
+      result = await ntfOpenSoundSettings(widget.account, priority, canOpen: _canOpen);
+    } catch (_) {
+      result = NtfSoundSettingsResult.failed;
+    }
+    if (!mounted) return;
+    setState(() {
+      _opening = false;
+      _result = result;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ru = ZulipLocalizations.of(context).localeName.startsWith('ru');
+    final labels = ru
+      ? const ['Минимальный приоритет', 'Низкий приоритет', 'Обычный приоритет',
+          'Высокий приоритет', 'Максимальный приоритет']
+      : const ['Minimum priority', 'Low priority', 'Default priority',
+          'High priority', 'Maximum priority'];
+    final result = switch (_result) {
+      NtfSoundSettingsResult.channel => null,
+      NtfSoundSettingsResult.app => ru
+        ? 'Экран категории недоступен. Запрошены общие настройки уведомлений pulse. '
+          'Выберите нужную категорию сообщений ntfy, если она доступна.'
+        : 'Category settings unavailable. Requested pulse app notification settings. '
+          'Choose the corresponding ntfy messages category if available.',
+      NtfSoundSettingsResult.unavailable => ru
+        ? 'Управляемый аккаунт недоступен.'
+        : 'Managed account unavailable.',
+      NtfSoundSettingsResult.failed => ru
+        ? 'Не удалось открыть настройки.'
+        : 'Could not open settings.',
+      null => null,
+    };
+    return Scaffold(
+      appBar: AppBar(title: Text(ru ? 'Звук уведомлений' : 'Notification sound')),
+      body: ListView(children: [
+        Padding(padding: const EdgeInsets.all(16), child: Text(ru
+          ? 'Выберите приоритет сообщений. Звук и беззвучный режим задаются Android '
+            'для всего приложения; доступные параметры зависят от категории и устройства.'
+          : 'Choose a message priority. Android controls sound and silence for the entire app; '
+            'available options depend on the category and device.')),
+        if (result != null)
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(result)),
+        for (var i = 0; i < labels.length; i++)
+          ListTile(
+            title: Text(labels[i]),
+            trailing: const Icon(Icons.chevron_right),
+            enabled: !_opening,
+            onTap: _opening ? null : () => _open(i + 1)),
+        Padding(padding: const EdgeInsets.all(16), child: Text(ru
+          ? 'Если экран не открылся, перейдите в настройки Android → Приложения → pulse → Уведомления. '
+            'Для проверки обычного приоритета вернитесь в настройки pulse и нажмите «Тестовое уведомление».'
+          : 'If the screen did not open, go to Android Settings → Apps → pulse → Notifications. '
+            'To check the default priority, return to pulse settings and tap Test notification.')),
+      ]));
+  }
+}

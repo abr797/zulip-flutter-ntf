@@ -116,6 +116,11 @@ public final class NtfHost implements AutoCloseable {
                 case "testNotification":
                     result.success(testNotification(context, store, account));
                     return;
+                case "openSoundSettings":
+                    Object priority = call.argument("priority");
+                    result.success(priority instanceof Integer
+                        ? openSoundSettings(context, store, account, (Integer) priority) : "failed");
+                    return;
                 case "ordinaryAllowed":
                     if (REMOVED.contains(account)) { result.success(false); return; }
                     try {
@@ -259,6 +264,21 @@ public final class NtfHost implements AutoCloseable {
                 return "unavailable";
             }
             return new NtfNotifications(context, account).showTest();
+        }
+    }
+
+    /** Only an explicit request for a currently managed account may open settings. */
+    @NonNull static String openSoundSettings(
+            Context context, NtfSecureStore store, String account, int priority) throws Exception {
+        synchronized (OPERATIONS) {
+            if (REMOVED.contains(account) || INVALIDATION_PENDING.contains(account)) return "unavailable";
+            if (priority < 1 || priority > 5) return "failed";
+            String enrollment = store.read(account);
+            if (enrollment == null
+                    || !NtfEnrollmentRecord.isManaged(JsonParser.parseString(enrollment).getAsJsonObject())) {
+                return "unavailable";
+            }
+            return NtfNotifications.openSoundSettings(context, priority);
         }
     }
 
