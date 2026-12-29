@@ -16,7 +16,7 @@ jobs:
     env:
       QA_EXPECTED_MAIN: 3f4875f732e6b9b68805d74293fd426165e43dd6
       QA_EXPECTED_TREE: dfe01f36a04113998b6ba1487486be7e5cb3fc21
-      QA_SCOPE_READY: 'false' # Draft: full UX device matrix not yet implemented.
+      QA_SCOPE_READY: 'true' # Owner-admitted synthetic QA only; no release.
       CI: 'true'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       DART_SUPPRESS_ANALYTICS: 'true'
