@@ -77,6 +77,105 @@ class UxDeviceTest(unittest.TestCase):
                         device.input_field('Find channels and topics')
                 self.assertEqual(taps,[])
 
+    def test_search_result_is_not_the_editable_query(self):
+        for title, subtitle in [('qa-channel', None), ('qa-topic', 'qa-channel')]:
+            with self.subTest(title=title):
+                root,_,_,panel,field=self.channel_screen()
+                field.set('text',title)
+                field.set('clickable','true')
+                row=SubElement(panel,'node',{'package':APP,'class':'android.view.View',
+                    'clickable':'true','enabled':'true','bounds':'[12,200][1068,280]',
+                    'content-desc':title if subtitle is None else title+'\n'+subtitle})
+                device,taps=self.device(root)
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    # Reproduce #27: both the editable query and the actual
+                    # clickable row match the old exact-label selector.
+                    with self.assertRaisesRegex(RuntimeError,'Not observed: '+title):
+                        device.click(title)
+                    device.click_search_result(title,channel=subtitle)
+                self.assertEqual(taps,[row])
+
+    def test_search_result_rejects_wrong_channel_ambiguity_and_outside_panel(self):
+        for defect in ('wrong-channel','ambiguous','outside','disabled','wrong-query'):
+            with self.subTest(defect=defect):
+                root,_,_,panel,field=self.channel_screen()
+                field.set('text','qa-topic')
+                node=SubElement(panel,'node',{'package':APP,'class':'android.view.View',
+                    'clickable':'true','enabled':'true','bounds':'[12,200][1068,280]',
+                    'content-desc':'qa-topic\nqa-channel'})
+                if defect=='wrong-channel': node.set('content-desc','qa-topic\nother')
+                if defect=='ambiguous': SubElement(panel,'node',dict(node.attrib))
+                if defect=='outside': panel.remove(node); root.append(node)
+                if defect=='disabled': node.set('enabled','false')
+                if defect=='wrong-query': field.set('text','other')
+                device,taps=self.device(root)
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    with self.assertRaises(RuntimeError):
+                        device.click_search_result('qa-topic',channel='qa-channel')
+                self.assertEqual(taps,[])
+
+    def test_search_confirms_focused_edit_and_exact_input_before_hiding_keyboard(self):
+        root,_,_,panel,field=self.channel_screen()
+        device,taps=self.device(root)
+        events=[]
+        def tap(n):
+            taps.append(n)
+            field.set('focused','true')
+        def adb(*args):
+            events.append(args)
+            if args[:3]==('shell','input','text'):
+                self.assertEqual(field.get('focused'),'true')
+                field.set('text','qa-topic')
+            return ''
+        device.tap=tap; device.adb=adb
+        with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+            device.search('qa-topic')
+            field.set('text','')
+            device.adb=lambda *args: ''
+            with self.assertRaises(RuntimeError):
+                device.search('qa-topic')
+        self.assertIn(('shell','input','text','qa-topic'),events)
+        self.assertEqual(taps,[field,field])
+        field.set('focused','false')
+        field.set('text','')
+        device.tap=lambda n: None
+        device.adb=lambda *args: self.fail('input before observed focus')
+        with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+            with self.assertRaises(RuntimeError):
+                device.search('qa-topic')
+
+    def test_paste_full_report_via_toolbar_and_exact_single_line_projection(self):
+        report='pulse 30.0.276\nConnection: Connected\nSubscription configured: Yes'
+        for supplied in (report.replace('\n',''),report.replace('\n',' '),report.replace('\n','')[:-1]):
+            with self.subTest(complete=supplied==report.replace('\n','')):
+                root,_,_,panel,field=self.channel_screen()
+                paste=SubElement(root,'node',{'package':APP,'clickable':'true',
+                    'enabled':'true','bounds':'[20,200][200,260]','content-desc':'Paste'})
+                device,taps=self.device(root)
+                actions=[]
+                def tap(n):
+                    taps.append(n)
+                    if n is field: field.set('focused','true')
+                    if n is paste: field.set('text',supplied)
+                def adb(*args):
+                    actions.append(args)
+                    return ''
+                device.tap=tap; device.adb=adb
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    if supplied==report.replace('\n',''):
+                        device.paste_report(report, ['secret-canary'])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            device.paste_report(report, ['secret-canary'])
+                self.assertEqual(taps,[field,paste])
+                self.assertTrue(any(a[:3]==('shell','input','swipe') for a in actions))
+                self.assertNotIn(('shell','input','keyevent','279'),actions)
+        root,_,_,_,_=self.channel_screen()
+        device,taps=self.device(root)
+        with self.assertRaisesRegex(RuntimeError,'Unsafe local report paste expected value'):
+            device.paste_report('secret\ncanary',['secretcanary'])
+        self.assertEqual(taps,[])
+
     def test_title_and_state_must_belong_to_same_leaf_notification(self):
         title='pulse notification service'
         row=self.row(title,'Connected')

@@ -167,3 +167,25 @@ prior PASS on identical bytes. Otherwise require all 21 cases on the new
 candidate and defer the 17 regression cases unless all four UX checks pass.
 No change to the app source, signer, application ID, release gates, caches,
 or upload/publication. No APK reuse from inaccessible runner storage.
+
+## Repeat after run #27 search result and clipboard QA failures
+
+Run #27 passed the exact preflight, fresh gates and permanent signing on the
+same source/tree; APK SHA-256 `5010fc9347828e8a51e60d5235571a27e9d0133357f2ae9d930f82b65f977596`
+differed from #26. Four UX suites reached steps beyond the corrected search
+field locator but failed (channel result, topic result twice, complete pasted
+report). The 17 regressions were deferred, all 12 historical cases NOT RUN.
+No publication; reuse #26 evidence only on its exact digest as before.
+
+Pinned Flutter widget probes demonstrate that the search query and actionable
+result both expose the same name; topic result merges topic and channel labels.
+The old exact-text query is ambiguous on the equivalent Android XML fixture.
+Observe focus and actual query value, then tap only a unique enabled clickable
+non-editable result inside the identified panel, with the exact parent channel
+for topic rows; keep authenticated route and content checks.
+The probe also shows that the dedicated paste key does not paste, whereas the
+ordinary text-selection Paste button does; the single-line field removes LF.
+Verify the entire LF-removed copied report exactly against the allowlisted
+on-screen value and canaries; clear the local field and observe it empty.
+No direct clipboard reads, no private text/logs, no source changes or reduced
+acceptance criteria. Actual Android retest is mandatory.

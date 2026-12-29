@@ -115,7 +115,7 @@ class DeviceUx:
     def home_tab(self,text):
         self.click(text,clickable=True,bottom=True)
 
-    def input_field(self,text=None):
+    def input_field(self,text=None,*,focused=False,expected_value=None):
         channel_search=text=='Find channels and topics'
         diagnostic={}
         def read():
@@ -140,13 +140,19 @@ class DeviceUx:
                 inside=any(n is field for n in panels[0].iter('node'))
                 enabled=field.get('enabled')=='true'
                 non_password=field.get('password')!='true'
+                focus_matches=not focused or field.get('focused')=='true'
+                value_matches=expected_value is None or field.get('text','')==expected_value
                 diagnostic.update(inside_panel=inside, enabled=enabled,
-                                  non_password=non_password)
-                return field if inside and enabled and non_password else None
+                                  non_password=non_password, focus_matches=focus_matches,
+                                  value_matches=value_matches)
+                return field if inside and enabled and non_password and focus_matches and value_matches else None
             if text is not None: fields=[n for n in fields if text in self.label(n)]
             return fields[0] if len(fields)==1 else None
+        description='unique editable field'
+        if focused: description='focused Channels search field'
+        if expected_value is not None: description='exact Channels search field value'
         try:
-            return wait_until(read,'unique editable field')
+            return wait_until(read,description)
         except RuntimeError:
             if channel_search:
                 # Only structural counts/flags, never field values or UI trees.
@@ -180,7 +186,52 @@ class DeviceUx:
 
     def search(self,query,*,clear=False):
         if clear: self.click('Clear',clickable=True)
-        self.enter(query,hint='Find channels and topics')
+        self.tap(self.input_field('Find channels and topics',expected_value=''))
+        self.input_field('Find channels and topics',focused=True)
+        self.adb('shell','input','text',query.replace(' ','%s'))
+        self.input_field('Find channels and topics',expected_value=query)
+        self.hide_keyboard()
+
+    def click_search_result(self,title,*,channel=None):
+        # The editable field also reports the exact search query as its text.
+        # Only a unique actionable result inside the identified panel can be
+        # tapped. The topic row must also name the expected parent channel.
+        self.input_field('Find channels and topics',expected_value=title)
+        expected=title if channel is None else title+' '+channel
+        diagnostic={}
+        def read():
+            nodes=self.nodes()
+            panels=[n for n in nodes if n.get('package')==APP
+                    and n.get('resource-id')=='home-page-content' and self.bounds(n)]
+            diagnostic.clear()
+            diagnostic.update(panels=len(panels))
+            if len(panels)!=1: return None
+            matches=[n for n in panels[0].iter('node') if n.get('package')==APP
+                     and n.get('class')!='android.widget.EditText'
+                     and n.get('clickable')=='true' and n.get('enabled')=='true'
+                     and self.bounds(n) and ' '.join(self.label(n).split())==expected]
+            diagnostic.update(matches=len(matches))
+            return matches[0] if len(matches)==1 else None
+        try:
+            self.tap(wait_until(read,'unique channel search result row'))
+        except RuntimeError:
+            print('Channels result locator diagnostic:',diagnostic,flush=True)
+            raise
+
+    def paste_report(self,copied,forbidden):
+        # Use the same user-visible Flutter selection toolbar as a finger tap,
+        # not KEYCODE_PASTE (unsupported by the pinned editing shortcuts).
+        # The single-line search input deletes LF, rather than replacing it
+        # with spaces; compare all remaining characters, not partial matches.
+        expected=copied.replace('\n','')
+        if not expected or any(secret and secret in expected for secret in forbidden):
+            raise RuntimeError('Unsafe local report paste expected value')
+        self.tap(self.input_field('Find channels and topics',expected_value=''))
+        a,b,c,d=self.bounds(self.input_field('Find channels and topics',focused=True))
+        x,y=str((a+c)//2),str((b+d)//2)
+        self.adb('shell','input','swipe',x,y,x,y,'750')
+        self.click('Paste',clickable=True)
+        self.input_field('Find channels and topics',expected_value=expected)
 
     def open_channels(self):
         self.home_tab('Channels')
@@ -201,7 +252,7 @@ class DeviceUx:
         self.open_channels()
         self.search('qa-topic')
         before=self.control('/stats')['navigation_serial']
-        self.click('qa-topic')
+        self.click_search_result('qa-topic',channel='qa-channel')
         self.wait_route(before,uid,'qa-topic')
         self.contains(f'QA channel {uid}')
 
@@ -218,7 +269,7 @@ class DeviceUx:
         self.open_channels()
         self.search('qa-channel')
         before=self.control('/stats')['navigation_serial']
-        self.click('qa-channel')
+        self.click_search_result('qa-channel')
         self.wait_route(before,102,None)
         self.contains('QA channel 102')
         self.back()
@@ -226,7 +277,7 @@ class DeviceUx:
         self.node('No matching channels or topics.')
         self.search('qa-topic',clear=True)
         before=self.control('/stats')['navigation_serial']
-        self.click('qa-topic')
+        self.click_search_result('qa-topic',channel='qa-channel')
         self.wait_route(before,102,'qa-topic')
         self.contains('QA channel 102')
         self.click('Topics',clickable=True)
@@ -235,7 +286,7 @@ class DeviceUx:
         self.restart()
         self.open_channels()
         self.search('qa-topic')
-        self.click('qa-topic')
+        self.click_search_result('qa-topic',channel='qa-channel')
         self.click('Topics',clickable=True)
         self.expect_action('qa-topic','Unpin topic')
         self.back(); self.back()
@@ -453,17 +504,10 @@ class DeviceUx:
         self.back(); self.back()
         # Paste only into the local name search; never send a report.
         self.open_channels()
-        self.tap(self.input_field('Find channels and topics'))
-        self.adb('shell','input','keyevent','279')  # KEYCODE_PASTE
-        def exact_paste():
-            for node in self.nodes():
-                if node.get('package')==APP and node.get('class')=='android.widget.EditText':
-                    value=node.get('text','')
-                    if ' '.join(value.split())==' '.join(copied.split()) and not any(secret and secret in value for secret in forbidden):
-                        return True
-            return False
-        wait_until(exact_paste,'complete copied report pasted locally')
+        self.paste_report(copied,forbidden)
+        print('Observed complete projected clipboard report in local search',flush=True)
         self.click('Clear',clickable=True)
+        self.input_field('Find channels and topics',expected_value='')
         self.hide_keyboard()
         self.settings()
         self.click('Notification sound',clickable=True)
