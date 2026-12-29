@@ -305,3 +305,48 @@ Because the fixture/QA selector changed and signed bytes may differ,
 retain the complete fresh 21-case matrix (four UX first, then 17),
 permanent signer, exact source pins, and no-publication restrictions.
 Product source and workflow unchanged.
+
+## Repeat after run #31: prove the category outcome, not the component alias
+
+Run #31 (52608696344), job 162793000455: fresh gates, Flutter 4002
+PASS/14 SKIP, release lint, build/permanent signer and predecessor/co-install
+preconditions PASS. Signed candidate SHA-256
+`01f8b3ab671a39d6f5e94efd996a6795f4052822f726b9ce2de4360a9ce1fbf9`.
+Navigation, DM pins, and message actions PASS again (real DM/topic forward,
+refusal and pin/restart/unpin). Notifications reached actual local test,
+selected-account disconnect/reconnect, real p3/p2 and complete report projection pasted in local search, then
+failed on the component equality: resolved_focused=false, focus_known=true,
+focused_settings=true, category_name_visible=true, wrong_category=false,
+switches=1, ambiguous=false, ready=true. Three PASS, one FAIL, 17 deferred
+and 12 historical NOT RUN. No switch tapped; category block/restart/denial
+and final digest step NOT RUN. No release.
+
+Root of this observed QA failure: component equality is false despite
+focused Android Settings, exact visible category name and the unique
+label-associated control. The precise platform component mismatch is
+not captured. Remove the unrelated package-manager component comparison
+rather than guess another Activity alias. Require known unique Settings
+input focus, exact default category name or its exact category-qualified
+master label (unlabeled generic master alone fails), no other priority
+labels, and the same unique enabled checked label-associated master.
+Category identity is finally established by the actual user tap causing
+exactly the p3-only importance transition and retaining global permission;
+app-wide or wrong-priority changes cannot pass. The isolated action,
+scoped live OS-state parser, permission check, actual blocked default
+delivery, priority-2 delivery, restart and permission denial remain
+mandatory. New offline regression exercises real selector with correct
+category under another component, rejects titleless generic master,
+wrong/mixed categories, invalid focus, disabled/ambiguous controls; tests
+the actual action seam with simulated OS state changes, including unchanged,
+wrong/multiple categories and global permission denial. No raw dumps; failed state transition logs only the five safe
+priority values before/after (or no observed state).
+Device behavior after the toggle is still unverified.
+
+Avoid spending another 14 minutes repeating the three already-proved UX
+cases if the remaining notification UX still fails: on admitted repeat
+only, run it first, defer all other 20 until it passes; then the remaining
+three UX and 17 regressions (latter gated by all four UX). All 21 still
+must pass on the same freshly signed candidate; never reuse #31 evidence
+as a PASS for different bytes. Default non-gated execution remains
+independent. Exact source/tree, signing, public dependency caches and
+no-upload/no-publication controls unchanged.

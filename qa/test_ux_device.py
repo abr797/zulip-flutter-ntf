@@ -48,7 +48,8 @@ class UxDeviceTest(unittest.TestCase):
     @staticmethod
     def immediate_poll(read, description, *args, **kwargs):
         result=read()
-        if result is None: raise RuntimeError('Not observed: '+description)
+        if result is None or result is False or (isinstance(result,(set,list,tuple,dict)) and not result):
+            raise RuntimeError('Not observed: '+description)
         return result
 
     def test_channel_search_field_when_uiautomator_omits_hint(self):
@@ -340,17 +341,20 @@ class UxDeviceTest(unittest.TestCase):
                     with self.assertRaises(RuntimeError): device.pin_header('QA channel 102')
                 self.assertEqual(taps,[])
 
-    def test_android_category_switch_requires_resolved_foreground_activity_and_unique_control(self):
-        for defect in ('none','unlabeled-header','mixed-resumed','wrong-activity','wrong-focus','unknown-focus','conflicting-focus','wrong-channel','ambiguous','disabled','unchecked-master','unrelated-sibling'):
+    def test_android_category_switch_requires_focused_settings_exact_category_and_unique_control(self):
+        for defect in ('none','unlabeled-header','qualified-master','redirected-category','app-wide','wrong-focus','unknown-focus','conflicting-focus','wrong-channel','ambiguous','disabled','unchecked-master','unrelated-sibling'):
             with self.subTest(defect=defect):
                 root=Element('hierarchy')
                 attrs={'package':'com.android.settings','bounds':'[0,0][1080,300]',
                        'enabled':'true'}
-                if defect!='unlabeled-header':
+                if defect not in ('unlabeled-header','qualified-master'):
                     title='ntfy messages (low priority)' if defect=='wrong-channel' else 'ntfy messages (default priority)'
                     for _ in range(2): SubElement(root,'node',dict(attrs,text=title))
+                    if defect=='app-wide':
+                        SubElement(root,'node',dict(attrs,text='ntfy messages (low priority)'))
                 bar=SubElement(root,'node',dict(attrs,clickable='true'))
-                SubElement(bar,'node',dict(attrs,text='Allow notifications'))
+                label='All ntfy messages (default priority) notifications' if defect=='qualified-master' else 'Allow notifications'
+                SubElement(bar,'node',dict(attrs,text=label))
                 switch=SubElement(bar,'node',dict(attrs,**{'class':'android.widget.Switch',
                     'checkable':'true','checked':'true','bounds':'[800,120][1050,250]'}))
                 if defect=='ambiguous': SubElement(bar,'node',dict(switch.attrib))
@@ -363,17 +367,10 @@ class UxDeviceTest(unittest.TestCase):
                     unrelated=SubElement(root,'node',dict(attrs,clickable='true'))
                     unrelated.append(switch)
                 device,taps=self.device(root)
-                resolved='com.android.settings/.notification.app.ChannelPanelActivity'
-                resumed='com.android.settings/.Settings$AppNotificationSettingsActivity' if defect=='wrong-activity' else resolved
-                focused=resumed if defect!='wrong-focus' else APP+'/.MainActivity'
+                focused={'app-wide':'com.android.settings/.Settings$AppNotificationSettingsActivity',
+                         'redirected-category':'com.android.settings/.SubSettings',
+                         'wrong-focus':APP+'/.MainActivity'}.get(defect,'com.android.settings/.notification.app.ChannelPanelActivity')
                 def adb(*args):
-                    if args[:4]==('shell','cmd','package','resolve-activity'):
-                        return 'priority=1\n'+resolved
-                    if args==('shell','dumpsys','activity','activities'):
-                        report='topResumedActivity: ActivityRecord{test u0 '+resumed+' t1}'
-                        if defect=='mixed-resumed':
-                            report+='\n mResumedActivity: ActivityRecord{test u0 '+APP+'/.MainActivity t2}'
-                        return report
                     if args==('shell','dumpsys','window'):
                         if defect=='unknown-focus': return 'mCurrentFocus=null'
                         report='mCurrentFocus=Window{test u0 '+focused+'}'
@@ -383,11 +380,48 @@ class UxDeviceTest(unittest.TestCase):
                     self.fail('unexpected adb action')
                 device.adb=adb
                 with patch('ux_device.wait_until',side_effect=self.immediate_poll):
-                    if defect in ('none','unlabeled-header','mixed-resumed'):
+                    if defect in ('none','qualified-master','redirected-category'):
                         self.assertIs(device.default_category_switch(),switch)
                     else:
                         with self.assertRaises(RuntimeError): device.default_category_switch()
                 self.assertEqual(taps,[])
+
+    def test_default_category_action_requires_channel_only_transition_and_app_permission(self):
+        for defect in ('none','unchanged','wrong-priority','multiple-priorities','permission-denied'):
+            with self.subTest(defect=defect):
+                root=Element('hierarchy')
+                attrs={'package':'com.android.settings','bounds':'[0,0][1080,300]',
+                       'enabled':'true'}
+                SubElement(root,'node',dict(attrs,text='ntfy messages (default priority)'))
+                bar=SubElement(root,'node',dict(attrs,clickable='true',text='Allow notifications'))
+                switch=SubElement(bar,'node',dict(attrs,**{'class':'android.widget.Switch',
+                    'checkable':'true','checked':'true','bounds':'[800,120][1050,250]'}))
+                device,taps=self.device(root)
+                initial={1:1,2:2,3:3,4:4,5:4}
+                after={'unchanged':initial,'wrong-priority':{**initial,2:0},
+                       'multiple-priorities':{**initial,2:0,3:0}}.get(defect,{**initial,3:0})
+                def adb(*args):
+                    if args==('shell','dumpsys','window'):
+                        return 'mCurrentFocus=Window{test u0 com.android.settings/.SubSettings}'
+                    if args==('shell','dumpsys','notification','--noredact'):
+                        values=after if taps else initial
+                        return '\n'.join(['PackagePreferences:',f'  AppSettings: {APP} (10100)',
+                            *(f"  NotificationChannel{{mId='ntf-message-{p}', mImportance={v}, mDeleted=false}}"
+                              for p,v in values.items()),'Restored without uid:'])
+                    if args==('shell','dumpsys','package',APP):
+                        granted='false' if taps and defect=='permission-denied' else 'true'
+                        return f'android.permission.POST_NOTIFICATIONS: granted={granted}'
+                    self.fail('unexpected adb action')
+                device.adb=adb
+                output=io.StringIO()
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll), redirect_stdout(output):
+                    if defect=='none': device.disable_default_category(initial)
+                    else:
+                        with self.assertRaises(RuntimeError): device.disable_default_category(initial)
+                self.assertEqual(taps,[switch])
+                if defect in ('unchanged','wrong-priority','multiple-priorities'):
+                    self.assertIn('OS category transition diagnostic:',output.getvalue())
+                    self.assertIn(str(after),output.getvalue())
 
     def test_message_channel_states_are_package_scoped_and_fail_closed(self):
         def row(priority,importance):

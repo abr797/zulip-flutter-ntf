@@ -265,7 +265,7 @@ jobs:
           # named an unrelated example user. Corrected fixture invalidates
           # reuse even if the signed APK digest happens to equal run 26.
           export QA_REQUIRE_UX_FIRST=true
-          echo 'Corrected shared fixture; require all 21 cases, defer 17 regressions until all four UX pass.'
+          echo 'Require all 21 fresh cases; check unresolved notifications first, all four UX before 17 regressions.'
           bash "$RUNNER_TEMP/ntf/qa/native_device.sh" "$run" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter"
       - name: Record exact signed candidate digest (no artifact upload or release)
         shell: bash

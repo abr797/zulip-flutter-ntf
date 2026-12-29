@@ -555,17 +555,14 @@ class DeviceUx:
         return next(iter(components)) if len(components)==1 else None
 
     def default_category_switch(self):
-        # Android 13 can render category settings in a panel. Resolve the
-        # same OS action without launching it; the user tap in pulse must
-        # bring that resolved activity to the foreground (not app settings).
-        response=self.adb('shell','cmd','package','resolve-activity','--brief',
-                          '-a','android.settings.CHANNEL_NOTIFICATION_SETTINGS')
-        resolved={self._component(line.strip()) for line in response.splitlines()
-                  if re.fullmatch(r'com\.android\.settings/[\w.$]+',line.strip())}
-        if len(resolved)!=1: raise RuntimeError('Unique OS channel settings activity not resolved')
+        # Verify the actual OS page and its control, not an implementation
+        # component name guessed from a separate Intent resolution. The
+        # user tap is accepted only with the exact channel-state transition
+        # (see disable_default_category).
         default='ntfy messages (default priority)'
         other={f'ntfy messages ({p} priority)' for p in ('minimum','low','high','maximum')}
-        labels={'allow notifications','show notifications','all '+default+' notifications'}
+        qualified_label='all '+default+' notifications'
+        labels={'allow notifications','show notifications',qualified_label}
         diagnostic={}
         def words(n):
             return {part.strip().casefold() for key in ('text','content-desc')
@@ -573,8 +570,9 @@ class DeviceUx:
         def read():
             nodes=[n for n in self.nodes() if n.get('package')=='com.android.settings' and self.bounds(n)]
             focused=self.focused_component()
-            active=focused in resolved
+            focused_settings=bool(focused and focused.startswith('com.android.settings/'))
             visible=set().union(*(words(n) for n in nodes))
+            category_visible=default in visible or qualified_label in visible
             wrong=any(name in visible or 'all '+name+' notifications' in visible for name in other)
             # Associate each exact master label with its nearest actionable
             # row. Never widen to a screen/list ancestor to find a switch.
@@ -600,21 +598,38 @@ class DeviceUx:
             selected=next(iter(matches)) if not ambiguous and len(matches)==1 else None
             ready=(selected is not None and selected.get('checked')=='true'
                    and selected.get('enabled')=='true')
-            diagnostic.update(resolved_focused=active, focus_known=focused is not None,
-                              focused_settings=bool(focused and focused.startswith('com.android.settings/')),
+            diagnostic.update(focus_known=focused is not None, focused_settings=focused_settings,
+                              category_identified=category_visible,
                               settings_nodes=len(nodes),
                               category_name_visible=default in visible, wrong_category=wrong,
                               master_label=bool(visible&labels), switches=len(matches),
                               ambiguous=ambiguous, ready=ready,
                               turn_off_label='turn off notifications' in visible)
-            # If the panel omits the category title, the exact category
-            # identity is proved by the subsequent OS importance transition.
-            return selected if active and not wrong and ready else None
+            return selected if focused_settings and category_visible and not wrong and ready else None
         try:
-            return wait_until(read,'resolved OS channel screen with unique enabled master switch')
+            return wait_until(read,'focused OS category screen with exact identity and unique enabled master switch')
         except RuntimeError:
             print('OS category screen observation diagnostic:',diagnostic,flush=True)
             raise
+
+    def category_states(self):
+        return message_channel_states(self.adb('shell','dumpsys','notification','--noredact'))
+
+    def disable_default_category(self,original):
+        self.tap(self.default_category_switch())
+        observed=None
+        def exact_transition():
+            nonlocal observed
+            observed=self.category_states()
+            return observed=={**original,3:0}
+        try:
+            wait_until(exact_transition,'specific default OS category disabled; all others preserved')
+        except RuntimeError:
+            print('OS category transition diagnostic:',{'before':original,'after':observed},flush=True)
+            raise
+        if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',self.adb('shell','dumpsys','package',APP)):
+            raise RuntimeError('App notification permission not granted after category action')
+        print('Observed user-selected default category blocked, all other category states and app permission preserved',flush=True)
 
     def copy_diagnostic_report(self,forbidden):
         def read_report():
@@ -689,9 +704,7 @@ class DeviceUx:
             return event
         real_notice(3,3)
         real_notice(1,2)
-        def importance_states():
-            return message_channel_states(self.adb('shell','dumpsys','notification','--noredact'))
-        states=importance_states()
+        states=self.category_states()
         if states[3]!=3 or states[2]!=2: raise RuntimeError('Default/low OS channel importance not observed')
         # Opening SystemUI may reset the route-local last-test state.
         # Submit again on the current foreground route immediately before
@@ -708,15 +721,10 @@ class DeviceUx:
         self.click('Notification sound',clickable=True)
         for label in ('Minimum priority','Low priority','Default priority','High priority','Maximum priority'):
             self.node(label)
-        original=importance_states()
+        original=self.category_states()
         if original[3]!=3 or original[2]!=2: raise RuntimeError('Expected category states before user action missing')
         self.click('Default priority',clickable=True)
-        self.tap(self.default_category_switch())
-        wait_until(lambda:importance_states()=={**original,3:0},
-                   'specific default OS category disabled; all others preserved')
-        if not re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',self.adb('shell','dumpsys','package',APP)):
-            raise RuntimeError('App notification permission not granted after category action')
-        print('Observed user-selected default category blocked, all other category states and app permission preserved',flush=True)
+        self.disable_default_category(original)
         # Some system panels close automatically after the toggle; navigate
         # back only from the actual foreground OS settings activity.
         focused=wait_until(self.focused_component,'known foreground window after category change')
@@ -735,7 +743,7 @@ class DeviceUx:
             raise RuntimeError('Blocked message resurfaced after unrelated priority delivery')
         self.restart()
         self.settings()
-        if importance_states()!={**original,3:0}: raise RuntimeError('Category choice not retained after restart')
+        if self.category_states()!={**original,3:0}: raise RuntimeError('Category choice not retained after restart')
         self.click('Test notification',clickable=True)
         self.contains('Enable the default pulse message category in Android settings.')
         # Android permission is separate from the category, observe denial in UI.

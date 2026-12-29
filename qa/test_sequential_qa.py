@@ -26,17 +26,18 @@ class SequentialQaTest(unittest.TestCase):
         self.assertEqual(sum(v=='PASS' for v in failed.values()),len(DEFAULT_SUITES)-1)
 
     def test_repeat_device_regression_waits_for_all_ux_on_new_digest(self):
-        # On a newly built byte-different APK, the checked four UX cases must
-        # succeed before spending time rerunning the 17 already-proved cases.
+        # Run the sole unresolved UX case first; all 21 still have to pass
+        # fresh on the signed candidate for acceptance.
         from sequential_qa import UX_FIRST_REQUIREMENTS
+        self.assertEqual(DEFAULT_SUITES[0],'ux-notifications')
         calls=[]
         with redirect_stdout(io.StringIO()):
             result=run_suites(DEFAULT_SUITES,lambda n:None,
                 lambda n:calls.append(n) or (1 if n==UX_SUITES[0] else 0),
                 lambda n:None,requirements=UX_FIRST_REQUIREMENTS)
-        self.assertEqual(calls,list(UX_SUITES))
-        self.assertEqual(result[UX_SUITES[0]],'FAIL')
-        self.assertTrue(all(result[n]=='NOT RUN' for n in DEFAULT_SUITES[4:]))
+        self.assertEqual(calls,['ux-notifications'])
+        self.assertEqual(result['ux-notifications'],'FAIL')
+        self.assertTrue(all(result[n]=='NOT RUN' for n in DEFAULT_SUITES[1:]))
         calls.clear()
         with redirect_stdout(io.StringIO()):
             result=run_suites(DEFAULT_SUITES,lambda n:None,
@@ -44,6 +45,14 @@ class SequentialQaTest(unittest.TestCase):
                 requirements=UX_FIRST_REQUIREMENTS)
         self.assertEqual(calls,list(DEFAULT_SUITES))
         self.assertTrue(all(v=='PASS' for v in result.values()))
+        calls.clear()
+        with redirect_stdout(io.StringIO()):
+            result=run_suites(DEFAULT_SUITES,lambda n:None,
+                lambda n:calls.append(n) or (1 if n=='ux-navigation' else 0),
+                lambda n:None,requirements=UX_FIRST_REQUIREMENTS)
+        self.assertEqual(calls,list(UX_SUITES))
+        self.assertEqual(result['ux-navigation'],'FAIL')
+        self.assertTrue(all(result[n]=='NOT RUN' for n in DEFAULT_SUITES[4:]))
 
     def test_failed_suite_does_not_mask_failure_or_skip_independent_suite(self):
         calls=[]

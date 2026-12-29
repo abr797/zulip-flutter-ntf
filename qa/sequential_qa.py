@@ -14,7 +14,7 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
           'positive-dm', 'positive-group', 'positive-unicode', 'positive-empty',
           'cold-activity', 'negative-wrong', 'negative-wrong-account',
           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
-UX_SUITES = ('ux-navigation','ux-dm-pins','ux-message-actions','ux-notifications')
+UX_SUITES = ('ux-notifications','ux-navigation','ux-dm-pins','ux-message-actions')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
               'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
               'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES)
@@ -26,8 +26,11 @@ DEFAULT_SUITES = (*UX_SUITES, 'reinstall','positive-channel','positive-dm','posi
                   'logout','recovery','permission','dedup','audit','cold-fcm',
                   'negative-wrong-account','negative-deleted','negative-inaccessible')
 DEFAULT_REQUIREMENTS = {}
-# Opt-in only for an exact retry after previous independent regression PASS.
-UX_FIRST_REQUIREMENTS = {name: UX_SUITES for name in DEFAULT_SUITES if name not in UX_SUITES}
+# Admitted repeat only: #31 proved the other three UX cases again.
+# Defer them until the unresolved notification case passes; all 21 are
+# still required fresh, and all four UX gate the remaining regressions.
+UX_FIRST_REQUIREMENTS = {name: UX_SUITES if name not in UX_SUITES else ('ux-notifications',)
+                         for name in DEFAULT_SUITES if name!='ux-notifications'}
 APP = 'io.github.abr797.pulse'
 INITIAL_CHOOSER_BLOCKED = 4
 
@@ -101,7 +104,7 @@ def main():
     parser.add_argument('serial')
     parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
     parser.add_argument('--require-ux-first',action='store_true',
-                        help='On a byte-different retry, defer regressions until all UX pass')
+                        help='On admitted retry, check notifications first, then all UX before regressions')
     parser.add_argument('--budget-seconds',type=int,default=4800)
     args=parser.parse_args()
     selected=args.suites or DEFAULT_SUITES
