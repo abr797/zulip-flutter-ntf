@@ -108,6 +108,11 @@ abstract class LocalPins<T extends Object> extends ChangeNotifier {
   bool get loadFailed => _loadFailed;
   bool _loadFailed = false;
   bool _closed = false;
+
+  /// Subclasses with transient state must not notify after account disposal.
+  @protected
+  bool get closed => _closed;
+
   Future<void>? _loading;
   Future<void> _pendingWrites = Future.value();
 

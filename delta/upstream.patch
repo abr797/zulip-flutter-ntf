@@ -510,10 +510,10 @@ index a20ee9de0b5659338e6cad52877346c62bd3898e..606f016ce798482550b34032f1f6ca4d
        case TargetPlatform.android:
          await addFcmToken(connection, token: token);
 diff --git a/lib/model/store.dart b/lib/model/store.dart
-index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b35e343823 100644
+index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..7d1c177c806b4dd87d7f64b5bf591842481a34b7 100644
 --- a/lib/model/store.dart
 +++ b/lib/model/store.dart
-@@ -21,11 +21,15 @@ import '../api/route/realm.dart';
+@@ -21,11 +21,17 @@ import '../api/route/realm.dart';
  import '../host/ios_native.g.dart';
  import '../log.dart';
  import '../notifications/ios_service.dart';
@@ -524,50 +524,56 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
  import 'connectivity.dart';
  import 'database.dart';
 +import 'dm_pins.dart';
++import 'message_pins.dart';
++import 'narrow.dart';
 +import 'local_pins.dart';
 +import 'topic_pins.dart';
  import 'emoji.dart';
  import 'localizations.dart';
  import 'message.dart';
-@@ -55,6 +59,9 @@ export 'database.dart' show Account, AccountsCompanion, AccountAlreadyExistsExce
+@@ -55,6 +61,10 @@ export 'database.dart' show Account, AccountsCompanion, AccountAlreadyExistsExce
  /// which stores data persistently in a database on the user's device.
  /// This interface enables tests to use a different implementation.
  abstract class GlobalStoreBackend {
 +  DmPinStorage get dmPinStorage;
 +  PinStorage get topicPinStorage;
++  PinStorage get messagePinStorage;
 +
    /// Update the global settings in the underlying data store.
    ///
    /// This should only be called from [GlobalSettingsStore].
-@@ -123,6 +130,8 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -123,6 +133,9 @@ abstract class GlobalStore extends ChangeNotifier {
          data: globalSettings, boolData: boolGlobalSettings, intData: intGlobalSettings),
        pushKeys = GlobalPushKeyStore(backend: backend,
          data: pushKeys),
 +      dmPins = GlobalDmPins(backend.dmPinStorage),
 +      topicPins = GlobalTopicPins(backend.topicPinStorage),
++      messagePins = GlobalMessagePins(backend.messagePinStorage),
        _accounts = Map.fromEntries(accounts.map((a) => MapEntry(a.id, a)));
  
    /// The store for the user's account-independent settings.
-@@ -135,6 +144,9 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -135,6 +148,10 @@ abstract class GlobalStore extends ChangeNotifier {
  
    final GlobalPushKeyStore pushKeys;
  
 +  final GlobalDmPins dmPins;
 +  final GlobalTopicPins topicPins;
++  final GlobalMessagePins messagePins;
 +
    /// A monitor of the device's network connectivity, shared app-wide.
    ///
    /// Lazy, so that constructing a [GlobalStore] doesn't require
-@@ -147,6 +159,8 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -147,6 +164,9 @@ abstract class GlobalStore extends ChangeNotifier {
    @override
    void dispose() {
      _connectivityMonitor?.dispose();
 +    dmPins.dispose();
 +    topicPins.dispose();
++    messagePins.dispose();
      super.dispose();
    }
  
-@@ -323,6 +337,9 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -323,6 +343,9 @@ abstract class GlobalStore extends ChangeNotifier {
  
    Account? getAccount(int id) => _accounts[id];
  
@@ -577,7 +583,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
    Account? get lastVisitedAccount {
      final id = settings.getInt(IntGlobalSetting.lastVisitedAccountId);
      if (id == null) return null; // No account has been visited yet.
-@@ -472,13 +489,31 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -472,13 +495,32 @@ abstract class GlobalStore extends ChangeNotifier {
    /// The account for `accountId` must exist.
    Future<void> removeAccount(int accountId) async {
      assert(_accounts.containsKey(accountId));
@@ -599,6 +605,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
 +    // Wait for any in-flight pin write before removing local pin data.
 +    final removePins = Future.wait([
 +      dmPins.removeAccount(accountId), topicPins.removeAccount(accountId),
++      messagePins.removeAccount(accountId),
 +    ]);
      notifyListeners();
 +    try {
@@ -610,17 +617,29 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
    }
  
    /// Remove an account from the underlying data store.
-@@ -613,6 +648,9 @@ abstract class PerAccountStoreBase {
+@@ -613,6 +655,10 @@ abstract class PerAccountStoreBase {
    }
  
    PushKeyStore get pushKeys => _globalStore.pushKeys.perAccount(accountId);
 +
 +  DmPins get dmPins => _globalStore.dmPins.forAccount(accountId, selfUserId: selfUserId);
 +  TopicPins get topicPins => _globalStore.topicPins.forAccount(accountId);
++  MessagePins get messagePins => _globalStore.messagePins.forAccount(accountId, selfUserId: selfUserId);
  }
  
  const _tryResolveUrl = tryResolveUrl;
-@@ -959,12 +997,14 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -643,6 +689,10 @@ class PerAccountStore extends PerAccountStoreBase with
+     UserStore, ProxyUserStore,
+     ChannelStore, ProxyChannelStore,
+     MessageStore, ProxyMessageStore {
++  /// An opaque token for transient authorization results, reset on queue
++  /// replacement. The local pin registry need not retain a disposed store.
++  final Object messagePinPreviewEpoch = Object();
++
+   /// Construct a store for the user's data, starting from the given snapshot.
+   ///
+   /// The global store must already have been updated with
+@@ -959,12 +1009,14 @@ class PerAccountStore extends PerAccountStoreBase with
  
        case UserGroupEvent():
          assert(debugLog("server event: user_group/${event.op}"));
@@ -635,7 +654,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
          notifyListeners();
  
        case RealmUserAddEvent():
-@@ -980,10 +1020,12 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -980,10 +1032,12 @@ class PerAccountStore extends PerAccountStoreBase with
  
        case RealmUserUpdateEvent():
          assert(debugLog("server event: realm_user/update"));
@@ -648,7 +667,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
          notifyListeners();
  
        case SavedSnippetsEvent():
-@@ -997,12 +1039,24 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -997,12 +1051,24 @@ class PerAccountStore extends PerAccountStoreBase with
            _messages.handleChannelDeleteEvent(event);
          }
          _channels.handleChannelEvent(event);
@@ -673,7 +692,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
  
        case SubscriptionEvent():
          assert(debugLog("server event: subscription/${event.op}"));
-@@ -1010,6 +1064,7 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1010,6 +1076,7 @@ class PerAccountStore extends PerAccountStoreBase with
            _messages.handleSubscriptionRemoveEvent(event);
          }
          _channels.handleSubscriptionEvent(event);
@@ -681,7 +700,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
          notifyListeners();
  
        case ChannelFolderEvent():
-@@ -1030,7 +1085,8 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1030,7 +1097,8 @@ class PerAccountStore extends PerAccountStoreBase with
          notifyListeners();
  
        case MessageEvent():
@@ -691,13 +710,29 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
          // Assert against malformed events that might be created in test code.
          assert(event.message.matchContent == null);
          assert(event.message.matchTopic == null);
-@@ -1047,7 +1103,29 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1047,7 +1115,45 @@ class PerAccountStore extends PerAccountStoreBase with
          assert(debugLog("server event: update_message ${event.messageId}"));
          _messages.handleUpdateMessageEvent(event);
          unreads.handleUpdateMessageEvent(event);
 +        // Invalidate stale navigation data before awaiting local pin I/O.
          topics.handleUpdateMessageEvent(event);
 +        final move = event.moveData;
++        final localMessagePins = messagePins;
++        localMessagePins.invalidateMessages(event.messageIds);
++        if (move != null && _globalStore.getAccount(accountId) != null) {
++          final destination = streams[move.newStreamId];
++          if (destination != null && selfHasContentAccess(destination)) {
++            await localMessagePins.load();
++            try {
++              if (localMessagePins.ready) {
++                await localMessagePins.moveMessages(event.messageIds,
++                  TopicNarrow(move.newStreamId, move.newTopic));
++              }
++            } catch (_) {
++              assert(debugLog('Could not move local message pin'));
++            }
++          }
++        }
 +        if (move != null && move.propagateMode == .changeAll
 +            && _globalStore.getAccount(accountId) != null) {
 +          final pins = topicPins;
@@ -721,15 +756,16 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
  
        case DeleteMessageEvent():
          assert(debugLog("server event: delete_message ${event.messageIds}"));
-@@ -1059,6 +1137,7 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1059,6 +1165,8 @@ class PerAccountStore extends PerAccountStoreBase with
          recentSenders.handleDeleteMessageEvent(event, messages);
          shouldNotify |= _messages.handleDeleteMessageEvent(event);
          unreads.handleDeleteMessageEvent(event);
 +        topics.handleDeleteMessageEvent(event);
++        messagePins.invalidateMessages(event.messageIds, deleted: true);
          if (shouldNotify) notifyListeners();
  
        case UpdateMessageFlagsEvent():
-@@ -1111,6 +1190,12 @@ class LiveGlobalStoreBackend implements GlobalStoreBackend {
+@@ -1111,6 +1219,15 @@ class LiveGlobalStoreBackend implements GlobalStoreBackend {
  
    final AppDatabase _db;
  
@@ -739,10 +775,13 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
 +  @override
 +  PinStorage get topicPinStorage => const FilePinStorage('topic');
 +
++  @override
++  PinStorage get messagePinStorage => const FilePinStorage('message');
++
    @override
    Future<void> doUpdateGlobalSettings(GlobalSettingsCompanion data) async {
      final rowsAffected = await _db.update(_db.globalSettings).write(data);
-@@ -1411,6 +1496,10 @@ class LiveGlobalStore extends GlobalStore {
+@@ -1411,6 +1528,10 @@ class LiveGlobalStore extends GlobalStore {
      assert(rowsAffected == 1);
    }
  
@@ -753,7 +792,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
    @override
    Future<void> doRemoveAccount(int accountId) async {
      final rowsAffected = await (_db.delete(_db.accounts)
-@@ -1530,7 +1619,7 @@ class UpdateMachine {
+@@ -1530,7 +1651,7 @@ class UpdateMachine {
              // Leave it to [GlobalStore.loadPerAccount].
              rethrow;
            default:
@@ -762,7 +801,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
              // Print stack trace in its own log entry; log entries are truncated
              // at 1 kiB (at least on Android), and stack can be longer than that.
              assert(debugLog('Stack:\n$stackTrace'));
-@@ -1937,7 +2026,7 @@ class UpdateMachine {
+@@ -1937,7 +2058,7 @@ class UpdateMachine {
          Error.throwWithStackTrace(error, stackTrace);
      }
  
@@ -771,7 +810,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
          'Backing off, then will retry…'));
      if (shouldReportToUser) {
        _maybeReportToUserTransientError(error);
-@@ -1973,13 +2062,13 @@ class UpdateMachine {
+@@ -1973,13 +2094,13 @@ class UpdateMachine {
          isUnexpected = false;
  
        case _EventHandlingException(:final cause, :final event):
@@ -788,7 +827,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
          // We can't just continue with the next event, because our state
          // may be garbled due to failing to apply this one (and worse,
          // any invariants that were left in a broken state from where
-@@ -1990,7 +2079,7 @@ class UpdateMachine {
+@@ -1990,7 +2111,7 @@ class UpdateMachine {
          isUnexpected = true;
  
        default:
@@ -797,7 +836,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
          // Print stack trace in its own log entry; log entries are truncated
          // at 1 kiB (at least on Android), and stack can be longer than that.
          assert(debugLog('Stack trace:\n$stackTrace'));
-@@ -2041,7 +2130,7 @@ class UpdateMachine {
+@@ -2041,7 +2162,7 @@ class UpdateMachine {
    }) {
      final zulipLocalizations = GlobalLocalizations.zulipLocalizations;
  
@@ -807,7 +846,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b3
        details.write('\nStack:\n$stackTrace');
      }
 diff --git a/lib/model/topics.dart b/lib/model/topics.dart
-index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0ebd28478 100644
+index 784fd83f1b524479a2d83c425952b059ce79fff8..8c7af1901a6fc41680f79fcf36107a26850d4eee 100644
 --- a/lib/model/topics.dart
 +++ b/lib/model/topics.dart
 @@ -3,6 +3,7 @@ import 'dart:async';
@@ -832,20 +871,22 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0
    // TODO(#2004): handle more cases where this can change
    final Map<int, TopicKeyedMap<int>> _latestMessageIdsByChannelTopic = {};
  
-@@ -46,6 +44,12 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -46,6 +44,14 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
  
    final Map<int, Future<List<GetChannelTopicsEntry>>> _channelTopicsFetching = {};
  
 +  final Map<int, int> _accessRevisions = {};
 +
 +  /// Changes when a channel's topic cache is invalidated.
-+  /// Consumers may use this to scope outstanding requests and failure state.
-+  int accessRevision(int channelId) => _accessRevisions[channelId] ?? 0;
++  /// Track access even for a consumer (e.g. pinned message previews) that
++  /// hasn't fetched the topic list. Otherwise a revoke/restore before the
++  /// next frame can leave a request's access identity unchanged.
++  int accessRevision(int channelId) => _accessRevisions.putIfAbsent(channelId, () => 0);
 +
    /// Get the topics in a channel; typically making a request to the server.
    ///
    /// This will avoid making redundant requests for the same data,
-@@ -53,8 +57,12 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -53,8 +59,12 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
    /// call for the same channel will all complete once the data is ready.
    ///
    /// Once fetched, the data will be updated by events;
@@ -859,7 +900,7 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0
      List<GetChannelTopicsEntry>? topics = channelTopics(channelId);
      if (topics != null) return topics;
  
-@@ -62,23 +70,95 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -62,23 +72,95 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
      Future<List<GetChannelTopicsEntry>>? future = _channelTopicsFetching[channelId];
      if (future != null) return future;
  
@@ -902,7 +943,7 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0
 -      allowEmptyTopicName: true);
 -    (_latestMessageIdsByChannelTopic[channelId] = makeTopicKeyedMap())
 -      .addEntries(result.topics.map((entry) => MapEntry(entry.name, entry.maxId)));
-+  /// Capture content rights only for channels whose topics have been tracked.
++  /// Capture content rights for channels tracked by navigation consumers.
 +  Map<int, bool> contentAccessSnapshot(ChannelStore store) => {
 +    for (final id in _accessRevisions.keys)
 +      if (store.streams[id] case final channel?) id: store.selfHasContentAccess(channel),
@@ -966,7 +1007,7 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0
    }
  
    /// The topics the user can access, along with their latest message ID,
-@@ -90,12 +170,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -90,12 +172,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
    /// The result is sorted by [GetChannelTopicsEntry.maxId] descending,
    /// and the topics are distinct.
    ///
@@ -981,7 +1022,7 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0
    /// Use [PerAccountStore.messages] to check a message's topic accurately.
    List<GetChannelTopicsEntry>? channelTopics(int channelId) {
      final latestMessageIdsByTopic = _latestMessageIdsByChannelTopic[channelId];
-@@ -127,11 +203,36 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -127,11 +205,36 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
      notifyListeners();
    }
  
@@ -1018,7 +1059,7 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0
      bool shouldNotify = false;
  
      final origLatestMessageIdsByTopic = _latestMessageIdsByChannelTopic[origStreamId];
-@@ -139,9 +240,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -139,9 +242,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
        switch (propagateMode) {
          case .changeOne:
          case .changeLater:
@@ -1197,10 +1238,10 @@ index 516f4568440a15b851507ef20c60204bc9aef5e6..8ffa396ec1a0409d4c2a0e1bf1fe7abb
      final plaintext = await PushKeyStore.decryptNotification(
        pushKey.pushKey, encryptedData);
 diff --git a/lib/widgets/action_sheet.dart b/lib/widgets/action_sheet.dart
-index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a37349751 100644
+index d4a94dc1e345b250b665425dec170266356b1ff0..6a412e5f91071ef4c865f40d147f8a357ac3c154 100644
 --- a/lib/widgets/action_sheet.dart
 +++ b/lib/widgets/action_sheet.dart
-@@ -14,6 +14,8 @@ import '../api/route/messages.dart';
+@@ -14,9 +14,12 @@ import '../api/route/messages.dart';
  import '../generated/l10n/zulip_localizations.dart';
  import '../model/binding.dart';
  import '../model/content.dart';
@@ -1209,15 +1250,20 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a
  import '../model/emoji.dart';
  import '../model/internal_link.dart';
  import '../model/narrow.dart';
-@@ -28,6 +30,7 @@ import 'emoji_reaction.dart';
++import '../model/message_pins.dart';
+ import 'actions.dart';
+ import 'button.dart';
+ import 'color.dart';
+@@ -28,6 +31,8 @@ import 'emoji_reaction.dart';
  import 'icons.dart';
  import 'inset_shadow.dart';
  import 'message_list.dart';
++import 'message_pin_header.dart';
 +import 'share.dart';
  import 'page.dart';
  import 'profile.dart';
  import 'read_receipts.dart';
-@@ -765,6 +768,7 @@ void showTopicActionSheet(BuildContext context, {
+@@ -765,6 +770,7 @@ void showTopicActionSheet(BuildContext context, {
    required int channelId,
    required TopicName topic,
    required int? someMessageIdInTopic,
@@ -1225,7 +1271,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a
  }) {
    final pageContext = PageRoot.contextOf(context);
  
-@@ -772,6 +776,11 @@ void showTopicActionSheet(BuildContext context, {
+@@ -772,6 +778,11 @@ void showTopicActionSheet(BuildContext context, {
    final subscription = store.subscriptions[channelId];
  
    final optionButtons = <ActionSheetMenuItemButton>[];
@@ -1237,7 +1283,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a
  
    final visibilityOptions = <UserTopicVisibilityPolicy>[];
    final visibilityPolicy = store.topicVisibilityPolicy(channelId, topic);
-@@ -858,6 +867,49 @@ void showTopicActionSheet(BuildContext context, {
+@@ -858,6 +869,49 @@ void showTopicActionSheet(BuildContext context, {
      buttonSections: [optionButtons]);
  }
  
@@ -1287,7 +1333,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a
  class UserTopicUpdateButton extends ActionSheetMenuItemButton {
    const UserTopicUpdateButton({
      super.key,
-@@ -1103,7 +1155,7 @@ class CopyTopicLinkButton extends ActionSheetMenuItemButton {
+@@ -1103,7 +1157,7 @@ class CopyTopicLinkButton extends ActionSheetMenuItemButton {
  /// Show a sheet of actions you can take on a DM conversation.
  ///
  /// Needs a [PageRoot] ancestor.
@@ -1296,7 +1342,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a
    final pageContext = PageRoot.contextOf(context);
    final zulipLocalizations = ZulipLocalizations.of(context);
    final store = PerAccountStoreWidget.of(pageContext);
-@@ -1124,6 +1176,10 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
+@@ -1124,6 +1178,10 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
  
        if (unreadCount > 0)
          MarkDmConversationAsReadButton(pageContext: pageContext, narrow: narrow),
@@ -1307,7 +1353,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a
      ],
  
      // TODO(#2113) Mute/unmute button
-@@ -1157,6 +1213,41 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
+@@ -1157,6 +1215,41 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
      buttonSections: buttonSections);
  }
  
@@ -1349,15 +1395,46 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..0e4e703c4053d7db0782ac0bfc3e8e4a
  class ViewProfileButton extends ActionSheetMenuItemButton {
    const ViewProfileButton({
      super.key,
-@@ -1247,6 +1338,7 @@ void showMessageActionSheet({required BuildContext context, required Message mes
+@@ -1245,8 +1338,13 @@ void showMessageActionSheet({required BuildContext context, required Message mes
+       if (readReceiptsEnabled)
+         ViewReadReceiptsButton(message: message, pageContext: pageContext),
        StarButton(message: message, pageContext: pageContext),
++      if (messageListPage.narrow case final SendableNarrow narrow
++          when narrow.containsMessage(message) == true)
++        _MessagePinButton(pageContext: pageContext, pin: MessagePin(narrow, message.id),
++          isPinned: store.messagePins.isPinned(MessagePin(narrow, message.id))),
        if (isComposeBoxOffered)
          QuoteAndReplyButton(message: message, pageContext: pageContext),
 +      ForwardMessageButton(message: message, pageContext: pageContext),
        if (isMessageRead)
          MarkAsUnreadButton(message: message, pageContext: pageContext),
        if (isSenderMuted)
-@@ -1620,6 +1712,19 @@ class QuoteAndReplyButton extends MessageActionSheetMenuItemButton {
+@@ -1561,6 +1659,24 @@ class StarButton extends MessageActionSheetMenuItemButton {
+   }
+ }
+ 
++class _MessagePinButton extends ActionSheetMenuItemButton {
++  const _MessagePinButton({required super.pageContext, required this.pin, required this.isPinned});
++
++  final MessagePin pin;
++  final bool isPinned;
++
++  @override
++  IconData get icon => isPinned ? ZulipIcons.pin_remove : ZulipIcons.pin;
++
++  @override
++  String label(ZulipLocalizations l10n) => l10n.localeName.startsWith('ru')
++    ? (isPinned ? 'Открепить сообщение' : 'Закрепить сообщение')
++    : (isPinned ? 'Unpin message' : 'Pin message');
++
++  @override
++  void onPressed() => unawaited(setMessagePinned(pageContext, pin, !isPinned));
++}
++
+ class QuoteAndReplyButton extends MessageActionSheetMenuItemButton {
+   QuoteAndReplyButton({super.key, required super.message, required super.pageContext});
+ 
+@@ -1620,6 +1736,19 @@ class QuoteAndReplyButton extends MessageActionSheetMenuItemButton {
    }
  }
  
@@ -1480,10 +1557,18 @@ index 4853e5690300a0171a83f4e2faa8be8b3102b98a..7d693865b4702e861060fe5bdf6731b7
  
      return Scaffold(
 diff --git a/lib/widgets/message_list.dart b/lib/widgets/message_list.dart
-index a0026699fbc97c63d8afb9aaac2892233fd31c12..7eaa9d9a7f417b608fd41381a7279b5cdda42882 100644
+index a0026699fbc97c63d8afb9aaac2892233fd31c12..046d1da7b23095ee9aedbba17ef4429d1c4774e8 100644
 --- a/lib/widgets/message_list.dart
 +++ b/lib/widgets/message_list.dart
-@@ -182,6 +182,7 @@ class MessageListPage extends StatefulWidget {
+@@ -25,6 +25,7 @@ import 'compose_box.dart';
+ import 'content.dart';
+ import 'emoji_reaction.dart';
+ import 'icons.dart';
++import 'message_pin_header.dart';
+ import 'input.dart';
+ import 'page.dart';
+ import 'profile.dart';
+@@ -182,6 +183,7 @@ class MessageListPage extends StatefulWidget {
      super.key,
      required this.initNarrow,
      this.initAnchorMessageId,
@@ -1491,7 +1576,7 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..7eaa9d9a7f417b608fd41381a7279b5c
    });
  
    /// The maximum width for the messages
-@@ -203,6 +204,7 @@ class MessageListPage extends StatefulWidget {
+@@ -203,6 +205,7 @@ class MessageListPage extends StatefulWidget {
      GlobalKey<MessageListPageState>? key,
      required Narrow narrow,
      int? initAnchorMessageId,
@@ -1499,7 +1584,7 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..7eaa9d9a7f417b608fd41381a7279b5c
    }) {
      return MaterialAccountWidgetRoute(
        accountId: accountId,
-@@ -210,7 +212,8 @@ class MessageListPage extends StatefulWidget {
+@@ -210,7 +213,8 @@ class MessageListPage extends StatefulWidget {
        page: MessageListPage(
          key: key,
          initNarrow: narrow,
@@ -1509,7 +1594,7 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..7eaa9d9a7f417b608fd41381a7279b5c
    }
  
    /// The [MessageListPageState] for the page at the given route.
-@@ -293,6 +296,8 @@ class MessageListPage extends StatefulWidget {
+@@ -293,6 +297,8 @@ class MessageListPage extends StatefulWidget {
  
    final Narrow initNarrow;
    final int? initAnchorMessageId; // TODO(#1564) highlight target upon load
@@ -1518,7 +1603,16 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..7eaa9d9a7f417b608fd41381a7279b5c
  
    @override
    State<MessageListPage> createState() => _MessageListPageState();
-@@ -426,7 +431,8 @@ class _MessageListPageState extends State<MessageListPage> implements MessageLis
+@@ -406,6 +412,8 @@ class _MessageListPageState extends State<MessageListPage> implements MessageLis
+           // and handle the horizontal device insets.
+           // The bottom inset should be handled by the last child only.
+           children: [
++            if (narrow case final SendableNarrow conversation)
++              MessagePinHeader(narrow: conversation),
+             MediaQuery.removePadding(
+               // Scaffold knows about the app bar, and so has run this
+               // BuildContext, which is under `body`, through
+@@ -426,7 +434,8 @@ class _MessageListPageState extends State<MessageListPage> implements MessageLis
                    markReadOnScroll: markReadOnScroll,
                  ))),
              if (ComposeBox.hasComposeBox(narrow))
@@ -1528,7 +1622,7 @@ index a0026699fbc97c63d8afb9aaac2892233fd31c12..7eaa9d9a7f417b608fd41381a7279b5c
            ]);
          }));
  
-@@ -1121,6 +1127,9 @@ class _MessageListState extends State<MessageList> with PerAccountStoreAwareStat
+@@ -1121,6 +1130,9 @@ class _MessageListState extends State<MessageList> with PerAccountStoreAwareStat
  
    @override
    Widget build(BuildContext context) {
@@ -1722,6 +1816,26 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..07c1b4cc4b433c1c89ca008345baa526
          child: ConstrainedBox(constraints: const BoxConstraints(minHeight: 48),
            child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
              Padding(padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 0, 8),
+diff --git a/lib/widgets/settings.dart b/lib/widgets/settings.dart
+index 5a1903c52d41ffd57f23b55f4a4ab66c63eff39b..90fe2638fc828f1848549cf9d8a933b240851cb7 100644
+--- a/lib/widgets/settings.dart
++++ b/lib/widgets/settings.dart
+@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
+ import '../generated/l10n/zulip_localizations.dart';
+ import '../model/settings.dart';
+ import 'app_bar.dart';
++import 'message_pin_header.dart';
+ import 'page.dart';
+ import 'store.dart';
+ 
+@@ -25,6 +26,7 @@ class SettingsPage extends StatelessWidget {
+         const _BrowserPreferenceSetting(),
+         const _VisitFirstUnreadSetting(),
+         const _MarkReadOnScrollSetting(),
++        const MessagePinManagementTile(),
+         if (GlobalSettingsStore.experimentalFeatureFlags.isNotEmpty)
+           ListTile(
+             title: Text(zulipLocalizations.experimentalFeatureSettingsPageTitle),
 diff --git a/lib/widgets/share.dart b/lib/widgets/share.dart
 index 4149466243997b27bfb3e70cab1b2690dee6f2f1..9f0a16d2d622b8e9904081d13620a87e519aae1d 100644
 --- a/lib/widgets/share.dart
@@ -2228,18 +2342,22 @@ index 0de4672b97a8b96ead34991c970125b822f363a0..30df3195c572c0206801c3f937109293
            testBinding.firebaseMessaging.setToken('456def');
            connection.prepare(json: {});
 diff --git a/test/model/store_test.dart b/test/model/store_test.dart
-index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..b3ddbff6cf6de4ab62bcd87202cbb19a9d630d87 100644
+index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..fe12767f22489fcb87c88a63e140a279c44f5734 100644
 --- a/test/model/store_test.dart
 +++ b/test/model/store_test.dart
-@@ -21,6 +21,7 @@ import 'package:zulip/model/connectivity.dart';
+@@ -19,8 +19,11 @@ import 'package:zulip/log.dart';
+ import 'package:zulip/model/actions.dart';
+ import 'package:zulip/model/connectivity.dart';
  import 'package:zulip/model/presence.dart';
++import 'package:zulip/model/message_pins.dart';
++import 'package:zulip/model/narrow.dart';
  import 'package:zulip/model/server_support.dart';
  import 'package:zulip/model/store.dart';
 +import 'package:zulip/model/topic_pins.dart';
  
  import '../api/fake_api.dart';
  import '../api/model/model_checks.dart';
-@@ -38,6 +39,24 @@ void main() {
+@@ -38,6 +41,42 @@ void main() {
    final account1 = eg.selfAccount.copyWith(id: 1);
    final account2 = eg.otherAccount.copyWith(id: 2);
  
@@ -2261,10 +2379,28 @@ index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..b3ddbff6cf6de4ab62bcd87202cbb19a
 +    check(pins.items).isEmpty();
 +  });
 +
++  test('logout removes message pins for only the removed account', () async {
++    final globalStore = TestGlobalStore(accounts: [account1, account2]);
++    addTearDown(globalStore.dispose);
++    final first = globalStore.messagePins.forAccount(account1.id, selfUserId: account1.userId);
++    final second = globalStore.messagePins.forAccount(account2.id, selfUserId: account2.userId);
++    await first.load();
++    await second.load();
++    final pin = MessagePin(TopicNarrow(42, eg.t('important')), 5);
++    await first.setPinned(pin, true);
++    await second.setPinned(pin, true);
++    await globalStore.removeAccount(account1.id);
++    // Inspect the persisted pin state through a fresh model, as on restart.
++    final removed = globalStore.messagePins.forAccount(account1.id, selfUserId: account1.userId);
++    await removed.load();
++    check(removed.items).isEmpty();
++    check(second.items).deepEquals([pin]);
++  });
++
    test('GlobalStore.perAccount sequential case', () async {
      final accounts = [account1, account2];
      final globalStore = LoadingTestGlobalStore(accounts: accounts);
-@@ -1594,7 +1613,18 @@ void main() {
+@@ -1594,7 +1633,18 @@ void main() {
          checkNotReported(prepareExpiredEventQueue);
        });
  
@@ -2285,7 +2421,7 @@ index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..b3ddbff6cf6de4ab62bcd87202cbb19a
            r"Error handling a Zulip event\. Retrying connection…\n"
            r"Error handling a Zulip event from \S+; will retry\.\n"
 diff --git a/test/model/test_store.dart b/test/model/test_store.dart
-index 4b7e523f257168d5437e4792bda12b8c1154c3a5..fad0c5863d4e8b0a707b2a08075e704ca3c56462 100644
+index 4b7e523f257168d5437e4792bda12b8c1154c3a5..66f2652d218751a20cdd88829eafb4bf15bef5eb 100644
 --- a/test/model/test_store.dart
 +++ b/test/model/test_store.dart
 @@ -4,6 +4,7 @@ import 'package:zulip/api/model/initial_snapshot.dart';
@@ -2296,7 +2432,7 @@ index 4b7e523f257168d5437e4792bda12b8c1154c3a5..fad0c5863d4e8b0a707b2a08075e704c
  import 'package:zulip/model/database.dart';
  import 'package:zulip/model/settings.dart';
  import 'package:zulip/model/store.dart';
-@@ -72,7 +73,26 @@ mixin _ApiConnectionsMixin on GlobalStore {
+@@ -72,7 +73,29 @@ mixin _ApiConnectionsMixin on GlobalStore {
  ///   https://github.com/simolus3/drift/issues/3761
  final _bogusDb = AppDatabase(LazyDatabase(() => throw 'used bogus DB'));
  
@@ -2319,6 +2455,9 @@ index 4b7e523f257168d5437e4792bda12b8c1154c3a5..fad0c5863d4e8b0a707b2a08075e704c
 +
 +  @override
 +  final PinStorage topicPinStorage = _MemoryDmPinStorage();
++
++  @override
++  final PinStorage messagePinStorage = _MemoryDmPinStorage();
 +
    @override
    Future<void> doUpdateGlobalSettings(GlobalSettingsCompanion data) async {
@@ -2417,10 +2556,18 @@ index fd0901387b27b90694550c6965d63d55f32e5ad0..14f48332da85d03592a2c2295ced3056
        });
  
 diff --git a/test/widgets/action_sheet_test.dart b/test/widgets/action_sheet_test.dart
-index 87e2c1577bc9416ae498a5ff705a3cff868a5eab..da386e3aeccca1bebbea2ec69494c9392dfafbba 100644
+index 87e2c1577bc9416ae498a5ff705a3cff868a5eab..1bc4a5d2cf02effeb5a82401c1a5bad2054139da 100644
 --- a/test/widgets/action_sheet_test.dart
 +++ b/test/widgets/action_sheet_test.dart
-@@ -27,13 +27,18 @@ import 'package:zulip/widgets/button.dart';
+@@ -19,6 +19,7 @@ import 'package:zulip/model/emoji.dart';
+ import 'package:zulip/model/internal_link.dart';
+ import 'package:zulip/model/localizations.dart';
+ import 'package:zulip/model/narrow.dart';
++import 'package:zulip/model/message_pins.dart';
+ import 'package:zulip/model/store.dart';
+ import 'package:zulip/model/typing_status.dart';
+ import 'package:zulip/widgets/action_sheet.dart';
+@@ -27,13 +28,18 @@ import 'package:zulip/widgets/button.dart';
  import 'package:zulip/widgets/compose_box.dart';
  import 'package:zulip/widgets/content.dart';
  import 'package:zulip/widgets/emoji_reaction.dart';
@@ -2439,7 +2586,7 @@ index 87e2c1577bc9416ae498a5ff705a3cff868a5eab..da386e3aeccca1bebbea2ec69494c939
  import 'package:zulip/widgets/subscription_list.dart';
  import 'package:zulip/widgets/topic_list.dart';
  import 'package:zulip/widgets/user.dart';
-@@ -52,6 +57,7 @@ import '../test_images.dart';
+@@ -52,6 +58,7 @@ import '../test_images.dart';
  import '../test_share_plus.dart';
  import 'checks.dart';
  import 'dialog_checks.dart';
@@ -2447,15 +2594,16 @@ index 87e2c1577bc9416ae498a5ff705a3cff868a5eab..da386e3aeccca1bebbea2ec69494c939
  import 'test_app.dart';
  
  late PerAccountStore store;
-@@ -75,6 +81,7 @@ Future<void> setupToMessageActionSheet(WidgetTester tester, {
+@@ -75,6 +82,8 @@ Future<void> setupToMessageActionSheet(WidgetTester tester, {
    bool shouldSetServerEmojiData = true,
    bool useLegacyServerEmojiData = false,
    Future<void> Function()? beforeLongPress,
 +  List<User> initialUsers = const [],
++  bool subscribeChannel = true,
  }) async {
    addTearDown(testBinding.reset);
    // TODO(#1667) will be null in a search narrow; remove `!`.
-@@ -91,7 +98,7 @@ Future<void> setupToMessageActionSheet(WidgetTester tester, {
+@@ -91,7 +100,7 @@ Future<void> setupToMessageActionSheet(WidgetTester tester, {
        starredMessages: [
          if (message.flags.contains(MessageFlag.starred)) message.id,
        ],
@@ -2464,7 +2612,404 @@ index 87e2c1577bc9416ae498a5ff705a3cff868a5eab..da386e3aeccca1bebbea2ec69494c939
        realmAllowMessageEditing: realmAllowMessageEditing,
        realmMessageContentEditLimitSeconds: realmMessageContentEditLimitSeconds,
        realmEnableReadReceipts: realmEnableReadReceipts,
-@@ -1983,6 +1990,295 @@ void main() {
+@@ -115,7 +124,7 @@ Future<void> setupToMessageActionSheet(WidgetTester tester, {
+   if (message is StreamMessage) {
+     final stream = eg.stream(streamId: message.streamId);
+     await store.addStream(stream);
+-    await store.addSubscription(eg.subscription(stream));
++    if (subscribeChannel) await store.addSubscription(eg.subscription(stream));
+   }
+   connection = store.connection as FakeApiConnection;
+   if (shouldSetServerEmojiData) {
+@@ -1647,6 +1656,387 @@ void main() {
+     Finder findButtonForLabel(String label) =>
+       find.descendant(of: actionSheetFinder, matching: find.text(label));
+ 
++    testWidgets('personal message pin action shows a compact topic header', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read],
++        content: '<p>Important decision</p>');
++      await setupToMessageActionSheet(tester, message: message, narrow: TopicNarrow.ofMessage(message),
++        sender: eg.selfUser);
++      connection.takeRequests();
++      final button = findButtonForLabel('Pin message');
++      check(button).findsOne();
++      await tester.ensureVisible(button);
++      connection.prepare(json: GetMessageResult(message: message).toJson());
++      await tester.tap(button);
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (1)')).findsOne();
++      check(connection.takeRequests()).single.isA<http.Request>()
++        ..method.equals('GET')
++        ..url.path.equals('/api/v1/messages/${message.id}');
++    });
++
++    testWidgets('personal message pins expand, open an unloaded anchor, and unpin', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read],
++        content: '<p>Latest message</p>');
++      final earlier = eg.streamMessage(id: message.id - 1, sender: eg.selfUser, flags: [MessageFlag.read],
++        content: '<p>Earlier important message</p>');
++      final narrow = TopicNarrow.ofMessage(message);
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser,
++        beforeLongPress: () async {
++          final pins = store.messagePins;
++          await pins.load();
++          connection.prepare(json: GetMessageResult(message: earlier).toJson());
++          await pins.setPinned(MessagePin(narrow, earlier.id), true);
++          await tester.pumpAndSettle();
++        });
++      connection.takeRequests();
++      final button = findButtonForLabel('Pin message');
++      await tester.ensureVisible(button);
++      connection.prepare(json: GetMessageResult(message: message).toJson());
++      await tester.tap(button);
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (2)')).findsOne();
++      connection.takeRequests();
++
++      connection.prepare(json: GetMessageResult(message: message).toJson());
++      connection.prepare(json: GetMessageResult(message: earlier).toJson());
++      await tester.tap(find.byTooltip('Pinned messages (2)'));
++      await tester.pumpAndSettle();
++      check(find.descendant(of: find.byType(BottomSheet), matching: find.text('Earlier important message'))).findsOne();
++      connection.takeRequests();
++      connection.prepare(json: eg.nearGetMessagesResult(anchor: earlier.id, foundOldest: true,
++        foundNewest: true, messages: [earlier, message]).toJson());
++      await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text('Earlier important message')));
++      await tester.pumpAndSettle();
++      check(connection.takeRequests()).single.isA<http.Request>()
++        ..method.equals('GET')
++        ..url.path.equals('/api/v1/messages')
++        ..url.queryParameters['anchor'].equals(earlier.id.toString());
++      check(find.byType(BottomSheet)).findsNothing();
++
++      connection.prepare(json: GetMessageResult(message: message).toJson());
++      connection.prepare(json: GetMessageResult(message: earlier).toJson());
++      await tester.tap(find.byTooltip('Pinned messages (2)'));
++      await tester.pumpAndSettle();
++      final unpin = find.byTooltip('Unpin message').first;
++      // The next newest pin becomes the header. Revalidate it from the server.
++      connection.prepare(json: GetMessageResult(message: earlier).toJson());
++      await tester.tap(unpin);
++      await tester.pumpAndSettle();
++      await tester.tap(find.byTooltip('Unpin message').first);
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (1)')).findsNothing();
++      check(find.byTooltip('Pinned messages (2)')).findsNothing();
++    });
++
++    for (final groupDm in [false, true]) {
++      testWidgets('personal message pin in ${groupDm ? 'group' : '1:1'} DM and context unpin', (tester) async {
++        final recipients = [eg.otherUser, if (groupDm) eg.user()];
++        final message = eg.dmMessage(from: eg.selfUser, to: recipients, flags: [MessageFlag.read],
++          content: '<p>Private decision</p>');
++        final narrow = DmNarrow.ofMessage(message, selfUserId: eg.selfUser.userId);
++        await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser);
++        connection.takeRequests();
++        final button = findButtonForLabel('Pin message');
++        await tester.ensureVisible(button);
++        connection.prepare(json: GetMessageResult(message: message).toJson());
++        await tester.tap(button);
++        await tester.pumpAndSettle();
++        check(find.byTooltip('Pinned messages (1)')).findsOne();
++        check(connection.takeRequests()).single.isA<http.Request>().method.equals('GET');
++        await tester.longPress(find.byType(MessageContent), warnIfMissed: false);
++        await tester.pumpAndSettle();
++        final unpin = findButtonForLabel('Unpin message');
++        await tester.ensureVisible(unpin);
++        await tester.tap(unpin);
++        await tester.pumpAndSettle();
++        check(find.byTooltip('Pinned messages (1)')).findsNothing();
++        check(connection.takeRequests()).isEmpty();
++      });
++    }
++
++    testWidgets('personal message pin action stays out of combined feed', (tester) async {
++      final message = eg.streamMessage();
++      await setupToMessageActionSheet(tester, message: message, narrow: const CombinedFeedNarrow());
++      check(findButtonForLabel('Pin message')).findsNothing();
++      check(find.byTooltip('Pinned messages (1)')).findsNothing();
++    });
++
++    testWidgets('personal message pin deletion hides a delayed preview and keeps unpin available', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read]);
++      final earlier = eg.streamMessage(id: message.id - 1, sender: eg.selfUser,
++        flags: [MessageFlag.read], content: '<p>Do not reveal deleted text</p>');
++      final narrow = TopicNarrow.ofMessage(message);
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser,
++        beforeLongPress: () async {
++          final pins = store.messagePins;
++          await pins.load();
++          connection.prepare(delay: const Duration(seconds: 5), json: GetMessageResult(message: earlier).toJson());
++          await pins.setPinned(MessagePin(narrow, earlier.id), true);
++          await tester.pump();
++        });
++      connection.takeRequests();
++      await store.handleEvent(eg.deleteMessageEvent([earlier]));
++      await tester.tap(find.byType(BottomSheetDismissButton));
++      await tester.pumpAndSettle();
++      await tester.pump(const Duration(seconds: 6));
++      check(find.text('Do not reveal deleted text')).findsNothing();
++      check(find.text('Message unavailable')).findsOne();
++      check(find.byTooltip('Pinned messages (1)')).findsOne();
++
++      await tester.tap(find.byTooltip('Pinned messages (1)'));
++      await tester.pumpAndSettle();
++      final unavailable = find.descendant(of: find.byType(BottomSheet), matching: find.text('Message unavailable'));
++      check(unavailable).findsOne();
++      await tester.tap(unavailable);
++      await tester.pumpAndSettle();
++      check(find.byType(BottomSheet)).findsOne();
++      await tester.tap(find.byTooltip('Unpin message'));
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (1)')).findsNothing();
++      check(connection.takeRequests()).isEmpty();
++    });
++
++    testWidgets('personal message pin API rejection never uses cached message text', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read],
++        content: '<p>Content still in the ordinary history</p>');
++      final narrow = TopicNarrow.ofMessage(message);
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser);
++      connection.takeRequests();
++      connection.prepare(apiException: eg.apiBadRequest(message: 'Message unavailable'));
++      await tester.ensureVisible(findButtonForLabel('Pin message'));
++      await tester.tap(findButtonForLabel('Pin message'));
++      await tester.pumpAndSettle();
++      check(find.text('Message unavailable')).findsOne();
++      check(connection.takeRequests()).single.isA<http.Request>().method.equals('GET');
++      connection.prepare(apiException: eg.apiBadRequest(message: 'Message unavailable'));
++      connection.prepare(apiException: eg.apiBadRequest(message: 'Message unavailable'));
++      await tester.tap(find.byTooltip('Pinned messages (1)'));
++      await tester.pumpAndSettle();
++      check(find.descendant(of: find.byType(BottomSheet),
++        matching: find.text('Content still in the ordinary history'))).findsNothing();
++      check(find.descendant(of: find.byType(BottomSheet), matching: find.text('Message unavailable'))).findsOne();
++      await tester.tap(find.byTooltip('Unpin message'));
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (1)')).findsNothing();
++      check(connection.takeRequests()).length.equals(2);
++    });
++
++    testWidgets('personal message pin loses access before delayed response and remains removable', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read]);
++      final earlier = eg.streamMessage(id: message.id - 1, sender: eg.selfUser,
++        flags: [MessageFlag.read], content: '<p>Private preview after revocation</p>');
++      final narrow = TopicNarrow.ofMessage(message);
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser,
++        beforeLongPress: () async {
++          final channel = store.streams[message.streamId]!;
++          await store.handleEvent(ChannelUpdateEvent(id: 1, streamId: channel.streamId,
++            name: channel.name, property: ChannelPropertyName.inviteOnly, value: true));
++          final pins = store.messagePins;
++          await pins.load();
++          connection.prepare(delay: const Duration(seconds: 5), json: GetMessageResult(message: earlier).toJson());
++          await pins.setPinned(MessagePin(narrow, earlier.id), true);
++          await tester.pump();
++        });
++      connection.takeRequests();
++      await store.handleEvent(SubscriptionRemoveEvent(id: 2, channelIds: [message.streamId]));
++      check(store.selfHasContentAccess(store.streams[message.streamId]!)).isFalse();
++      await tester.tap(find.byType(BottomSheetDismissButton));
++      await tester.pumpAndSettle();
++      await tester.pump(const Duration(seconds: 6));
++      check(find.text('Private preview after revocation')).findsNothing();
++      check(find.text('Message unavailable')).findsOne();
++      await tester.tap(find.byTooltip('Pinned messages (1)'));
++      await tester.pumpAndSettle();
++      check(find.descendant(of: find.byType(BottomSheet), matching: find.text('Message unavailable'))).findsOne();
++      await tester.tap(find.byTooltip('Unpin message'));
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (1)')).findsNothing();
++      check(connection.takeRequests()).isEmpty();
++    });
++
++    testWidgets('personal message pin follows a confirmed partial topic move', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read]);
++      final earlier = eg.streamMessage(id: message.id - 1, sender: eg.selfUser,
++        flags: [MessageFlag.read], content: '<p>Moved important message</p>');
++      final narrow = TopicNarrow.ofMessage(message);
++      final destination = TopicNarrow(message.streamId, const TopicName('New topic'));
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser,
++        beforeLongPress: () async {
++          final pins = store.messagePins;
++          await pins.load();
++          connection.prepare(json: GetMessageResult(message: earlier).toJson());
++          await pins.setPinned(MessagePin(narrow, earlier.id), true);
++          await tester.pumpAndSettle();
++        });
++      connection.takeRequests();
++      await store.handleEvent(eg.updateMessageEventMoveFrom(origMessages: [earlier],
++        newTopic: destination.topic));
++      await tester.tap(find.byType(BottomSheetDismissButton));
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (1)')).findsNothing();
++      check(store.messagePins.forNarrow(narrow)).isEmpty();
++      check(store.messagePins.forNarrow(destination).map((p) => p.messageId)).deepEquals([earlier.id]);
++      check(connection.takeRequests()).isEmpty();
++    });
++
++    testWidgets('personal message pins show all ten after FIFO eviction', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read]);
++      final narrow = TopicNarrow.ofMessage(message);
++      final examples = [for (var index = 1; index <= 11; index++)
++        eg.streamMessage(id: message.id - index, sender: eg.selfUser,
++          flags: [MessageFlag.read], content: '<p>Pin number $index</p>')];
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser,
++        beforeLongPress: () async {
++          final pins = store.messagePins;
++          await pins.load();
++          for (final example in examples) {
++            await pins.setPinned(MessagePin(narrow, example.id), true);
++          }
++          connection.prepare(json: GetMessageResult(message: examples.last).toJson());
++          await tester.pumpAndSettle();
++        });
++      connection.takeRequests();
++      await tester.tap(find.byType(BottomSheetDismissButton));
++      await tester.pumpAndSettle();
++      check(find.byTooltip('Pinned messages (10)')).findsOne();
++      check(find.text('Pin number 11')).findsOne();
++      for (final example in examples.skip(1).toList().reversed) {
++        connection.prepare(json: GetMessageResult(message: example).toJson());
++      }
++      await tester.tap(find.byTooltip('Pinned messages (10)'));
++      await tester.pumpAndSettle();
++      check(find.descendant(of: find.byType(BottomSheet), matching: find.text('Pin number 11'))).findsOne();
++      final oldest = find.descendant(of: find.byType(BottomSheet), matching: find.text('Pin number 2'));
++      await tester.scrollUntilVisible(oldest, 150,
++        scrollable: find.descendant(of: find.byType(BottomSheet), matching: find.byType(Scrollable)));
++      await tester.pumpAndSettle();
++      check(oldest).findsOne();
++      check(find.descendant(of: find.byType(BottomSheet), matching: find.text('Pin number 1'))).findsNothing();
++      final requests = connection.takeRequests().whereType<http.Request>().toList();
++      check(requests.map((request) => request.url.path).toSet().toList()..sort()).deepEquals(
++        examples.skip(1).map((example) => '/api/v1/messages/${example.id}').toList()..sort());
++      check(requests.every((request) => request.method == 'GET')).isTrue();
++    });
++
++    testWidgets('personal message pin denial in list invalidates header and permits retry', (tester) async {
++      final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read]);
++      final earlier = eg.streamMessage(id: message.id - 1, sender: eg.selfUser,
++        flags: [MessageFlag.read], content: '<p>Formerly authorized preview</p>');
++      final narrow = TopicNarrow.ofMessage(message);
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser,
++        beforeLongPress: () async {
++          final pins = store.messagePins;
++          await pins.load();
++          connection.prepare(json: GetMessageResult(message: earlier).toJson());
++          await pins.setPinned(MessagePin(narrow, earlier.id), true);
++          await tester.pumpAndSettle();
++        });
++      connection.takeRequests();
++      await tester.tap(find.byType(BottomSheetDismissButton));
++      await tester.pumpAndSettle();
++      check(find.text('Formerly authorized preview')).findsOne();
++      connection.prepare(apiException: eg.apiBadRequest(message: 'Message unavailable'));
++      await tester.tap(find.byTooltip('Pinned messages (1)'));
++      await tester.pumpAndSettle();
++      check(find.descendant(of: find.byType(BottomSheet), matching: find.text('Message unavailable'))).findsOne();
++      await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text('Close')));
++      await tester.pumpAndSettle();
++      check(find.text('Formerly authorized preview')).findsNothing();
++      check(find.text('Message unavailable')).findsOne();
++      check(connection.takeRequests()).single.isA<http.Request>().method.equals('GET');
++
++      // One fresh header GET and one fresh list GET, neither reusing old text.
++      final updated = eg.streamMessage(id: earlier.id, sender: eg.selfUser,
++        flags: [MessageFlag.read], content: '<p>Newly authorized preview</p>');
++      connection.prepare(json: GetMessageResult(message: updated).toJson());
++      connection.prepare(json: GetMessageResult(message: updated).toJson());
++      await tester.tap(find.byTooltip('Pinned messages (1)'));
++      await tester.pumpAndSettle();
++      check(find.descendant(of: find.byType(BottomSheet), matching: find.text('Newly authorized preview'))).findsOne();
++      await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text('Close')));
++      await tester.pumpAndSettle();
++      check(find.text('Newly authorized preview')).findsOne();
++      check(connection.takeRequests()).length.equals(2);
++    });
++
++    testWidgets('personal message pin revalidates after batched role changes', (tester) async {
++      final self = eg.user(role: UserRole.member);
++      final message = eg.streamMessage(sender: self, flags: [MessageFlag.read]);
++      final earlier = eg.streamMessage(id: message.id - 1, sender: self,
++        flags: [MessageFlag.read], content: '<p>Old response before revocation</p>');
++      final narrow = TopicNarrow.ofMessage(message);
++      await setupToMessageActionSheet(tester, message: message, narrow: narrow, selfUser: self, sender: self,
++        subscribeChannel: false, beforeLongPress: () async {
++          check(store.selfHasContentAccess(store.streams[message.streamId]!)).isTrue();
++          final pins = store.messagePins;
++          await pins.load();
++          connection.prepare(delay: const Duration(seconds: 5), json: GetMessageResult(message: earlier).toJson());
++          await pins.setPinned(MessagePin(narrow, earlier.id), true);
++          await tester.pump();
++        });
++      connection.takeRequests();
++      final originalRole = store.selfUser.role;
++      await store.handleEvent(RealmUserUpdateEvent(id: 2, userId: store.selfUserId, role: UserRole.guest));
++      check(store.selfHasContentAccess(store.streams[message.streamId]!)).isFalse();
++      await store.handleEvent(RealmUserUpdateEvent(id: 3, userId: store.selfUserId, role: originalRole));
++      check(store.selfHasContentAccess(store.streams[message.streamId]!)).isTrue();
++      final updated = eg.streamMessage(id: earlier.id, sender: self,
++        flags: [MessageFlag.read], content: '<p>Fresh response after restore</p>');
++      connection.prepare(json: GetMessageResult(message: updated).toJson());
++      await tester.tap(find.byType(BottomSheetDismissButton));
++      await tester.pumpAndSettle();
++      await tester.pump(const Duration(seconds: 6));
++      check(find.text('Old response before revocation')).findsNothing();
++      check(find.text('Fresh response after restore')).findsOne();
++      check(connection.takeRequests()).single.isA<http.Request>().method.equals('GET');
++    });
++
++    for (final repin in [false, true]) {
++      testWidgets('personal message pin late denial after list close ${repin ? 'ignores re-pin' : 'invalidates header'}', (tester) async {
++        final message = eg.streamMessage(sender: eg.selfUser, flags: [MessageFlag.read]);
++        final earlier = eg.streamMessage(id: message.id - 1, sender: eg.selfUser,
++          flags: [MessageFlag.read], content: '<p>Previously visible preview</p>');
++        final narrow = TopicNarrow.ofMessage(message);
++        final pin = MessagePin(narrow, earlier.id);
++        await setupToMessageActionSheet(tester, message: message, narrow: narrow, sender: eg.selfUser,
++          beforeLongPress: () async {
++            final pins = store.messagePins;
++            await pins.load();
++            connection.prepare(json: GetMessageResult(message: earlier).toJson());
++            await pins.setPinned(pin, true);
++            await tester.pumpAndSettle();
++          });
++        connection.takeRequests();
++        await tester.tap(find.byType(BottomSheetDismissButton));
++        await tester.pumpAndSettle();
++        check(find.text('Previously visible preview')).findsOne();
++        connection.prepare(delay: const Duration(seconds: 5),
++          apiException: eg.apiBadRequest(message: 'Message unavailable'));
++        await tester.tap(find.byTooltip('Pinned messages (1)'));
++        await tester.pumpAndSettle();
++        await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text('Close')));
++        await tester.pumpAndSettle();
++        if (repin) {
++          await store.messagePins.setPinned(pin, false);
++          await store.messagePins.setPinned(pin, true);
++          final updated = eg.streamMessage(id: earlier.id, sender: eg.selfUser,
++            flags: [MessageFlag.read], content: '<p>Newly pinned preview</p>');
++          connection.prepare(json: GetMessageResult(message: updated).toJson());
++          await tester.pumpAndSettle();
++          // Flush the new GET's zero-duration response, without advancing
++          // the still outstanding older request to its rejection.
++          await tester.pump(const Duration(milliseconds: 100));
++          await tester.pumpAndSettle();
++          check(find.text('Newly pinned preview')).findsOne();
++        }
++        await tester.pump(const Duration(seconds: 6));
++        await tester.pumpAndSettle();
++        check(find.text('Previously visible preview')).findsNothing();
++        check(find.text(repin ? 'Newly pinned preview' : 'Message unavailable')).findsOne();
++        check(connection.takeRequests()).length.equals(repin ? 2 : 1);
++      });
++    }
++
+     group('header', () {
+       void checkSenderAndTimestampShown(WidgetTester tester, {required int senderId}) {
+         check(find.descendant(
+@@ -1983,6 +2373,295 @@ void main() {
        });
      });
  
@@ -2896,6 +3441,47 @@ index 79419dca23e80ae80f0e4f9cbfdd9e60427d5dcb..8e8bcf53dc580b8c2de45c8af6fdf6e7
      testWidgets('fling to scroll down', (tester) async {
        final List<User> users = [];
        final List<DmMessage> messages = [];
+diff --git a/test/widgets/settings_test.dart b/test/widgets/settings_test.dart
+index d0fad41bc104af25ee02fbe0a27af5eeacf98f0d..fef5ec7099bd57240a3cc23d4e1dde2c8be003c4 100644
+--- a/test/widgets/settings_test.dart
++++ b/test/widgets/settings_test.dart
+@@ -4,6 +4,8 @@ import 'package:flutter_checks/flutter_checks.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:material_ui/material_ui.dart';
+ import 'package:zulip/model/settings.dart';
++import 'package:zulip/model/message_pins.dart';
++import 'package:zulip/model/narrow.dart';
+ import 'package:zulip/widgets/page.dart';
+ import 'package:zulip/widgets/settings.dart';
+ import 'package:zulip/widgets/store.dart';
+@@ -79,6 +81,27 @@ void main() {
+     check(lastElementFinder).findsOne();
+   });
+ 
++  testWidgets('local message pin can be removed when its conversation is gone', (tester) async {
++    await prepare(tester);
++    final store = testBinding.globalStore.perAccountSync(eg.selfAccount.id)!;
++    final pins = store.messagePins;
++    await pins.load();
++    final pin = MessagePin(TopicNarrow(98765, eg.t('Former private topic')), 12345);
++    await pins.setPinned(pin, true);
++    await tester.pumpAndSettle();
++    final entry = find.text('Local message pins');
++    await tester.ensureVisible(entry);
++    await tester.tap(entry);
++    await tester.pumpAndSettle();
++    check(find.text('Unavailable conversation')).findsOne();
++    check(find.textContaining('Former private topic')).findsNothing();
++    check(find.text('Message #12345')).findsOne();
++    await tester.tap(find.byTooltip('Unpin message'));
++    await tester.pumpAndSettle();
++    check(pins.items).isEmpty();
++    check(find.text('Unavailable conversation')).findsNothing();
++  });
++
+   group('ThemeSetting', () {
+     void checkThemeSetting(WidgetTester tester, {
+       required ThemeSetting? expectedThemeSetting,
 diff --git a/test/widgets/topic_list_test.dart b/test/widgets/topic_list_test.dart
 index c37917448f98afd5bcd0111aed833b5cd2731c42..89651523b59a565ce3673cbfcf031c8d5d79374f 100644
 --- a/test/widgets/topic_list_test.dart
