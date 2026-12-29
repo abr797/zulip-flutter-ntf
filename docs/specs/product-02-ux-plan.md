@@ -38,6 +38,8 @@
 - Independent Spec and Standards reviews (separate read-only agents) identified and then rechecked incomplete offline state, stale membership cache and delayed errors, hidden-tab focus/scheduling, actual account navigation, topic-list invalidation scope and test standards. Both final PASS; runtime evidence from local execution, not agents. Derived `git diff --check` PASS. `fork.py save` and `fork.py verify --source <pinned upstream>` PASS; round-trip exact tree verified. Generated binary-safe patch retains Git context-line whitespace; derived source checked separately.
 - No APK build, Actions dispatch, public release, signing/application ID, bridge or production change. Android integration/device and whole PRODUCT-02 QA remain NOT RUN (PARK-UX-02); NAV-03 remains not admitted.
 
+Owner update 2026-12-29: «тестирование на устройстве успешно» following SEARCH-02 delivery. Record as Owner-reported device success, exact device/OS, APK/source SHA and individual scenarios not supplied; no duplicate DEV run and no substitute for exact package PARK-UX-02 or release QA.
+
 ## 2. NAV-03 — Закрепление личных чатов
 
 **User story.** Как пользователь, я хочу закрепить часто используемые личные и групповые чаты, чтобы не искать их среди недавних переписок.
@@ -50,6 +52,16 @@
 **Upstream/KISS:** `RecentDmConversationsPageBody`, `RecentDmConversationsItem`, модель `recent_dm_conversations.dart`, штатная идентичность DM; переиспользовать паттерн pinned channels визуально, но не server subscription property для DM. Маленький локальный persistence seam, partition списка.
 
 **Ценность:** высокая. **Сложность:** низкая–средняя; **1–1,5 дня**. P1.
+
+### Реализация и проверки NAV-03
+
+2026-12-29 Owner continued directly after proposed NAV-03 admission; scope only NAV-03. DEV DONE at source level, not Android runtime acceptance.
+
+- Reuse canonical `DmNarrow` (including self-DM, 1:1, group), current recents, unread counters, avatar, context menu and navigation. Home DM tab opts into pins only; share destination picker, Inbox, global navigation and server unaffected. Most recently pinned first; partition once without duplicates, including pins no longer present in server recents. Preserve upstream mute filter: fully muted chats stay hidden until unmuted; original pin retained. Existing pinned/unpinned translations reused, new actions/errors EN/RU + EN fallback, no regenerated upstream l10n.
+- Overlay `lib/model/dm_pins.dart` and existing GlobalStoreBackend seam. Per-local-account file in Android private application-support directory with ID lists only (no messages, names or secrets); no DB migration/new dependency/native change. Same-directory flushed temporary file and atomic rename, serial writes, update view only after successful write, load failure and retry preserve data. Logout closes model, awaits pending writes then removes account data. Android backup already disabled; account ID is install-local AUTOINCREMENT, remains stable through normal lifecycle; manually resetting only the Zulip database while keeping unrelated sidecar files is outside supported lifecycle. No cross-device sync.
+- Exact upstream `92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1`; derived baseline SEARCH-02 `d2198a97c2e556c729f8d888430ae416c70c754d`; final tested derived tree `2dfdb446c826f22883daa255c961f6035fde53c0`. Reused previously verified pinned Flutter a29b620b741a1f1a5a0e371c87a59d06f4984865 / Dart 3.15.0-71.0.dev and cached exact locked dependencies (no lock changes; no new pub fetch or APK).
+- TDD RED confirmed: pin/unpin widget test failed on baseline with missing «Pin conversation». Intermediate test failures were modal teardown timing and test harness remount of GlobalStore, corrected with actual route transition/finite modal settling and push of account-aware destination route; analyzer warning on type inference fixed. Local focused `flutter test --no-pub test/widgets/recent_dm_conversations_test.dart test/model/dm_pins_test.dart`: 36 PASS, 0 FAIL. Final `flutter test --no-pub test/widgets/recent_dm_conversations_test.dart test/model/dm_pins_test.dart test/model/recent_dm_conversations_test.dart test/model/store_test.dart test/widgets/action_sheet_test.dart test/widgets/home_test.dart test/widgets/inbox_test.dart test/widgets/channel_name_search_test.dart --reporter expanded`: **375 PASS, 0 FAIL**, exit 0. Real temporary-file persistence/reload, account isolation/removal, serial and failed writes, corrupt-read retry, canonical group identity, home pin/unpin, order/mute and picker regressions. Full `flutter analyze --no-pub`: no issues, exit 0.
+- Independent read-only Spec and Standards reviews PASS (static, no separate execution); existing mute behavior preserved, local account ID lifecycle and EN/RU fallback noted. Derived Git diff check PASS; fork save/verify PASS, exact tree round-trip. No Android APK/device or external Actions run, no release/signing/application ID/production/bridge changes. PARK-UX-02 NOT RUN.
 
 ## 3. NAV-04 — Закрепление тем
 
