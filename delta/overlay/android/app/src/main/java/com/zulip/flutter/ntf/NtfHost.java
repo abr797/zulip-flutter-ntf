@@ -107,6 +107,9 @@ public final class NtfHost implements AutoCloseable {
                 case "status":
                     result.success(statusSnapshot(context, store, account));
                     return;
+                case "testNotification":
+                    result.success(testNotification(context, store, account));
+                    return;
                 case "ordinaryAllowed":
                     if (REMOVED.contains(account)) { result.success(false); return; }
                     try {
@@ -194,6 +197,20 @@ public final class NtfHost implements AutoCloseable {
                 // Permission unknown, not assumed granted.
             }
             return snapshot;
+        }
+    }
+
+    /** Only the currently managed account may explicitly ask for a local test. */
+    @NonNull static String testNotification(
+            Context context, NtfSecureStore store, String account) throws Exception {
+        synchronized (OPERATIONS) {
+            if (REMOVED.contains(account) || INVALIDATION_PENDING.contains(account)) return "unavailable";
+            String enrollment = store.read(account);
+            if (enrollment == null
+                    || !NtfEnrollmentRecord.isManaged(JsonParser.parseString(enrollment).getAsJsonObject())) {
+                return "unavailable";
+            }
+            return new NtfNotifications(context, account).showTest();
         }
     }
 

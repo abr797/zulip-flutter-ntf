@@ -2,6 +2,9 @@ import 'package:flutter/services.dart';
 
 enum NtfConnectionState { connected, connecting, offline, notConfigured, failed, unknown }
 
+/// Local display request outcome, not proof of actual delivery.
+enum NtfTestResult { submitted, permissionDenied, channelBlocked, unavailable, failed }
+
 /// A sanitized, transient snapshot. Null at the API boundary means unmanaged.
 /// A null permission or unknown connection is not evidence of success.
 typedef NtfStatus = ({NtfConnectionState connection, bool? notificationsAllowed});
@@ -14,6 +17,7 @@ abstract interface class NtfNative {
   Future<void> activate(String key);
   Future<bool> managed(String key);
   Future<NtfStatus?> status(String key);
+  Future<NtfTestResult> testNotification(String key);
   Future<bool> ordinaryAllowed(String key);
   Future<void> restore(String key);
   Future<void> prepareRemove(String key);
@@ -57,6 +61,16 @@ class MethodChannelNtfNative implements NtfNative {
     final permission = snapshot['notificationsAllowed'];
     return (connection: connection, notificationsAllowed: permission is bool ? permission : null);
   }
+
+  @override
+  Future<NtfTestResult> testNotification(String key) async =>
+    switch (await _channel.invokeMethod<String>('testNotification', {'key': key})) {
+      'submitted' => NtfTestResult.submitted,
+      'permissionDenied' => NtfTestResult.permissionDenied,
+      'channelBlocked' => NtfTestResult.channelBlocked,
+      'unavailable' => NtfTestResult.unavailable,
+      _ => NtfTestResult.failed,
+    };
 
   @override
   Future<bool> ordinaryAllowed(String key) async =>

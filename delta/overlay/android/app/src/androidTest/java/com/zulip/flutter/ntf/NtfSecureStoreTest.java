@@ -1,9 +1,12 @@
 package com.zulip.flutter.ntf;
 
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.os.SystemClock;
 import androidx.test.platform.app.InstrumentationRegistry;
+
+import com.zulip.flutter.R;
 import org.junit.Test;
 
 import java.io.File;
@@ -41,6 +44,70 @@ public class NtfSecureStoreTest {
             assertEquals(record, store.read(account));
             assertFalse(NtfSubscriberService.accountKeys().contains(account));
         } finally {
+            store.remove(account);
+        }
+    }
+
+    @Test
+    public void explicitLocalTestUsesMessageChannelWithoutReplacingRealNotifications() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        assertTrue("Grant notification permission on the disposable device",
+            NtfNotifications.notificationsAllowed(context));
+        NtfSecureStore store = new NtfSecureStore(context);
+        String account = account();
+        String other = account();
+        String record = "{\"botId\":1,\"retryAt\":0,\"managed\":true,"
+            + "\"baseUrl\":\"https://example.invalid\","
+            + "\"topic\":\"synthetic_abcdefghijklmnopqrstuvwxyzABCDEF\"}";
+        try {
+            assertEquals("unavailable", NtfHost.testNotification(context, store, account));
+            store.write(account, record);
+            new NtfNotifications(context, account).show(
+                new NtfStream.Message("synthetic001", "Real synthetic message", "Test", 3));
+            new NtfNotifications(context, other).show(
+                new NtfStream.Message("synthetic001", "Other synthetic message", "Test", 3));
+            waitForNotification(manager, account, true);
+            waitForNotification(manager, other, true);
+            assertEquals("submitted", NtfHost.testNotification(context, store, account));
+            assertEquals("submitted", NtfHost.testNotification(context, store, account));
+            long deadline = SystemClock.elapsedRealtime() + 10_000;
+            do {
+                int tests = 0;
+                for (var entry : manager.getActiveNotifications()) {
+                    if (entry.getTag() == null
+                            || !entry.getTag().startsWith("ntf-message:" + account + ":test:")) continue;
+                    tests++;
+                    Notification notice = entry.getNotification();
+                    assertEquals("ntf-message-3", notice.getChannelId());
+                    assertEquals(context.getString(R.string.ntf_test_title),
+                        notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString());
+                    assertNull(notice.contentIntent);
+                }
+                if (tests == 2) break;
+                if (SystemClock.elapsedRealtime() >= deadline) fail("Two distinct test notices were not observed");
+                SystemClock.sleep(100);
+            } while (true);
+            assertTrue(hasNotification(manager, account));
+            assertTrue(hasNotification(manager, other));
+            assertEquals(record, store.read(account));
+            assertFalse(NtfSubscriberService.accountKeys().contains(account));
+            NtfNotifications.removeAccount(context, account);
+            deadline = SystemClock.elapsedRealtime() + 10_000;
+            do {
+                boolean remaining = false;
+                for (var entry : manager.getActiveNotifications()) {
+                    remaining |= entry.getTag() != null
+                        && entry.getTag().startsWith("ntf-message:" + account + ":");
+                }
+                if (!remaining) break;
+                if (SystemClock.elapsedRealtime() >= deadline) fail("Account's notices were not removed");
+                SystemClock.sleep(100);
+            } while (true);
+            assertTrue(hasNotification(manager, other));
+        } finally {
+            NtfNotifications.removeAccount(context, account);
+            NtfNotifications.removeAccount(context, other);
             store.remove(account);
         }
     }

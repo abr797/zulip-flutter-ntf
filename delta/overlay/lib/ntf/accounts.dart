@@ -38,6 +38,21 @@ Future<NtfStatus?> ntfStatus(Account account) async {
   return NtfAccounts._earlyRemoving.contains(account.id) ? null : status;
 }
 
+/// Explicit user action only; the native host rechecks managed ownership
+/// under its existing operation lock before posting a local notification.
+Future<NtfTestResult> ntfTestNotification(Account account) async {
+  if (!ntfEligible(account) || NtfAccounts._earlyRemoving.contains(account.id)) {
+    return NtfTestResult.unavailable;
+  }
+  final store = await ZulipBinding.instance.getGlobalStore();
+  if (store.getAccount(account.id) == null || !await store.accountExists(account.id)
+      || NtfAccounts._earlyRemoving.contains(account.id)) {
+    return NtfTestResult.unavailable;
+  }
+  final result = await ZulipBinding.instance.ntfNative.testNotification(_accountKey(account));
+  return NtfAccounts._earlyRemoving.contains(account.id) ? NtfTestResult.unavailable : result;
+}
+
 /// Recheck the exact local lifetime, not just the realm/user, after async
 /// notification preparation. Logout can have started before its DB deletion.
 Future<bool> ntfOrdinaryDisplayAllowed(Account account) async {

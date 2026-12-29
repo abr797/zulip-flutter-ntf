@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ntf_priority_min">Сообщения ntfy (минимальный приоритет)</string>
+    <string name="ntf_priority_low">Сообщения ntfy (низкий приоритет)</string>
+    <string name="ntf_priority_default">Сообщения ntfy (обычный приоритет)</string>
+    <string name="ntf_priority_high">Сообщения ntfy (высокий приоритет)</string>
+    <string name="ntf_priority_max">Сообщения ntfy (максимальный приоритет)</string>
+    <string name="ntf_service_channel">Служба прямых уведомлений</string>
+    <string name="ntf_service_title">Служба уведомлений Zulip</string>
+    <string name="ntf_service_connected">Подключено</string>
+    <string name="ntf_service_waiting">Подключение или ожидание сети</string>
+    <string name="ntf_test_title">Тестовое уведомление</string>
+    <string name="ntf_test_body">Проверка локального отображения и звука, не доставки по сети.</string>
+</resources>

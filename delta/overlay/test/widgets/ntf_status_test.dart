@@ -17,7 +17,8 @@ void main() {
   const channel = MethodChannel('com.zulip.flutter/ntf');
 
   Future<void> prepare(WidgetTester tester,
-      Future<Object?> Function(MethodCall) handler, {bool secondAccount = false}) async {
+      Future<Object?> Function(MethodCall) handler, {bool secondAccount = false,
+        bool allowTest = false}) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -30,7 +31,7 @@ void main() {
         realmUsers: [eg.otherUser]));
     }
     messenger.setMockMethodCallHandler(channel, (call) {
-      expect(call.method, 'status');
+      expect(call.method, isIn(allowTest ? ['status', 'testNotification'] : ['status']));
       expect((call.arguments as Map).keys, ['key']);
       return handler(call);
     });
@@ -54,6 +55,112 @@ void main() {
     expect(find.text('Notification connection'), findsOneWidget);
     expect(find.text('Connected'), findsOneWidget);
     expect(find.text('Android notifications disabled'), findsOneWidget);
+  });
+
+  testWidgets('one explicit local notification test, even offline, reports only submitted request', (tester) async {
+    var tests = 0;
+    String? statusKey;
+    await prepare(tester, (call) async {
+      final key = (call.arguments as Map)['key'] as String;
+      if (call.method == 'status') {
+        statusKey = key;
+        return {'connection': 'offline', 'notificationsAllowed': true};
+      }
+      expect(key, statusKey);
+      tests++;
+      return 'submitted';
+    }, allowTest: true);
+    await showSettings(tester);
+    expect(tests, 0);
+    final button = find.text('Test notification');
+    expect(button, findsOneWidget);
+    expect(find.text('Checks local display and sound, not network or bridge delivery.'), findsOneWidget);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(tests, 1);
+    expect(find.text('Request sent to Android. Check the notification and sound.'), findsOneWidget);
+    await tick(tester);
+    expect(tests, 1);
+  });
+
+  testWidgets('blocked or failed tests provide guidance and never retry automatically', (tester) async {
+    var tests = 0;
+    var response = 'permissionDenied';
+    await prepare(tester, (call) async {
+      if (call.method == 'status') {
+        return {'connection': 'connected', 'notificationsAllowed': false};
+      }
+      tests++;
+      if (response == 'error') throw PlatformException(code: 'ntf_operation_failed');
+      return response;
+    }, allowTest: true);
+    await showSettings(tester);
+    final button = find.text('Test notification');
+    for (final (code, guidance) in [
+      ('permissionDenied', 'Allow pulse notifications in Android settings.'),
+      ('channelBlocked', 'Enable the default pulse message category in Android settings.'),
+      ('unavailable', 'Managed account unavailable.'),
+      ('error', 'Could not submit the test notification.'),
+      ('futureCode', 'Could not submit the test notification.'),
+    ]) {
+      response = code;
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text(guidance), findsOneWidget);
+      expect(find.text('Request sent to Android. Check the notification and sound.'), findsNothing);
+    }
+    await tick(tester);
+    expect(tests, 5);
+  });
+
+  testWidgets('pending test cannot overlap or update a different account', (tester) async {
+    String? firstKey;
+    final pending = Completer<Object?>();
+    var firstTests = 0;
+    var secondTests = 0;
+    await prepare(tester, (call) async {
+      final key = (call.arguments as Map)['key'] as String;
+      firstKey ??= key;
+      if (call.method == 'status') {
+        return {'connection': 'offline', 'notificationsAllowed': true};
+      }
+      if (key == firstKey) {
+        firstTests++;
+        return pending.future;
+      }
+      secondTests++;
+      return 'channelBlocked';
+    }, secondAccount: true, allowTest: true);
+    await showSettings(tester);
+    final button = find.widgetWithText(TextButton, 'Test notification');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(firstTests, 1);
+    expect(tester.widget<TextButton>(button).onPressed, isNull);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(firstTests, 1);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) =>
+      PerAccountStoreWidget(accountId: eg.otherAccount.id, child: const SettingsPage()))));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(secondTests, 1);
+    expect(find.text('Enable the default pulse message category in Android settings.'), findsOneWidget);
+    pending.complete('submitted');
+    await tester.pumpAndSettle();
+    expect(find.text('Request sent to Android. Check the notification and sound.'), findsNothing);
+    expect(find.text('Enable the default pulse message category in Android settings.'), findsOneWidget);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Request sent to Android. Check the notification and sound.'), findsNothing);
+    expect(tester.widget<TextButton>(button).onPressed, isNotNull);
   });
 
   testWidgets('status follows local snapshots, including failure, recovery and unknown', (tester) async {
@@ -100,6 +207,7 @@ void main() {
     });
     await showSettings(tester);
     expect(find.text('Notification connection'), findsNothing);
+    expect(find.text('Test notification'), findsNothing);
     expect(find.text('System'), findsOneWidget);
     error = false;
     await tick(tester);

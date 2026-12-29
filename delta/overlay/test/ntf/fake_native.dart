@@ -54,6 +54,10 @@ class FakeNative implements NtfNative {
     ? (connection: NtfConnectionState.unknown, notificationsAllowed: null) : null;
 
   @override
+  Future<NtfTestResult> testNotification(String key) async => await managed(key)
+    ? NtfTestResult.submitted : NtfTestResult.unavailable;
+
+  @override
   Future<bool> ordinaryAllowed(String key) async => !removed.contains(key) && !await managed(key);
 
   @override

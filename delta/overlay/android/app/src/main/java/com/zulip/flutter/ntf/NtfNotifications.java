@@ -9,12 +9,17 @@ import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import androidx.annotation.Nullable;
+import androidx.annotation.NonNull;
 
 import com.zulip.flutter.R;
+
+import java.util.UUID;
+import java.util.function.Supplier;
 
 /** Native notifications owned by the ntfy adapter, not by upstream FCM. */
 public final class NtfNotifications {
@@ -60,13 +65,29 @@ public final class NtfNotifications {
                     == PackageManager.PERMISSION_GRANTED);
     }
 
-    @SuppressLint("MissingPermission") // OS permission is checked immediately before post.
     void show(NtfStream.Message message) {
-        if (!notificationsAllowed(context)) return;
+        CharSequence title = message.title.isEmpty()
+            ? context.getApplicationInfo().loadLabel(context.getPackageManager()) : message.title;
+        post(message.priority, title, message.body, message.id,
+            () -> NtfTap.contentIntent(context, account, message.id, message.click));
+    }
 
+    /** Test the default real message category, with no message data or tap route. */
+    @NonNull String showTest() {
+        // Real message IDs are 12 alphanumeric characters; the reserved colon
+        // prefix cannot collide. The account prefix preserves logout cleanup.
+        return post(3, context.getString(R.string.ntf_test_title),
+            context.getString(R.string.ntf_test_body), "test:" + UUID.randomUUID(), () -> null);
+    }
+
+    /** "submitted" means only that the Android notification request returned. */
+    @SuppressLint("MissingPermission") // OS permission is checked immediately before post.
+    @NonNull private String post(int priority, CharSequence title, String body,
+                                 String suffix, Supplier<PendingIntent> tap) {
+        if (!notificationsAllowed(context)) return "permissionDenied";
         final int importance;
         final int name;
-        switch (message.priority) {
+        switch (priority) {
             case 1:
                 importance = NotificationManager.IMPORTANCE_MIN;
                 name = R.string.ntf_priority_min;
@@ -90,26 +111,33 @@ public final class NtfNotifications {
                 break;
         }
 
-        String channelId = CHANNEL_PREFIX + message.priority;
-        manager.createNotificationChannel(new NotificationChannel(
-            channelId, context.getString(name), importance));
-        CharSequence title = message.title.isEmpty()
-            ? context.getApplicationInfo().loadLabel(context.getPackageManager()) : message.title;
-        Notification notification = new Notification.Builder(context, channelId)
-            .setSmallIcon(R.drawable.zulip_notification)
-            .setContentTitle(title)
-            .setContentText(message.body)
-            .setStyle(new Notification.BigTextStyle().bigText(message.body))
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setOnlyAlertOnce(true)
-            .setAutoCancel(true)
-            .setContentIntent(NtfTap.contentIntent(context, account, message.id, message.click))
-            .build();
+        String channelId = CHANNEL_PREFIX + priority;
         try {
-            // Different tag/ID and channel namespace from upstream; no URL/topic in the tag.
-            manager.notify(tagPrefix + message.id, MESSAGE_ID, notification);
+            // Existing channels keep user-selected importance, sound and DND behavior.
+            manager.createNotificationChannel(new NotificationChannel(
+                channelId, context.getString(name), importance));
+            NotificationChannel channel = manager.getNotificationChannel(channelId);
+            if (channel == null) return "failed";
+            if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return "channelBlocked";
+            }
+            if (!notificationsAllowed(context)) return "permissionDenied";
+            Notification notification = new Notification.Builder(context, channelId)
+                .setSmallIcon(R.drawable.zulip_notification)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
+                .setContentIntent(tap.get())
+                .build();
+            // The test and normal messages share the same display path.
+            manager.notify(tagPrefix + suffix, MESSAGE_ID, notification);
+            return "submitted";
         } catch (SecurityException ignored) {
             // Permission may have been revoked since the check. Never log the payload.
+            return notificationsAllowed(context) ? "failed" : "permissionDenied";
         }
     }
 }

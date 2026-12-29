@@ -9,4 +9,6 @@
     <string name="ntf_service_title">Zulip notification service</string>
     <string name="ntf_service_connected">Connected</string>
     <string name="ntf_service_waiting">Connecting or waiting for network</string>
+    <string name="ntf_test_title">Test notification</string>
+    <string name="ntf_test_body">Local display and sound test only; not a network delivery test.</string>
 </resources>
