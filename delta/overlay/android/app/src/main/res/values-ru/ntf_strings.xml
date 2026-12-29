@@ -6,7 +6,7 @@
     <string name="ntf_priority_high">Сообщения ntfy (высокий приоритет)</string>
     <string name="ntf_priority_max">Сообщения ntfy (максимальный приоритет)</string>
     <string name="ntf_service_channel">Служба прямых уведомлений</string>
-    <string name="ntf_service_title">Служба уведомлений Zulip</string>
+    <string name="ntf_service_title">Служба уведомлений pulse</string>
     <string name="ntf_service_connected">Подключено</string>
     <string name="ntf_service_waiting">Подключение или ожидание сети</string>
     <string name="ntf_test_title">Тестовое уведомление</string>

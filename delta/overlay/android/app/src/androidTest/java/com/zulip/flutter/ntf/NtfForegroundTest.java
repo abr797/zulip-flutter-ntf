@@ -5,10 +5,14 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.SystemClock;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
 
+import com.zulip.flutter.R;
+
+import java.util.Locale;
 import java.util.UUID;
 
 import static org.junit.Assert.*;
@@ -16,6 +20,18 @@ import static org.junit.Assume.assumeTrue;
 
 /** Disposable Android only. Activate through the same foreground service seam as enrollment. */
 public class NtfForegroundTest {
+    @Test
+    public void foregroundNoticeTitleUsesPulseBrandInEnglishAndRussian() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Configuration configuration = new Configuration(context.getResources().getConfiguration());
+        configuration.setLocale(Locale.ENGLISH);
+        assertEquals("pulse notification service",
+            context.createConfigurationContext(configuration).getString(R.string.ntf_service_title));
+        configuration.setLocale(new Locale("ru"));
+        assertEquals("Служба уведомлений pulse",
+            context.createConfigurationContext(configuration).getString(R.string.ntf_service_title));
+    }
+
     @Test
     public void foregroundNoticeAndLastAccountRemoval() throws Exception {
         String base = InstrumentationRegistry.getArguments().getString("ntfTestBaseUrl");
@@ -37,7 +53,7 @@ public class NtfForegroundTest {
         try {
             NtfSubscriberService.activate(context, first, base, "synthetic_ntf_03_first");
             NtfSubscriberService.activate(context, second, base, "synthetic_ntf_03_second");
-            waitForNotice(notifications, true);
+            waitForNotice(context, notifications, true);
             assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, first));
             assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, second));
             // A corrupted synthetic record cannot establish durable ownership.
@@ -54,10 +70,10 @@ public class NtfForegroundTest {
             assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, second));
             assertFalse(NtfSubscriberService.accountKeys().contains(first));
             assertTrue(NtfSubscriberService.accountKeys().contains(second));
-            waitForNotice(notifications, true);
+            waitForNotice(context, notifications, true);
             NtfSubscriberService.remove(second);
             assertEquals("notConfigured", NtfSubscriberService.connectionStatus(context, second));
-            waitForNotice(notifications, false);
+            waitForNotice(context, notifications, false);
         } finally {
             NtfSubscriberService.remove(first);
             NtfSubscriberService.remove(second);
@@ -70,7 +86,7 @@ public class NtfForegroundTest {
         }
     }
 
-    private void waitForNotice(NotificationManager manager, boolean expected) {
+    private void waitForNotice(Context context, NotificationManager manager, boolean expected) {
         long deadline = SystemClock.elapsedRealtime() + (expected ? 30_000 : 10_000);
         do {
             boolean found = false;
@@ -78,6 +94,8 @@ public class NtfForegroundTest {
                 Notification notification = active.getNotification();
                 if (NtfNotifications.SERVICE_CHANNEL.equals(notification.getChannelId())) {
                     found = true;
+                    assertEquals(context.getString(R.string.ntf_service_title),
+                        notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString());
                     assertTrue((notification.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0);
                     assertTrue((notification.flags & Notification.FLAG_ONGOING_EVENT) != 0);
                 }

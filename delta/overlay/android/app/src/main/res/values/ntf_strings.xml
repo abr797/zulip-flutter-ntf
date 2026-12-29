@@ -6,7 +6,7 @@
     <string name="ntf_priority_high">ntfy messages (high priority)</string>
     <string name="ntf_priority_max">ntfy messages (maximum priority)</string>
     <string name="ntf_service_channel">Direct notification service</string>
-    <string name="ntf_service_title">Zulip notification service</string>
+    <string name="ntf_service_title">pulse notification service</string>
     <string name="ntf_service_connected">Connected</string>
     <string name="ntf_service_waiting">Connecting or waiting for network</string>
     <string name="ntf_test_title">Test notification</string>
