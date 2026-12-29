@@ -35,7 +35,7 @@ jobs:
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor e7b7ebfd678961d4538a9d7d108ae8a588f2f520 "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor ba20c01e3e3cd8002b7d3f4d5de9d845f598c07e "$GITHUB_SHA"
-          for test in test_synthetic_smoke.py test_baseline_retry.py test_adb_root.py test_foreground_probe.py test_managed_selector.py test_sequential_qa.py test_warm_dependency.py test_foreground_timing_diagnostic.py test_park_ux_preflight.py; do
+          for test in test_synthetic_smoke.py test_baseline_retry.py test_adb_root.py test_foreground_probe.py test_managed_selector.py test_sequential_qa.py test_warm_dependency.py test_foreground_timing_diagnostic.py test_park_ux_preflight.py test_ux_device.py; do
             python3 "$RUNNER_TEMP/ntf/qa/$test" -v
           done
           git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" "$QA_EXPECTED_MAIN"
@@ -228,7 +228,7 @@ jobs:
           test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/old-apksigner.txt")" = 1
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$old" > "$run/old-badging.txt"
           grep -q "^package: name='io.github.abr797.pulse' versionCode='275' versionName='30.0.275'" "$run/old-badging.txt"
-      - name: API33 existing notification regression and real upgrade on same signed APK
+      - name: API33 PRODUCT-02 UI, impacted notification regression and upgrade on same signed APK
         id: android
         shell: bash
         timeout-minutes: 165
@@ -247,4 +247,4 @@ jobs:
           test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$digest"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$run/final-apksigner.txt"
           grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/final-apksigner.txt"
-          echo "Selected notification and upgrade synthetic gates passed for source $QA_EXPECTED_MAIN, tree $QA_EXPECTED_TREE, APK $digest; external FCM/SSO, Owner device, physical sound/DND and remaining PRODUCT-02 UI cases NOT RUN. No upload or publication." >> "$GITHUB_STEP_SUMMARY"
+          echo "Selected PRODUCT-02 UI, notification and upgrade synthetic gates passed for source $QA_EXPECTED_MAIN, tree $QA_EXPECTED_TREE, APK $digest; external FCM/SSO, Owner device, physical sound/DND, external native instrumentation, remaining historical cases NOT RUN. See per-case statuses. No upload or publication." >> "$GITHUB_STEP_SUMMARY"

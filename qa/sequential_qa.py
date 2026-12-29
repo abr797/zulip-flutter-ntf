@@ -14,21 +14,18 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
           'positive-dm', 'positive-group', 'positive-unicode', 'positive-empty',
           'cold-activity', 'negative-wrong', 'negative-wrong-account',
           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
+UX_SUITES = ('ux-navigation','ux-dm-pins','ux-message-actions','ux-notifications')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
               'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
-              'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm')
-# Run #17: prove the group/child activation boundary, then finish the
-# remaining navigation on the same APK only if both positive gates pass.
-DIAGNOSTIC_SUITES = ('positive-channel', 'dedup', 'cold-process', 'positive-dm')
-FOLLOWUP_SUITES = ('positive-group', 'positive-unicode', 'positive-empty', 'cold-activity', 'logout')
-# #23 already observed the other 21 on the exact approved product tree.
-# Diagnose all eight remaining failures first; only when they pass, confirm
-# the other 21 on THIS same signed candidate before allowing publication.
-REMAINING_23 = ('negative-wrong','negative-wrong-account','negative-malformed',
-                'negative-deleted','negative-inaccessible','negative-cross-realm',
-                'no-cache','catalog-replacement')
-DEFAULT_SUITES = (*REMAINING_23,*(name for name in ALL_SUITES if name not in REMAINING_23))
-DEFAULT_REQUIREMENTS = {name:REMAINING_23 for name in ALL_SUITES if name not in REMAINING_23}
+              'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES)
+# #24 passed all 29 old cases. Re-run changed routes, lifetime, service and
+# Android boundary on the new exact signed candidate; unaffected bot-catalog
+# validation remains historical evidence and individually selectable.
+DEFAULT_SUITES = (*UX_SUITES, 'reinstall','positive-channel','positive-dm','positive-group',
+                  'positive-unicode','positive-empty','cold-process','cold-activity',
+                  'logout','recovery','permission','dedup','audit','cold-fcm',
+                  'negative-wrong-account','negative-deleted','negative-inaccessible')
+DEFAULT_REQUIREMENTS = {}
 APP = 'io.github.abr797.pulse'
 INITIAL_CHOOSER_BLOCKED = 4
 
@@ -52,7 +49,7 @@ def copy_public_modules(source, target):
         copy_dir(top,target/top.name)
 
 
-def run_suites(suites, setup, execute, cleanup, can_start=lambda:True, requirements=None):
+def run_suites(suites, setup, execute, cleanup, can_start=lambda name:True, requirements=None):
     results={}
     safe=True
     chooser_blocked=False
@@ -64,7 +61,7 @@ def run_suites(suites, setup, execute, cleanup, can_start=lambda:True, requireme
         if chooser_blocked:
             status='BLOCKED'
             print(f'QA {name}: common initial account chooser blocked in earlier suite',flush=True)
-        elif not unmet and safe and can_start():
+        elif not unmet and safe and can_start(name):
             try:
                 setup(name)
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -172,7 +169,7 @@ def main():
     def execute(name):
         return subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
                                str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
-                              timeout=600).returncode
+                              timeout=1200 if name in UX_SUITES else 600).returncode
 
     def cleanup(name):
         nonlocal server,log
@@ -192,9 +189,9 @@ def main():
             if log is not None:
                 log.close();log=None
 
-    def can_start():
+    def can_start(name):
         # Leave time for the maximum per-suite run, ADB setup, checks and cleanup.
-        if interrupted or deadline-time.monotonic()<900:
+        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES else 900):
             print('QA remaining scope not run: controlled device budget/interruption',flush=True)
             return False
         return True
@@ -205,8 +202,8 @@ def main():
     if args.suites is not None:
         print('QA selected-scope exit is not full PARK-NTF-UNI acceptance; release requires every required suite and independent gates.',flush=True)
     else:
-        print('QA full suite set requested; all actual notification regression statuses must be PASS; PRODUCT-02 UX gates remain separate.',flush=True)
-    if args.suites is None and set(results)!=set(ALL_SUITES): return 1
+        print('QA selected mandatory current impact scope; other historical cases explicitly NOT RUN this source.',flush=True)
+    if args.suites is None and set(results)!=set(DEFAULT_SUITES): return 1
     return 0 if all(status=='PASS' for status in results.values()) else 1
 
 

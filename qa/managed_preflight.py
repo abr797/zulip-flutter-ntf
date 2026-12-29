@@ -121,6 +121,20 @@ with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollme
                       and u['is_active'] and u['is_bot'] and not u.get('is_system_bot',False)
                       and u['bot_type']==1 and u['user_id']!=uid]
             assert eligible==[bots[uid]]
+            # Actual TLS routes for the new user-visible search/forward flows.
+            topics=request(realm+'/api/v1/users/me/42/topics',auth=auth)['topics']
+            assert {t['name'] for t in topics}=={'qa-topic','Темa QA',''}
+            assert next(t['max_id'] for t in topics if t['name']=='qa-topic')==uid*100+11
+            request(realm+'/api/v1/users/me/4242/topics',auth=auth,status=404)
+            raw_message=request(realm+f'/api/v1/messages/{uid*100+1}?apply_markdown=false',auth=auth)['message']
+            assert raw_message['content']==f'QA channel {uid}' and raw_message['content_type']=='text/x-markdown'
+            request(realms[other]+f'/api/v1/messages/{uid*100+1}?apply_markdown=false',auth=auth,status=401)
+            request(realm+'/api/v1/messages/999999',auth=auth,status=404)
+            request(control+'/ux-raw',body={'user':uid,'deny':True})
+            try:
+                request(realm+f'/api/v1/messages/{uid*100+1}?apply_markdown=false',auth=auth,status=403)
+            finally:
+                request(control+'/ux-raw',body={'user':uid,'deny':False})
             rows = history(auth,uid)
             if uid == 102:
                 assert not rows
@@ -199,6 +213,19 @@ with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollme
             print('Synthetic negative click and unavailable cache wire fixtures PASS for account',uid,flush=True)
             print('Synthetic managed exact bridge and TLS fixture preflight PASS for account',uid,flush=True)
         assert request(control+'/stats')['posts']=={'101':0,'102':1}
+        # Exercise only on this disposable preflight server, after legacy counts.
+        a=raw['accounts'][1]; login=a['login']
+        auth='Basic '+base64.b64encode((login['email']+':'+login['api_key']).encode()).decode()
+        quote='@_**QA Sender|103** [said](https://127.0.0.1:18768/#narrow/channel/42-qa-channel/topic/qa-topic/near/10201):\n```quote\nQA channel 102\n```'
+        request(realms[102]+'/api/v1/messages',auth=auth,status=400,form={'type':'direct','to':'[103]',
+                     'content':quote+' unsolicited extra'})
+        request(realms[101]+'/api/v1/messages',auth=auth,status=401,form={'type':'direct','to':'[103]','content':quote})
+        sent=request(realms[102]+'/api/v1/messages',auth=auth,form={'type':'direct','to':'[103]',
+                     'content':quote,'local_id':'qa-local-forward'})
+        events=request(realms[102]+'/api/v1/events?last_event_id=-1',auth=auth)['events']
+        assert len(events)==1 and events[0]['message']['id']==sent['id'] and events[0]['local_message_id']=='qa-local-forward'
+        assert request(control+'/stats')['forward_posts']=={'101':[],'102':['dm']}
+        print('Actual synthetic forwarding POST/event acknowledgement wire PASS (not device evidence)',flush=True)
         audit=request(control+'/audit')
         assert all(audit[k] for k in ('topics','clicks','previews','credentials'))
         print('Managed two-account raw history/request/bridge/TLS preflight PASS (not device evidence)',flush=True)

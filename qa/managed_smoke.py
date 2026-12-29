@@ -17,6 +17,7 @@ import time
 import urllib.request
 from foreground_probe import probe
 from sequential_qa import ALL_SUITES, INITIAL_CHOOSER_BLOCKED
+from ux_device import DeviceUx, exact_notice_row
 
 CONTROL = 'http://127.0.0.1:18767'
 
@@ -1331,9 +1332,7 @@ def main():
             try:
                 deadline=time.monotonic()+60
                 while time.monotonic()<deadline:
-                    labels={n.get('text') for n in g['nodes']()
-                            if n.get('package')=='com.android.systemui'}
-                    if {'pulse notification service',expected_text} <= labels:
+                    if exact_notice_row(g['nodes'](),'pulse notification service',expected_text) is not None:
                         return
                     time.sleep(1)
                 raise RuntimeError('Expected actual foreground title/connection text not observed')
@@ -1380,7 +1379,10 @@ def main():
         print('QA enrollment prerequisite FAIL: '+type(error).__name__,flush=True)
         return 3
 
-    checks={'positive-channel':lambda:positive(101,1,'QA channel 101'),
+    ux=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state) if args.suite.startswith('ux-') else None
+    checks={'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
+            'ux-message-actions':lambda:ux.message_actions(),'ux-notifications':lambda:ux.notifications(),
+            'positive-channel':lambda:positive(101,1,'QA channel 101'),
             'positive-dm':lambda:positive(102,2,'QA DM 102'),
             'positive-group':lambda:positive(101,3,'QA group 101'),
             'positive-unicode':lambda:positive(102,4,'QA Unicode 102'),

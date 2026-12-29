@@ -76,3 +76,60 @@ No APK, Action, upload, publication or production access was performed.
   blocked permission/categories and OS sound settings. Native instrumentation,
   physical sound/DND, SSO/external FCM and Owner phone remain NOT RUN.
   Do not claim full PARK or release readiness from this draft.
+
+## PRODUCT-02 execution scope — 2026-12-29 (awaiting exact-run evidence)
+
+The Owner's continuation authorizes this PARK only, not publication. One signed
+candidate, same verified digest for all device cases. Against reviewed source
+`3f4875f732e6b9b68805d74293fd426165e43dd6` / tree
+`dfe01f36a04113998b6ba1487486be7e5cb3fc21`; later main is docs only.
+Full Flutter model/widget tests, native JVM/lint and exact synthetic TLS
+preflight are mandatory fresh gates; no build if they fail. Android-only host
+UIAutomator checks do not modify app source or create a second app APK.
+
+| Outcome | New signed-device seam | Fresh full Flutter regression complements |
+|---|---|---|
+| SEARCH-02 | Channel + topic name, real routing, body-only negative | Cache races, case/Unicode/empty, all incomplete/failure/retry/access cases |
+| NAV-03 | 1:1/group pin, restart, other realm, logout/relogin, unpin | Canonical identity, ordering, write failures and coordinated cleanup |
+| NAV-04 | Topic pin via actual Topics page, restart and removal | Delete/rename/move, denied access, durable stale references |
+| MSG-01 | Cancel, actual explicit Send to DM and topic, refused raw GET, server verifies exact synthetic account/recipient | Permission revalidation, private/group content, draft and queue cases |
+| MSG-03 | Pin, restart, other realm, unpin | 0/1/10/11, header/list/anchors, deleted or inaccessible content, account cleanup |
+| NTF-UX-01 | Actual selected-account disconnect/resume, Android permission, same notification row/title/service state on upgrade | Worker state and route lifetime |
+| NTF-UX-02 | Actual OS priority-3 test notification, no bridge publish, permission denied, blocked category and restart | Unique IDs, no tap route, permission/category propagation |
+| NTF-UX-03 | On-screen allowlisted report + user copy/paste into local search | Full sanitizer, secret canaries, route/clipboard lifetime |
+| NTF-UX-04 | Actual Android settings for default priority, change category and verify after restart | All five category IDs and no reset, fallback and native JVM |
+
+Mandatory current scope: 4 new UX cases + 17 changed-boundary old regressions
+(`DEFAULT_SUITES` in sequential_qa.py), including real upgrade, normal
+channel/DM/group/Unicode/empty, cold process/activity, logout/recovery/permission,
+dedup/audit/cold FCM and wrong-account/deleted/inaccessible navigation.
+The other 12 historical #24 cases are NOT RUN on this candidate by default:
+payload absent/wrong/malformed/cross-realm parser, locked background, no-cache
+enrollment and six bot-catalog lifecycle cases. Their production implementation
+was unchanged by PRODUCT-02; prior #24 evidence stays scoped to old APK and
+fresh source/bridge regressions cover unchanged contracts; they remain runnable
+if new evidence indicates a regression. No synthetic evidence is a substitute
+for external FCM/SSO, native instrumented test APK, physical sound/DND or Owner
+phone checks; all remain NOT RUN absent actual execution. Runtime status is
+not inferred from implemented scripts. A budget interruption is NOT RUN and
+fails the current mandatory scope. No APK upload/release.
+
+Independent review corrections: observe exact account-scoped channel vs topic
+API narrows and numeric pinned-message anchor; distinguish message bubble from
+pin preview; actual 101 logout with all three pin types and 102 isolation;
+exact quoted Markdown/source/destination validated by the TLS fixture and
+acknowledged through actual synthetic message events (not fabricated success).
+Complete report schema/clipboard comparison and all synthetic audit canaries;
+actual priority-3 and priority-2 records before/after category block, correct
+channel importance/restart, explicit OS permission denial and no local notice.
+Case-specific runtime budgets reserve 300 seconds for setup/cleanup; a case
+that cannot start remains NOT RUN. The finite hosted job budget cannot
+guarantee all cases finish; no acceptance if they do not.
+
+The old trigger is still isolated until execution admission; the source tree
+has not changed. The host checks assert user-visible behavior and exact local
+wire; full current Flutter tests cover edge-case permutations not repeated
+through slow Android UI (in particular 10/11 message caps and inaccessible
+references). No extra debug or instrumentation APK is assembled; native
+instrumentation is NOT RUN, JVM/lint and actual OS synthetic UI boundaries
+are separate evidence.

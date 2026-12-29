@@ -19,8 +19,8 @@ class ParkUxPreflightTest(unittest.TestCase):
                           'download-artifact', 'workflow_dispatch'):
             self.assertNotIn(forbidden, WORKFLOW)
 
-    def test_explicit_draft_guard_before_checkout_or_build(self):
-        self.assertIn("QA_SCOPE_READY: 'false'", WORKFLOW)
+    def test_explicit_scope_guard_before_checkout_or_build(self):
+        self.assertRegex(WORKFLOW, r"(?m)^      QA_SCOPE_READY: '(?:false|true)'")
         self.assertLess(WORKFLOW.index('test "$QA_SCOPE_READY" = true'),
                         WORKFLOW.index('git clone'))
 

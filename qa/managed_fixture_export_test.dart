@@ -39,7 +39,9 @@ void main() {
         realmPresenceDisabled: true, realmUsers: [first, second, bot, other],
         streams: [channel], subscriptions: [eg.subscription(channel)],
         recentPrivateConversations: [RecentDmConversation(
-          userIds: [other.userId], maxMessageId: dm.id)],
+          userIds: [other.userId], maxMessageId: dm.id),
+          RecentDmConversation(userIds: [if (self.userId == 101) second.userId else first.userId, other.userId],
+            maxMessageId: group.id)],
         unreadMsgs: eg.unreadMsgs(count: 2,
           channels: [eg.unreadChannelMsgs(topic: 'qa-topic', streamId: 42,
             unreadMessageIds: [id + 1])],
@@ -52,8 +54,9 @@ void main() {
       }
       final parsed = InitialSnapshot.fromJson(register);
       expect(parsed.subscriptions.single.color, snapshot.subscriptions.single.color);
-      expect(parsed.recentPrivateConversations.single.userIds, [other.userId]);
-      expect(parsed.recentPrivateConversations.single.maxMessageId, dm.id);
+      expect(parsed.recentPrivateConversations.first.userIds, [other.userId]);
+      expect(parsed.recentPrivateConversations.first.maxMessageId, dm.id);
+      expect(parsed.recentPrivateConversations.last.maxMessageId, group.id);
       expect(parsed.unreadMsgs.count, 2);
       // The mixed channel/DM list otherwise infers Object in pinned Dart.
       final messages = <Message>[channelMessage, dm, group, unicodeTopic, emptyTopic,

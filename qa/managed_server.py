@@ -13,6 +13,7 @@ import html
 import json
 from pathlib import Path
 import secrets
+import re
 import ssl
 import threading
 import time
@@ -23,6 +24,7 @@ from ntfy4zulip.models import NotificationCandidate
 from ntfy4zulip.ntfy import NtfyClient
 from ntfy4zulip.poller import NotificationPoller
 from ntfy4zulip.topics import topic_for_user
+from ux_fixture import channel_topics, requested_message, forward_destination
 
 ZULIP = {101:'https://127.0.0.1:18765',102:'https://127.0.0.1:18768'}
 NTFY = {101:'https://127.0.0.1:18766',102:'https://127.0.0.1:18766/other'}
@@ -47,6 +49,9 @@ class Fixture:
         self.topic_ids = {topic_for_user(uid, self.secret, 'qa'):uid for uid in self.accounts}
         self.messages = {uid: [] for uid in self.accounts}
         self.posts = {uid: 0 for uid in self.accounts}
+        self.forward_posts = {uid: [] for uid in self.accounts}
+        self.forward_messages = {uid: [] for uid in self.accounts}
+        self.deny_raw = set()
         self.post_attempts = {uid: 0 for uid in self.accounts}
         self.logins = {uid: 0 for uid in self.accounts}
         self.subscriptions = {uid: 0 for uid in self.accounts}
@@ -55,6 +60,8 @@ class Fixture:
         self.ntf_history = {uid: [] for uid in self.accounts}
         self.lock = threading.Lock()
         self.next_id = 1
+        self.navigation_reads = []
+        self.navigation_serial = 0
         self.numeric_reads = []
         self.numeric_serial = 0
         self.paused_streams = set()
@@ -196,7 +203,33 @@ class Fixture:
         if path == '/api/v1/messages/flags': return api(messages=json.loads(form.get('messages','[]')))
         if path == '/api/v1/messages/flags/narrow': return api(processed_count=0, updated_count=0, found_oldest=True, found_newest=True, first_processed_id=None, last_processed_id=None)
         if path in {'/api/v1/typing','/api/v1/users/me/typing'}: return api()
+        if request.method=='GET' and (match:=re.fullmatch(r'/api/v1/users/me/(\d+)/topics',path)):
+            topics=channel_topics({**account,'messages':[*account['messages'],*self.forward_messages[uid]]},int(match[1]))
+            return api(topics=topics) if topics is not None else error()
+        if request.method=='GET' and (match:=re.fullmatch(r'/api/v1/messages/(\d+)',path)):
+            raw=request.query.get('apply_markdown')=='false'
+            if raw and uid in self.deny_raw: return error(403)
+            message=requested_message({**account,'messages':[*account['messages'],*self.forward_messages[uid]]},int(match[1]),raw=raw)
+            return api(message=message) if message is not None else error()
         if path == '/api/v1/messages' and request.method == 'POST':
+            destination=forward_destination(uid,form)
+            if destination is not None:
+                self.forward_posts[uid].append(destination)
+                # Echo the actual accepted synthetic submission via ordinary
+                # authenticated events, including its local-id acknowledgement.
+                msg=copy.deepcopy(account['messages'][1 if destination=='dm' else 0])
+                self_user=next(u for u in account['register']['realm_users'] if u['user_id']==uid)
+                msg.update(id=uid*100+1000+len(self.forward_posts[uid]),sender_id=uid,
+                    sender_email=account['login']['email'],sender_full_name=self_user['full_name'],
+                    timestamp=int(time.time()),content='<p>'+html.escape(form['content'])+'</p>',flags=['read'])
+                if destination=='topic': msg['subject']='qa-forward'
+                self.forward_messages[uid].append(msg)
+                eid=self.events[uid][-1]['id']+1 if self.events[uid] else 0
+                event_msg=copy.deepcopy(msg)
+                flags=event_msg.pop('flags')
+                self.events[uid].append({'id':eid,'type':'message','message':event_msg,
+                    'flags':flags,'local_message_id':form.get('local_id')})
+                return api(id=msg['id'])
             self.post_attempts[uid] += 1
             # Exact automatic request only; never simulate auth or infer enrollment.
             if (form.get('type') != 'direct' or set(json.loads(form.get('to','[]'))) != {account['bot_id'],uid}
@@ -217,7 +250,11 @@ class Fixture:
             return api(id=msg['id'])
         if path == '/api/v1/messages' and request.method == 'GET':
             terms = json.loads(request.query.get('narrow','[]'))
-            all_messages = [*account['messages'], *copy.deepcopy(self.messages[uid])]
+            if any(term['operator'] in {'channel','stream'} for term in terms):
+                self.navigation_serial+=1
+                self.navigation_reads.append({'serial':self.navigation_serial,'user':uid,'narrow':terms})
+                self.navigation_reads=self.navigation_reads[-50:]
+            all_messages = [*account['messages'], *copy.deepcopy(self.messages[uid]), *copy.deepcopy(self.forward_messages[uid])]
             for term in terms:
                 op, operand = term['operator'], term.get('operand')
                 if op in {'channel','stream'} and int(operand) == 4242:
@@ -256,13 +293,13 @@ class Fixture:
         # Control binds host loopback only and is not forwarded to Android.
         return web.json_response({'posts': self.posts, 'logins': self.logins,
             'subscriptions':self.subscriptions,'publishes':self.publishes,'registers':self.registers,
-            'post_attempts':self.post_attempts,
+            'post_attempts':self.post_attempts,'forward_posts':self.forward_posts,
             'catalog_event_count':{uid:len(events) for uid,events in self.events.items()},'catalog_ack':self.catalog_ack,
             'catalog_failures':self.catalog_failures,'catalog_successes':self.catalog_successes,
             'catalog_last':{uid:events[-1]['id'] if events else -1 for uid,events in self.events.items()},
             'active':{uid:len(q) for uid,q in self.active_streams.items()},
             'history_count':{uid:len(m) for uid,m in self.messages.items()},
-            'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial, 'since_history':self.since_history, 'last_since_event':self.last_since_event})
+            'navigation_reads':self.navigation_reads,'navigation_serial':self.navigation_serial,'numeric_reads':self.numeric_reads, 'numeric_serial':self.numeric_serial, 'since_history':self.since_history, 'last_since_event':self.last_since_event})
 
     async def control_seed_invalid_enrollment(self, request):
         # Host-only, disposable fixture. Seed before the second real login;
@@ -351,6 +388,14 @@ class Fixture:
             account['settings']['zulip_feature_level']=467
             account['register']['zulip_feature_level']=467
         return web.json_response({'ok':True,'feature':467})
+
+    async def control_ux_raw(self, request):
+        params=await request.json()
+        uid=params.get('user')
+        if uid not in self.accounts or type(params.get('deny')) is not bool: return error(400)
+        if params['deny']: self.deny_raw.add(uid)
+        else: self.deny_raw.discard(uid)
+        return web.json_response({'ok':True})
 
     async def control_stream(self, request):
         params = await request.json()
@@ -442,7 +487,7 @@ async def main():
         ntfy = web.Application(); ntfy.router.add_post('/',state.publish); ntfy.router.add_get('/{topic}/json',state.stream)
         ntfy.router.add_post('/other',state.publish); ntfy.router.add_post('/other/',state.publish); ntfy.router.add_get('/other/{topic}/json',state.stream)
         control = web.Application(); control.router.add_get('/stats',state.stats); control.router.add_post('/publish',state.control_publish)
-        control.router.add_post('/stream-control',state.control_stream); control.router.add_post('/replay',state.control_replay)
+        control.router.add_post('/ux-raw',state.control_ux_raw); control.router.add_post('/stream-control',state.control_stream); control.router.add_post('/replay',state.control_replay)
         control.router.add_get('/audit',state.control_audit)
         control.router.add_post('/negative',state.control_negative)
         control.router.add_post('/seed-invalid-enrollment',state.control_seed_invalid_enrollment)

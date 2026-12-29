@@ -5,28 +5,25 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sequential_qa import run_suites, copy_public_modules, INITIAL_CHOOSER_BLOCKED, ALL_SUITES, DEFAULT_REQUIREMENTS, DEFAULT_SUITES, REMAINING_23
+from sequential_qa import run_suites, copy_public_modules, INITIAL_CHOOSER_BLOCKED, ALL_SUITES, DEFAULT_REQUIREMENTS, DEFAULT_SUITES, UX_SUITES
 
 
 class SequentialQaTest(unittest.TestCase):
-    def test_run24_diagnostics_first_and_same_candidate_confirmation_not_bypassed(self):
-        self.assertEqual(len(REMAINING_23),8)
-        self.assertEqual(set(DEFAULT_SUITES),set(ALL_SUITES))
-        self.assertEqual(len(DEFAULT_SUITES),29)
-        self.assertEqual(DEFAULT_SUITES[:8],REMAINING_23)
+    def test_current_ux_and_impact_regression_are_independent(self):
+        self.assertEqual(len(ALL_SUITES),33)
+        self.assertEqual(DEFAULT_SUITES[:4],UX_SUITES)
+        self.assertTrue(set(DEFAULT_SUITES)<set(ALL_SUITES))
+        self.assertIn('reinstall',DEFAULT_SUITES)
+        self.assertIn('cold-fcm',DEFAULT_SUITES)
+        self.assertEqual(DEFAULT_REQUIREMENTS,{})
         calls=[]
         with redirect_stdout(io.StringIO()):
             failed=run_suites(DEFAULT_SUITES,lambda n:None,
-                              lambda n:calls.append(n) or (1 if n==REMAINING_23[0] else 0),
-                              lambda n:None,requirements=DEFAULT_REQUIREMENTS)
-        self.assertEqual(calls,list(REMAINING_23))
-        self.assertEqual(sum(v=='NOT RUN' for v in failed.values()),21)
-        calls.clear()
-        with redirect_stdout(io.StringIO()):
-            passed=run_suites(DEFAULT_SUITES,lambda n:None,lambda n:calls.append(n) or 0,
+                              lambda n:calls.append(n) or (1 if n==UX_SUITES[0] else 0),
                               lambda n:None,requirements=DEFAULT_REQUIREMENTS)
         self.assertEqual(calls,list(DEFAULT_SUITES))
-        self.assertEqual(sum(v=='PASS' for v in passed.values()),29)
+        self.assertEqual(failed[UX_SUITES[0]],'FAIL')
+        self.assertEqual(sum(v=='PASS' for v in failed.values()),len(DEFAULT_SUITES)-1)
 
     def test_failed_suite_does_not_mask_failure_or_skip_independent_suite(self):
         calls=[]
@@ -77,7 +74,7 @@ class SequentialQaTest(unittest.TestCase):
             return 1
         with redirect_stdout(io.StringIO()):
             result=run_suites(['navigation','cold'],lambda n:None,execute,lambda n:None,
-                              lambda:not calls)
+                              lambda name:not calls)
         self.assertEqual(result,{'navigation':'FAIL','cold':'NOT RUN'})
         self.assertEqual(calls,['navigation'])
 
