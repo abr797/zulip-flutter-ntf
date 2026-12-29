@@ -478,10 +478,10 @@ index a20ee9de0b5659338e6cad52877346c62bd3898e..606f016ce798482550b34032f1f6ca4d
        case TargetPlatform.android:
          await addFcmToken(connection, token: token);
 diff --git a/lib/model/store.dart b/lib/model/store.dart
-index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe5eeda513 100644
+index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..2a632657409a4a6aa367a86c409e50b35e343823 100644
 --- a/lib/model/store.dart
 +++ b/lib/model/store.dart
-@@ -21,11 +21,13 @@ import '../api/route/realm.dart';
+@@ -21,11 +21,15 @@ import '../api/route/realm.dart';
  import '../host/ios_native.g.dart';
  import '../log.dart';
  import '../notifications/ios_service.dart';
@@ -492,44 +492,50 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
  import 'connectivity.dart';
  import 'database.dart';
 +import 'dm_pins.dart';
++import 'local_pins.dart';
++import 'topic_pins.dart';
  import 'emoji.dart';
  import 'localizations.dart';
  import 'message.dart';
-@@ -55,6 +57,8 @@ export 'database.dart' show Account, AccountsCompanion, AccountAlreadyExistsExce
+@@ -55,6 +59,9 @@ export 'database.dart' show Account, AccountsCompanion, AccountAlreadyExistsExce
  /// which stores data persistently in a database on the user's device.
  /// This interface enables tests to use a different implementation.
  abstract class GlobalStoreBackend {
 +  DmPinStorage get dmPinStorage;
++  PinStorage get topicPinStorage;
 +
    /// Update the global settings in the underlying data store.
    ///
    /// This should only be called from [GlobalSettingsStore].
-@@ -123,6 +127,7 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -123,6 +130,8 @@ abstract class GlobalStore extends ChangeNotifier {
          data: globalSettings, boolData: boolGlobalSettings, intData: intGlobalSettings),
        pushKeys = GlobalPushKeyStore(backend: backend,
          data: pushKeys),
 +      dmPins = GlobalDmPins(backend.dmPinStorage),
++      topicPins = GlobalTopicPins(backend.topicPinStorage),
        _accounts = Map.fromEntries(accounts.map((a) => MapEntry(a.id, a)));
  
    /// The store for the user's account-independent settings.
-@@ -135,6 +140,8 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -135,6 +144,9 @@ abstract class GlobalStore extends ChangeNotifier {
  
    final GlobalPushKeyStore pushKeys;
  
 +  final GlobalDmPins dmPins;
++  final GlobalTopicPins topicPins;
 +
    /// A monitor of the device's network connectivity, shared app-wide.
    ///
    /// Lazy, so that constructing a [GlobalStore] doesn't require
-@@ -147,6 +154,7 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -147,6 +159,8 @@ abstract class GlobalStore extends ChangeNotifier {
    @override
    void dispose() {
      _connectivityMonitor?.dispose();
 +    dmPins.dispose();
++    topicPins.dispose();
      super.dispose();
    }
  
-@@ -323,6 +331,9 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -323,6 +337,9 @@ abstract class GlobalStore extends ChangeNotifier {
  
    Account? getAccount(int id) => _accounts[id];
  
@@ -539,7 +545,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
    Account? get lastVisitedAccount {
      final id = settings.getInt(IntGlobalSetting.lastVisitedAccountId);
      if (id == null) return null; // No account has been visited yet.
-@@ -472,13 +483,29 @@ abstract class GlobalStore extends ChangeNotifier {
+@@ -472,13 +489,31 @@ abstract class GlobalStore extends ChangeNotifier {
    /// The account for `accountId` must exist.
    Future<void> removeAccount(int accountId) async {
      assert(_accounts.containsKey(accountId));
@@ -559,27 +565,58 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
      pushKeys.removeAccount(accountId);
 +    // Account IDs are never reused; a storage error must not prevent logout.
 +    // Wait for any in-flight pin write before removing local pin data.
-+    final removeDmPins = dmPins.removeAccount(accountId);
++    final removePins = Future.wait([
++      dmPins.removeAccount(accountId), topicPins.removeAccount(accountId),
++    ]);
      notifyListeners();
 +    try {
-+      await removeDmPins;
++      await removePins;
 +    } catch (_) {
-+      assert(debugLog('Could not remove local DM pins'));
++      assert(debugLog('Could not remove local pins'));
 +    }
 +    await NtfAccounts.afterRemove(account);
    }
  
    /// Remove an account from the underlying data store.
-@@ -613,6 +640,8 @@ abstract class PerAccountStoreBase {
+@@ -613,6 +648,9 @@ abstract class PerAccountStoreBase {
    }
  
    PushKeyStore get pushKeys => _globalStore.pushKeys.perAccount(accountId);
 +
 +  DmPins get dmPins => _globalStore.dmPins.forAccount(accountId, selfUserId: selfUserId);
++  TopicPins get topicPins => _globalStore.topicPins.forAccount(accountId);
  }
  
  const _tryResolveUrl = tryResolveUrl;
-@@ -997,6 +1026,7 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -959,12 +997,14 @@ class PerAccountStore extends PerAccountStoreBase with
+ 
+       case UserGroupEvent():
+         assert(debugLog("server event: user_group/${event.op}"));
++        final accessBefore = topics.contentAccessSnapshot(this);
+         _groups.handleUserGroupEvent(event);
+         if (event is UserGroupRemoveEvent) {
+           autocompleteViewManager.handleUserGroupRemoveEvent(event);
+         } else if (event is UserGroupUpdateEvent) {
+           autocompleteViewManager.handleUserGroupUpdateEvent(event);
+         }
++        topics.handleContentAccessChange(this, accessBefore);
+         notifyListeners();
+ 
+       case RealmUserAddEvent():
+@@ -980,10 +1020,12 @@ class PerAccountStore extends PerAccountStoreBase with
+ 
+       case RealmUserUpdateEvent():
+         assert(debugLog("server event: realm_user/update"));
++        final accessBefore = topics.contentAccessSnapshot(this);
+         _groups.handleRealmUserUpdateEvent(event);
+         _realm.handleRealmUserUpdateEvent(event);
+         _users.handleRealmUserEvent(event);
+         autocompleteViewManager.handleRealmUserUpdateEvent(event);
++        topics.handleContentAccessChange(this, accessBefore);
+         notifyListeners();
+ 
+       case SavedSnippetsEvent():
+@@ -997,12 +1039,24 @@ class PerAccountStore extends PerAccountStoreBase with
            _messages.handleChannelDeleteEvent(event);
          }
          _channels.handleChannelEvent(event);
@@ -587,7 +624,24 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
          if (event is ChannelDeleteEvent) {
            autocompleteViewManager.handleChannelDeleteEvent(event);
          } else if (event is ChannelUpdateEvent) {
-@@ -1010,6 +1040,7 @@ class PerAccountStore extends PerAccountStoreBase with
+           autocompleteViewManager.handleChannelUpdateEvent(event);
+         }
+         notifyListeners();
++        // Publish the event before local I/O: this store may be disposed
++        // while the account-scoped pin edit finishes.
++        if (event is ChannelDeleteEvent && _globalStore.getAccount(accountId) != null) {
++          final pins = topicPins;
++          await pins.load();
++          try {
++            if (pins.ready) await pins.removeChannels(event.channelIds);
++          } catch (_) {
++            assert(debugLog('Could not remove deleted channel pins'));
++          }
++        }
+ 
+       case SubscriptionEvent():
+         assert(debugLog("server event: subscription/${event.op}"));
+@@ -1010,6 +1064,7 @@ class PerAccountStore extends PerAccountStoreBase with
            _messages.handleSubscriptionRemoveEvent(event);
          }
          _channels.handleSubscriptionEvent(event);
@@ -595,7 +649,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
          notifyListeners();
  
        case ChannelFolderEvent():
-@@ -1030,7 +1061,8 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1030,7 +1085,8 @@ class PerAccountStore extends PerAccountStoreBase with
          notifyListeners();
  
        case MessageEvent():
@@ -605,17 +659,58 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
          // Assert against malformed events that might be created in test code.
          assert(event.message.matchContent == null);
          assert(event.message.matchTopic == null);
-@@ -1111,6 +1143,9 @@ class LiveGlobalStoreBackend implements GlobalStoreBackend {
+@@ -1047,7 +1103,29 @@ class PerAccountStore extends PerAccountStoreBase with
+         assert(debugLog("server event: update_message ${event.messageId}"));
+         _messages.handleUpdateMessageEvent(event);
+         unreads.handleUpdateMessageEvent(event);
++        // Invalidate stale navigation data before awaiting local pin I/O.
+         topics.handleUpdateMessageEvent(event);
++        final move = event.moveData;
++        if (move != null && move.propagateMode == .changeAll
++            && _globalStore.getAccount(accountId) != null) {
++          final pins = topicPins;
++          final destination = streams[move.newStreamId];
++          final mayMove = destination != null && selfHasContentAccess(destination);
++          await pins.load();
++          if (pins.ready) {
++            try {
++              final from = TopicPin(move.origStreamId, move.origTopic);
++              if (mayMove) {
++                await pins.move(from, TopicPin(move.newStreamId, move.newTopic));
++              } else {
++                // Do not reattach a known-stale pin if its old name is reused.
++                await pins.markStale(from);
++              }
++            } catch (_) {
++              assert(debugLog('Could not move local topic pin'));
++            }
++          }
++        }
+ 
+       case DeleteMessageEvent():
+         assert(debugLog("server event: delete_message ${event.messageIds}"));
+@@ -1059,6 +1137,7 @@ class PerAccountStore extends PerAccountStoreBase with
+         recentSenders.handleDeleteMessageEvent(event, messages);
+         shouldNotify |= _messages.handleDeleteMessageEvent(event);
+         unreads.handleDeleteMessageEvent(event);
++        topics.handleDeleteMessageEvent(event);
+         if (shouldNotify) notifyListeners();
+ 
+       case UpdateMessageFlagsEvent():
+@@ -1111,6 +1190,12 @@ class LiveGlobalStoreBackend implements GlobalStoreBackend {
  
    final AppDatabase _db;
  
 +  @override
 +  DmPinStorage get dmPinStorage => const FileDmPinStorage();
 +
++  @override
++  PinStorage get topicPinStorage => const FilePinStorage('topic');
++
    @override
    Future<void> doUpdateGlobalSettings(GlobalSettingsCompanion data) async {
      final rowsAffected = await _db.update(_db.globalSettings).write(data);
-@@ -1411,6 +1446,10 @@ class LiveGlobalStore extends GlobalStore {
+@@ -1411,6 +1496,10 @@ class LiveGlobalStore extends GlobalStore {
      assert(rowsAffected == 1);
    }
  
@@ -626,7 +721,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
    @override
    Future<void> doRemoveAccount(int accountId) async {
      final rowsAffected = await (_db.delete(_db.accounts)
-@@ -1530,7 +1569,7 @@ class UpdateMachine {
+@@ -1530,7 +1619,7 @@ class UpdateMachine {
              // Leave it to [GlobalStore.loadPerAccount].
              rethrow;
            default:
@@ -635,7 +730,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
              // Print stack trace in its own log entry; log entries are truncated
              // at 1 kiB (at least on Android), and stack can be longer than that.
              assert(debugLog('Stack:\n$stackTrace'));
-@@ -1937,7 +1976,7 @@ class UpdateMachine {
+@@ -1937,7 +2026,7 @@ class UpdateMachine {
          Error.throwWithStackTrace(error, stackTrace);
      }
  
@@ -644,7 +739,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
          'Backing off, then will retry…'));
      if (shouldReportToUser) {
        _maybeReportToUserTransientError(error);
-@@ -1973,13 +2012,13 @@ class UpdateMachine {
+@@ -1973,13 +2062,13 @@ class UpdateMachine {
          isUnexpected = false;
  
        case _EventHandlingException(:final cause, :final event):
@@ -661,7 +756,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
          // We can't just continue with the next event, because our state
          // may be garbled due to failing to apply this one (and worse,
          // any invariants that were left in a broken state from where
-@@ -1990,7 +2029,7 @@ class UpdateMachine {
+@@ -1990,7 +2079,7 @@ class UpdateMachine {
          isUnexpected = true;
  
        default:
@@ -670,7 +765,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
          // Print stack trace in its own log entry; log entries are truncated
          // at 1 kiB (at least on Android), and stack can be longer than that.
          assert(debugLog('Stack trace:\n$stackTrace'));
-@@ -2041,7 +2080,7 @@ class UpdateMachine {
+@@ -2041,7 +2130,7 @@ class UpdateMachine {
    }) {
      final zulipLocalizations = GlobalLocalizations.zulipLocalizations;
  
@@ -680,7 +775,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..46a5def60cbe8cc055abb7e56bf9e2fe
        details.write('\nStack:\n$stackTrace');
      }
 diff --git a/lib/model/topics.dart b/lib/model/topics.dart
-index 784fd83f1b524479a2d83c425952b059ce79fff8..bffa747ef2159aa3073229c94debf95258f3cc5d 100644
+index 784fd83f1b524479a2d83c425952b059ce79fff8..db46ff4dd27cb867e7cd4d0f6ba4e9a0ebd28478 100644
 --- a/lib/model/topics.dart
 +++ b/lib/model/topics.dart
 @@ -3,6 +3,7 @@ import 'dart:async';
@@ -691,20 +786,34 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..bffa747ef2159aa3073229c94debf952
  import '../api/model/events.dart';
  import '../api/model/model.dart';
  import '../api/route/channels.dart';
-@@ -46,6 +47,12 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -24,11 +25,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+   ///
+   /// For example: `_latestMessageIdsByChannelTopic[channel.streamId][topic] = maxId`
+   ///
+-  /// Occasionally, the latest message ID of a topic will refer to a message
+-  /// that doesn't exist or is no longer in the topic.
+-  /// This happens when the topic's latest message is deleted or moved
+-  /// and we don't have enough information to replace it accurately.
+-  /// (We don't keep a snapshot of all messages.)
++  /// Invalidate the affected channel when events remove the latest message
++  /// and we cannot determine the replacement accurately.
+   // TODO(#2004): handle more cases where this can change
+   final Map<int, TopicKeyedMap<int>> _latestMessageIdsByChannelTopic = {};
+ 
+@@ -46,6 +44,12 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
  
    final Map<int, Future<List<GetChannelTopicsEntry>>> _channelTopicsFetching = {};
  
 +  final Map<int, int> _accessRevisions = {};
 +
-+  /// Changes when a channel's topic cache is invalidated by an access change.
++  /// Changes when a channel's topic cache is invalidated.
 +  /// Consumers may use this to scope outstanding requests and failure state.
 +  int accessRevision(int channelId) => _accessRevisions[channelId] ?? 0;
 +
    /// Get the topics in a channel; typically making a request to the server.
    ///
    /// This will avoid making redundant requests for the same data,
-@@ -53,7 +60,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+@@ -53,8 +57,12 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
    /// call for the same channel will all complete once the data is ready.
    ///
    /// Once fetched, the data will be updated by events;
@@ -712,9 +821,13 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..bffa747ef2159aa3073229c94debf952
 +  /// use [channelTopics] to consume the data. A fetch superseded by a change
 +  /// in access does not populate the cache; callers should read it again.
    Future<List<GetChannelTopicsEntry>> getChannelTopics(int channelId) async {
++    // Track attempted fetches too, so access restoration can retry a request
++    // that failed when the channel was inaccessible.
++    _accessRevisions.putIfAbsent(channelId, () => 0);
      List<GetChannelTopicsEntry>? topics = channelTopics(channelId);
      if (topics != null) return topics;
-@@ -62,23 +70,76 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+ 
+@@ -62,23 +70,95 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
      Future<List<GetChannelTopicsEntry>>? future = _channelTopicsFetching[channelId];
      if (future != null) return future;
  
@@ -757,6 +870,23 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..bffa747ef2159aa3073229c94debf952
 -      allowEmptyTopicName: true);
 -    (_latestMessageIdsByChannelTopic[channelId] = makeTopicKeyedMap())
 -      .addEntries(result.topics.map((entry) => MapEntry(entry.name, entry.maxId)));
++  /// Capture content rights only for channels whose topics have been tracked.
++  Map<int, bool> contentAccessSnapshot(ChannelStore store) => {
++    for (final id in _accessRevisions.keys)
++      if (store.streams[id] case final channel?) id: store.selfHasContentAccess(channel),
++  };
++
++  /// Group membership and role changes may grant or revoke content access
++  /// without a subscription event. Discard old cache on either transition.
++  void handleContentAccessChange(ChannelStore store, Map<int, bool> before) {
++    for (final MapEntry(key: id, value: hadAccess) in before.entries) {
++      final channel = store.streams[id];
++      if (channel != null && hadAccess != store.selfHasContentAccess(channel)) {
++        _invalidateChannel(id);
++      }
++    }
++  }
++
 +  /// Discard data obtained under previous channel access/visibility conditions.
 +  /// Any in-flight response is superseded, rather than repopulating the cache.
 +  void _invalidateChannel(int channelId) {
@@ -792,6 +922,8 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..bffa747ef2159aa3073229c94debf952
 +      case ChannelUpdateEvent():
 +        if (event.property == ChannelPropertyName.inviteOnly
 +            || event.property == ChannelPropertyName.isArchived
++            || event.property == ChannelPropertyName.canSubscribeGroup
++            || event.property == ChannelPropertyName.canAddSubscribersGroup
 +            || event.historyPublicToSubscribers != null
 +            || event.isWebPublic != null) {
 +          _invalidateChannel(event.streamId);
@@ -802,6 +934,70 @@ index 784fd83f1b524479a2d83c425952b059ce79fff8..bffa747ef2159aa3073229c94debf952
    }
  
    /// The topics the user can access, along with their latest message ID,
+@@ -90,12 +170,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+   /// The result is sorted by [GetChannelTopicsEntry.maxId] descending,
+   /// and the topics are distinct.
+   ///
+-  /// Occasionally, [GetChannelTopicsEntry.maxId] will refer to a message
+-  /// that doesn't exist or is no longer in the topic.
+-  /// This happens when a topic's latest message is deleted or moved
+-  /// and we don't have enough information
+-  /// to replace [GetChannelTopicsEntry.maxId] accurately.
+-  /// (We don't keep a snapshot of all messages.)
++  /// When an event removes a topic's latest message and its replacement
++  /// cannot be determined, the channel is invalidated until a fresh fetch.
+   /// Use [PerAccountStore.messages] to check a message's topic accurately.
+   List<GetChannelTopicsEntry>? channelTopics(int channelId) {
+     final latestMessageIdsByTopic = _latestMessageIdsByChannelTopic[channelId];
+@@ -127,11 +203,36 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+     notifyListeners();
+   }
+ 
++  /// A deletion or partial move may remove the final message in a topic.
++  /// Do not keep presenting the old name as confirmed; refetch lazily.
++  void invalidateIfLatestRemoved(int channelId, TopicName topic, List<int> messageIds) {
++    final latest = _latestMessageIdsByChannelTopic[channelId]?[topic];
++    if (_channelTopicsFetching.containsKey(channelId)
++        || (latest != null && messageIds.contains(latest))) {
++      _invalidateChannel(channelId);
++    }
++  }
++
++  void handleDeleteMessageEvent(DeleteMessageEvent event) {
++    if (event.messageType != MessageType.stream) return;
++    invalidateIfLatestRemoved(event.streamId!, event.topic!, event.messageIds);
++  }
++
+   void handleUpdateMessageEvent(UpdateMessageEvent event) {
+     if (event.moveData == null) return;
+     final UpdateMessageMoveData(
+       :origStreamId, :origTopic, :newStreamId, :newTopic, :propagateMode,
+     ) = event.moveData!;
++    // Responses started before a move may still contain the old name.
++    final invalidated = {
++      for (final id in {origStreamId, newStreamId})
++        if (_channelTopicsFetching.containsKey(id)) id,
++      if (propagateMode != .changeAll && event.messageIds.contains(
++          _latestMessageIdsByChannelTopic[origStreamId]?[origTopic])) origStreamId,
++    };
++    for (final id in invalidated) {
++      _invalidateChannel(id);
++    }
+     bool shouldNotify = false;
+ 
+     final origLatestMessageIdsByTopic = _latestMessageIdsByChannelTopic[origStreamId];
+@@ -139,9 +240,8 @@ class Topics extends PerAccountStoreBase with ChangeNotifier {
+       switch (propagateMode) {
+         case .changeOne:
+         case .changeLater:
+-          // We can't know the new `maxId` for the original topic.
+-          // Shrug; leave it unchanged. (See dartdoc of [channelTopics],
+-          // where we call out this possibility that `maxId` is incorrect.)
++          // The cache was invalidated above if the latest message moved.
++          // Otherwise the previous maxId still represents this topic.
+           break;
+         case .changeAll:
+           origLatestMessageIdsByTopic.remove(origTopic);
 diff --git a/lib/notifications/android_display.dart b/lib/notifications/android_display.dart
 index a561d014e3347f87c0f8738f250a947092aeda92..104794089dc9c370e22ec7ccc1f59ed1df88c2f0 100644
 --- a/lib/notifications/android_display.dart
@@ -969,18 +1165,89 @@ index 516f4568440a15b851507ef20c60204bc9aef5e6..8ffa396ec1a0409d4c2a0e1bf1fe7abb
      final plaintext = await PushKeyStore.decryptNotification(
        pushKey.pushKey, encryptedData);
 diff --git a/lib/widgets/action_sheet.dart b/lib/widgets/action_sheet.dart
-index d4a94dc1e345b250b665425dec170266356b1ff0..177b7b6837b71249534884aa0c9a52bfe14e4219 100644
+index d4a94dc1e345b250b665425dec170266356b1ff0..18d2cbd662d49a75deba59ab4919b8bbb4b8271e 100644
 --- a/lib/widgets/action_sheet.dart
 +++ b/lib/widgets/action_sheet.dart
-@@ -14,6 +14,7 @@ import '../api/route/messages.dart';
+@@ -14,6 +14,8 @@ import '../api/route/messages.dart';
  import '../generated/l10n/zulip_localizations.dart';
  import '../model/binding.dart';
  import '../model/content.dart';
 +import '../model/dm_pins.dart';
++import '../model/topic_pins.dart';
  import '../model/emoji.dart';
  import '../model/internal_link.dart';
  import '../model/narrow.dart';
-@@ -1103,7 +1104,7 @@ class CopyTopicLinkButton extends ActionSheetMenuItemButton {
+@@ -765,6 +767,7 @@ void showTopicActionSheet(BuildContext context, {
+   required int channelId,
+   required TopicName topic,
+   required int? someMessageIdInTopic,
++  TopicPins? pins,
+ }) {
+   final pageContext = PageRoot.contextOf(context);
+ 
+@@ -772,6 +775,11 @@ void showTopicActionSheet(BuildContext context, {
+   final subscription = store.subscriptions[channelId];
+ 
+   final optionButtons = <ActionSheetMenuItemButton>[];
++  final pin = TopicPin(channelId, topic);
++  if (pins != null && pins.ready) {
++    optionButtons.add(_TopicPinButton(pageContext: pageContext, pins: pins,
++      pin: pin, isPinned: pins.isPinned(pin)));
++  }
+ 
+   final visibilityOptions = <UserTopicVisibilityPolicy>[];
+   final visibilityPolicy = store.topicVisibilityPolicy(channelId, topic);
+@@ -858,6 +866,49 @@ void showTopicActionSheet(BuildContext context, {
+     buttonSections: [optionButtons]);
+ }
+ 
++/// Shared by the topic menu and the non-navigable unavailable-pin row.
++Future<void> setTopicPinned(BuildContext context, TopicPins pins,
++    TopicPin pin, bool pinned) async {
++  try {
++    final store = PerAccountStoreWidget.of(context);
++    if (!identical(store.topicPins, pins)) return;
++    if (pinned) {
++      final channel = store.streams[pin.channelId];
++      if (channel == null || !store.selfHasContentAccess(channel)
++          || !(store.topics.channelTopics(pin.channelId)?.any(
++              (entry) => entry.name.isSameAs(pin.topic)) ?? false)) {
++        throw StateError('Topic no longer available');
++      }
++    }
++    await pins.setPinned(pin, pinned);
++  } catch (_) {
++    if (!context.mounted) return;
++    final l10n = ZulipLocalizations.of(context);
++    showErrorDialog(context: context, title: l10n.localeName.startsWith('ru')
++      ? 'Не удалось изменить закреп темы' : 'Could not change topic pin');
++  }
++}
++
++class _TopicPinButton extends ActionSheetMenuItemButton {
++  const _TopicPinButton({required super.pageContext, required this.pins,
++    required this.pin, required this.isPinned});
++
++  final TopicPins pins;
++  final TopicPin pin;
++  final bool isPinned;
++
++  @override
++  IconData get icon => isPinned ? ZulipIcons.pin_remove : ZulipIcons.pin;
++
++  @override
++  String label(ZulipLocalizations l10n) => l10n.localeName.startsWith('ru')
++    ? (isPinned ? 'Открепить тему' : 'Закрепить тему')
++    : (isPinned ? 'Unpin topic' : 'Pin topic');
++
++  @override
++  void onPressed() => unawaited(setTopicPinned(pageContext, pins, pin, !isPinned));
++}
++
+ class UserTopicUpdateButton extends ActionSheetMenuItemButton {
+   const UserTopicUpdateButton({
+     super.key,
+@@ -1103,7 +1154,7 @@ class CopyTopicLinkButton extends ActionSheetMenuItemButton {
  /// Show a sheet of actions you can take on a DM conversation.
  ///
  /// Needs a [PageRoot] ancestor.
@@ -989,7 +1256,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..177b7b6837b71249534884aa0c9a52bf
    final pageContext = PageRoot.contextOf(context);
    final zulipLocalizations = ZulipLocalizations.of(context);
    final store = PerAccountStoreWidget.of(pageContext);
-@@ -1124,6 +1125,10 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
+@@ -1124,6 +1175,10 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
  
        if (unreadCount > 0)
          MarkDmConversationAsReadButton(pageContext: pageContext, narrow: narrow),
@@ -1000,7 +1267,7 @@ index d4a94dc1e345b250b665425dec170266356b1ff0..177b7b6837b71249534884aa0c9a52bf
      ],
  
      // TODO(#2113) Mute/unmute button
-@@ -1157,6 +1162,41 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
+@@ -1157,6 +1212,41 @@ void showDmActionSheet(BuildContext context, {required DmNarrow narrow}) {
      buttonSections: buttonSections);
  }
  
@@ -1269,10 +1536,10 @@ index 9ef8527a9a2e5cfbcbbc4542fa56f3407c00328c..42f0975aca878c517e4308d7712ccc6d
            child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
              Padding(padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 0, 8),
 diff --git a/lib/widgets/topic_list.dart b/lib/widgets/topic_list.dart
-index d083c726e6b89d6601fa436d96bd785ca45caacf..434a18b193d44764d1bfb0f6e6d9dea179ab4ede 100644
+index d083c726e6b89d6601fa436d96bd785ca45caacf..76779840d3610484da1d82a460b9ea16f942689f 100644
 --- a/lib/widgets/topic_list.dart
 +++ b/lib/widgets/topic_list.dart
-@@ -1,5 +1,8 @@
+@@ -1,10 +1,14 @@
 +import 'dart:async';
 +
  import 'package:material_ui/material_ui.dart';
@@ -1281,10 +1548,17 @@ index d083c726e6b89d6601fa436d96bd785ca45caacf..434a18b193d44764d1bfb0f6e6d9dea1
  import '../api/model/model.dart';
  import '../api/route/channels.dart';
  import '../generated/l10n/zulip_localizations.dart';
-@@ -127,20 +130,22 @@ class _TopicList extends StatefulWidget {
+ import '../model/narrow.dart';
+ import '../model/topics.dart';
++import '../model/topic_pins.dart';
+ import '../model/unreads.dart';
+ import 'action_sheet.dart';
+ import 'app_bar.dart';
+@@ -127,21 +131,27 @@ class _TopicList extends StatefulWidget {
  class _TopicListState extends State<_TopicList> with PerAccountStoreAwareStateMixin {
    Topics? topicsModel;
    Unreads? unreadsModel;
++  TopicPins? pins;
 +  int _accessRevision = 0;
  
    @override
@@ -1298,6 +1572,8 @@ index d083c726e6b89d6601fa436d96bd785ca45caacf..434a18b193d44764d1bfb0f6e6d9dea1
      unreadsModel?.removeListener(_modelChanged);
      unreadsModel = newStore.unreads..addListener(_modelChanged);
 -    _fetchTopics();
++    pins?.removeListener(_modelChanged);
++    pins = newStore.topicPins..addListener(_modelChanged);
 +    unawaited(_fetchTopics());
    }
  
@@ -1306,9 +1582,11 @@ index d083c726e6b89d6601fa436d96bd785ca45caacf..434a18b193d44764d1bfb0f6e6d9dea1
 -    topicsModel?.removeListener(_modelChanged);
 +    topicsModel?.removeListener(_topicsChanged);
      unreadsModel?.removeListener(_modelChanged);
++    pins?.removeListener(_modelChanged);
      super.dispose();
    }
-@@ -151,12 +156,26 @@ class _TopicListState extends State<_TopicList> with PerAccountStoreAwareStateMi
+ 
+@@ -151,30 +161,68 @@ class _TopicListState extends State<_TopicList> with PerAccountStoreAwareStateMi
      });
    }
  
@@ -1337,6 +1615,144 @@ index d083c726e6b89d6601fa436d96bd785ca45caacf..434a18b193d44764d1bfb0f6e6d9dea1
    }
  
    @override
+   Widget build(BuildContext context) {
+-    final channelTopics = topicsModel!.channelTopics(widget.channelId);
+-    if (channelTopics == null) {
++    final store = PerAccountStoreWidget.of(context);
++    final l10n = ZulipLocalizations.of(context);
++    final ru = l10n.localeName.startsWith('ru');
++    final channel = store.streams[widget.channelId];
++    final pinModel = pins!;
++    final localPins = pinModel.items.where((pin) => pin.channelId == widget.channelId).toList();
++    final mayOpen = channel != null && store.selfHasContentAccess(channel);
++    final channelTopics = mayOpen || (channel == null && localPins.isEmpty)
++      ? topicsModel!.channelTopics(widget.channelId) : null;
++    final lookup = {
++      for (final entry in channelTopics ?? const <GetChannelTopicsEntry>[])
++        TopicPin(widget.channelId, entry.name): entry,
++    };
++    final pinned = <GetChannelTopicsEntry>[
++      for (final pin in localPins)
++        if (!pin.stale) ?lookup[pin],
++    ];
++    final pinnedKeys = localPins.where((pin) => !pin.stale).toSet();
++    final ordered = [
++      ...pinned,
++      for (final entry in channelTopics ?? const <GetChannelTopicsEntry>[])
++        if (!pinnedKeys.contains(TopicPin(widget.channelId, entry.name))) entry,
++    ];
++    final unavailable = localPins.where((pin) => pin.stale || !lookup.containsKey(pin)).toList();
++    final showLoadError = pinModel.loadFailed;
++
++    if (channelTopics == null && unavailable.isEmpty && !showLoadError) {
+       return const Center(child: CircularProgressIndicator());
+     }
+ 
+-    if (channelTopics.isEmpty) {
+-      final zulipLocalizations = ZulipLocalizations.of(context);
++    if (channelTopics?.isEmpty == true && unavailable.isEmpty && !showLoadError) {
+       return PageBodyEmptyContentPlaceholder(
+-        header: zulipLocalizations.topicListEmptyPlaceholderHeader);
++        header: l10n.topicListEmptyPlaceholderHeader);
+     }
+ 
+     // This is adapted from parts of the build method on [_InboxPageState].
+     final topicItems = <_TopicItemData>[];
+-    for (final GetChannelTopicsEntry(:maxId, name: topic) in channelTopics) {
++    for (final GetChannelTopicsEntry(:maxId, name: topic) in ordered) {
+       final unreadMessageIds =
+         unreadsModel!.streams[widget.channelId]?[topic] ?? <int>[];
+       final countInTopic = unreadMessageIds.length;
+@@ -192,9 +240,37 @@ class _TopicListState extends State<_TopicList> with PerAccountStoreAwareStateMi
+       // Don't pad the bottom here; we want the list content to do that.
+       bottom: false,
+       child: ListView.builder(
+-        itemCount: topicItems.length,
+-        itemBuilder: (context, index) =>
+-          _TopicItem(channelId: widget.channelId, data: topicItems[index])),
++        itemCount: topicItems.length + unavailable.length
++          + (showLoadError ? 1 : 0) + (channelTopics == null ? 1 : 0),
++        itemBuilder: (context, index) {
++          if (showLoadError) {
++            if (index == 0) {
++              return TextButton(
++                onPressed: () => pinModel.load(),
++                child: Text(ru ? 'Не удалось загрузить закрепы. Повторить'
++                  : 'Could not load topic pins. Retry'));
++            }
++            index--;
++          }
++          if (channelTopics == null) {
++            if (index == 0) return const Center(child: CircularProgressIndicator());
++            index--;
++          }
++          if (index < topicItems.length) {
++            final data = topicItems[index];
++            return _TopicItem(channelId: widget.channelId, data: data, pins: pinModel,
++              isPinned: pinnedKeys.contains(TopicPin(widget.channelId, data.topic)));
++          }
++          final pin = unavailable[index - topicItems.length];
++          return ListTile(
++            title: Text(pin.topic.unresolve().displayName ?? store.realmEmptyTopicDisplayName),
++            subtitle: Text(ru ? 'Тема недоступна или ещё не загружена'
++              : 'Topic unavailable or not loaded'),
++            trailing: IconButton(
++              icon: const Icon(ZulipIcons.pin_remove),
++              tooltip: ru ? 'Открепить тему' : 'Unpin topic',
++              onPressed: () => unawaited(setTopicPinned(context, pinModel, pin, false))));
++        }),
+     );
+   }
+ }
+@@ -216,10 +292,13 @@ class _TopicItemData {
+ // This is adapted from `_TopicItem` in lib/widgets/inbox.dart.
+ // TODO(#1527) see if we can reuse this in redesign
+ class _TopicItem extends StatelessWidget {
+-  const _TopicItem({required this.channelId, required this.data});
++  const _TopicItem({required this.channelId, required this.data,
++    required this.pins, required this.isPinned});
+ 
+   final int channelId;
+   final _TopicItemData data;
++  final TopicPins pins;
++  final bool isPinned;
+ 
+   @override
+   Widget build(BuildContext context) {
+@@ -258,6 +337,14 @@ class _TopicItem extends StatelessWidget {
+       color: designVariables.bgMessageRegular,
+       child: InkWell(
+         onTap: () {
++          // A cached row can become invalid between build and tap.
++          if (!identical(store, PerAccountStoreWidget.of(context))) return;
++          if (!(store.topics.channelTopics(channelId)?.any(
++              (entry) => entry.name.isSameAs(topic)) ?? false)) {
++            return;
++          }
++          final channel = store.streams[channelId];
++          if (channel != null && !store.selfHasContentAccess(channel)) return;
+           final narrow = TopicNarrow(channelId, topic);
+           Navigator.push(context,
+             MessageListPage.buildRoute(context: context, narrow: narrow));
+@@ -265,7 +352,7 @@ class _TopicItem extends StatelessWidget {
+         onLongPress: () => showTopicActionSheet(context,
+           channelId: channelId,
+           topic: topic,
+-          someMessageIdInTopic: someMessageIdInTopic),
++          someMessageIdInTopic: someMessageIdInTopic, pins: pins),
+         splashFactory: NoSplash.splashFactory,
+         child: ConstrainedBox(
+           constraints: BoxConstraints(minHeight: 40),
+@@ -293,6 +380,9 @@ class _TopicItem extends StatelessWidget {
+                       maxLines: 3,
+                       overflow: TextOverflow.ellipsis,
+                       topic.unresolve().displayName ?? store.realmEmptyTopicDisplayName))),
++                  if (isPinned)
++                    Icon(ZulipIcons.pin, size: 16,
++                      semanticLabel: ZulipLocalizations.of(context).pinnedSubscriptionsLabel),
+                   Opacity(opacity: opacity,
+                     child: InboxRowTrailingMarkers(
+                       hasMention: hasMention,
 diff --git a/test/example_data.dart b/test/example_data.dart
 index 6396fcdb8a43786b0e61bd57f8c5791ab3ddc043..cd87d7cb2ee2a893aea2289e0e3db3e990e1ef6a 100644
 --- a/test/example_data.dart
@@ -1517,10 +1933,43 @@ index 0de4672b97a8b96ead34991c970125b822f363a0..30df3195c572c0206801c3f937109293
            testBinding.firebaseMessaging.setToken('456def');
            connection.prepare(json: {});
 diff --git a/test/model/store_test.dart b/test/model/store_test.dart
-index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..ca936f770a8a657eb9e9136c57cacb624d526d6b 100644
+index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..b3ddbff6cf6de4ab62bcd87202cbb19a9d630d87 100644
 --- a/test/model/store_test.dart
 +++ b/test/model/store_test.dart
-@@ -1594,7 +1594,18 @@ void main() {
+@@ -21,6 +21,7 @@ import 'package:zulip/model/connectivity.dart';
+ import 'package:zulip/model/presence.dart';
+ import 'package:zulip/model/server_support.dart';
+ import 'package:zulip/model/store.dart';
++import 'package:zulip/model/topic_pins.dart';
+ 
+ import '../api/fake_api.dart';
+ import '../api/model/model_checks.dart';
+@@ -38,6 +39,24 @@ void main() {
+   final account1 = eg.selfAccount.copyWith(id: 1);
+   final account2 = eg.otherAccount.copyWith(id: 2);
+ 
++  test('channel deletion can finish pin cleanup after store disposal', () async {
++    final globalStore = TestGlobalStore(accounts: [eg.selfAccount]);
++    addTearDown(globalStore.dispose);
++    final store = eg.store(globalStore: globalStore);
++    final channel = eg.stream();
++    await store.addStream(channel);
++    final pins = store.topicPins;
++    await pins.load();
++    await pins.setPinned(TopicPin(channel.streamId, eg.t('important')), true);
++
++    final event = store.handleEvent(ChannelDeleteEvent(id: 1,
++      channelIds: [channel.streamId]));
++    // Queue replacement can dispose this store during the local pin edit.
++    store.dispose();
++    await event;
++    check(pins.items).isEmpty();
++  });
++
+   test('GlobalStore.perAccount sequential case', () async {
+     final accounts = [account1, account2];
+     final globalStore = LoadingTestGlobalStore(accounts: accounts);
+@@ -1594,7 +1613,18 @@ void main() {
          checkNotReported(prepareExpiredEventQueue);
        });
  
@@ -1541,7 +1990,7 @@ index 0d9c0949234cafcfc4604f7f52e8d469158ec6be..ca936f770a8a657eb9e9136c57cacb62
            r"Error handling a Zulip event\. Retrying connection…\n"
            r"Error handling a Zulip event from \S+; will retry\.\n"
 diff --git a/test/model/test_store.dart b/test/model/test_store.dart
-index 4b7e523f257168d5437e4792bda12b8c1154c3a5..49b83d5ad1add99d7cd395417beee4c598ceca64 100644
+index 4b7e523f257168d5437e4792bda12b8c1154c3a5..fad0c5863d4e8b0a707b2a08075e704ca3c56462 100644
 --- a/test/model/test_store.dart
 +++ b/test/model/test_store.dart
 @@ -4,6 +4,7 @@ import 'package:zulip/api/model/initial_snapshot.dart';
@@ -1552,7 +2001,7 @@ index 4b7e523f257168d5437e4792bda12b8c1154c3a5..49b83d5ad1add99d7cd395417beee4c5
  import 'package:zulip/model/database.dart';
  import 'package:zulip/model/settings.dart';
  import 'package:zulip/model/store.dart';
-@@ -72,7 +73,23 @@ mixin _ApiConnectionsMixin on GlobalStore {
+@@ -72,7 +73,26 @@ mixin _ApiConnectionsMixin on GlobalStore {
  ///   https://github.com/simolus3/drift/issues/3761
  final _bogusDb = AppDatabase(LazyDatabase(() => throw 'used bogus DB'));
  
@@ -1573,9 +2022,105 @@ index 4b7e523f257168d5437e4792bda12b8c1154c3a5..49b83d5ad1add99d7cd395417beee4c5
 +  @override
 +  final DmPinStorage dmPinStorage = _MemoryDmPinStorage();
 +
++  @override
++  final PinStorage topicPinStorage = _MemoryDmPinStorage();
++
    @override
    Future<void> doUpdateGlobalSettings(GlobalSettingsCompanion data) async {
      // Nothing to do.
+diff --git a/test/model/topics_test.dart b/test/model/topics_test.dart
+index fd0901387b27b90694550c6965d63d55f32e5ad0..14f48332da85d03592a2c2295ced30563014784e 100644
+--- a/test/model/topics_test.dart
++++ b/test/model/topics_test.dart
+@@ -103,6 +103,23 @@ void main() {
+     checkNotifiedOnce();
+   }));
+ 
++  test('a deletion supersedes a pending response containing the deleted topic', () => awaitFakeAsync((async) async {
++    await prepare();
++    final deleted = eg.streamMessage(id: 100, stream: channel, topic: 'gone');
++    connection.prepare(delay: const Duration(seconds: 3),
++      json: GetChannelTopicsResult(topics: [
++        eg.getChannelTopicsEntry(name: 'gone', maxId: deleted.id),
++      ]).toJson());
++    final old = model.getChannelTopics(channel.streamId);
++    await store.handleEvent(eg.deleteMessageEvent([deleted]));
++    connection.prepare(json: GetChannelTopicsResult(topics: []).toJson());
++    await model.getChannelTopics(channel.streamId);
++    async.elapse(const Duration(seconds: 3));
++    await old;
++    check(model).channelTopics(channel.streamId).isNotNull().isEmpty();
++    check(connection.takeRequests()).length.equals(2);
++  }));
++
+   test('channelTopics sorts descending by maxId', () async {
+     await prepare(topics: [
+       eg.getChannelTopicsEntry(name: 'bar', maxId: 200),
+@@ -325,10 +342,14 @@ void main() {
+           origMessages: [messageToMove],
+           newTopicStr: 'bar',
+           propagateMode: .changeOne));
+-        check(model).channelTopics(channel.streamId).isNotNull().deepEquals([
+-          isChannelTopicsEntry('foo', 101),
+-          isChannelTopicsEntry('bar', 101),
+-        ]);
++        check(model).channelTopics(channel.streamId).isNull();
++        checkNotifiedOnce();
++        connection.prepare(json: GetChannelTopicsResult(topics: [
++          eg.getChannelTopicsEntry(name: 'bar', maxId: 101),
++        ]).toJson());
++        await model.getChannelTopics(channel.streamId);
++        check(model).channelTopics(channel.streamId).isNotNull()
++          .single.which(isChannelTopicsEntry('bar', 101));
+         checkNotifiedOnce();
+       });
+ 
+@@ -345,17 +366,14 @@ void main() {
+         ]);
+ 
+         // Message with ID 100 moved from "foo" to "bar", whose maxId was 999.
+-        // We expect no updates to "bar"'s maxId, since the moved message
+-        // has a lower ID.
++        // The destination still has a newer message, but the source might
++        // now be empty. Discard the channel cache rather than show a stale topic.
+         await store.handleEvent(eg.updateMessageEventMoveFrom(
+           origMessages: [messageToMove],
+           newTopicStr: 'bar',
+           propagateMode: .changeOne));
+-        check(model).channelTopics(channel.streamId).isNotNull().deepEquals([
+-          isChannelTopicsEntry('bar', 999),
+-          isChannelTopicsEntry('foo', 100),
+-        ]);
+-        checkNotNotified();
++        check(model).channelTopics(channel.streamId).isNull();
++        checkNotifiedOnce();
+       });
+ 
+       test('message moved to existing topic; moved message ID > maxId', () async {
+@@ -377,10 +395,7 @@ void main() {
+           origMessages: [messageToMove],
+           newTopicStr: 'bar',
+           propagateMode: .changeOne));
+-        check(model).channelTopics(channel.streamId).isNotNull().deepEquals([
+-          isChannelTopicsEntry('foo', 999),
+-          isChannelTopicsEntry('bar', 999),
+-        ]);
++        check(model).channelTopics(channel.streamId).isNull();
+         checkNotifiedOnce();
+       });
+     });
+@@ -399,10 +414,7 @@ void main() {
+           origMessages: messagesToMove,
+           newTopicStr: 'bar',
+           propagateMode: .changeLater));
+-        check(model).channelTopics(channel.streamId).isNotNull().deepEquals([
+-          isChannelTopicsEntry('foo', 100),
+-          isChannelTopicsEntry('bar', 100),
+-        ]);
++        check(model).channelTopics(channel.streamId).isNull();
+         checkNotifiedOnce();
+       });
+ 
 diff --git a/test/widgets/recent_dm_conversations_test.dart b/test/widgets/recent_dm_conversations_test.dart
 index 79419dca23e80ae80f0e4f9cbfdd9e60427d5dcb..8e8bcf53dc580b8c2de45c8af6fdf6e74dbc3f8a 100644
 --- a/test/widgets/recent_dm_conversations_test.dart
@@ -1713,10 +2258,18 @@ index 79419dca23e80ae80f0e4f9cbfdd9e60427d5dcb..8e8bcf53dc580b8c2de45c8af6fdf6e7
        final List<User> users = [];
        final List<DmMessage> messages = [];
 diff --git a/test/widgets/topic_list_test.dart b/test/widgets/topic_list_test.dart
-index c37917448f98afd5bcd0111aed833b5cd2731c42..87dbebb7be0ef151d5f0dcb4fd81e30a49ada95c 100644
+index c37917448f98afd5bcd0111aed833b5cd2731c42..89651523b59a565ce3673cbfcf031c8d5d79374f 100644
 --- a/test/widgets/topic_list_test.dart
 +++ b/test/widgets/topic_list_test.dart
-@@ -131,6 +131,22 @@ void main() {
+@@ -8,6 +8,7 @@ import 'package:zulip/api/model/model.dart';
+ import 'package:zulip/api/route/channels.dart';
+ import 'package:zulip/model/narrow.dart';
+ import 'package:zulip/model/store.dart';
++import 'package:zulip/model/topic_pins.dart';
+ import 'package:zulip/widgets/app_bar.dart';
+ import 'package:zulip/widgets/icons.dart';
+ import 'package:zulip/widgets/message_list.dart';
+@@ -131,6 +132,178 @@ void main() {
      check(find.text('There are no topics here yet.')).findsOne();
    });
  
@@ -1736,6 +2289,203 @@ index c37917448f98afd5bcd0111aed833b5cd2731c42..87dbebb7be0ef151d5f0dcb4fd81e30a
 +    check(connection.takeRequests()).length.equals(1);
 +  });
 +
++  testWidgets('pinning an older topic puts it first, without changing ordinary order', (tester) async {
++    final channel = eg.stream();
++    await prepare(tester, channel: channel, topics: [
++      eg.getChannelTopicsEntry(name: 'Older topic', maxId: 10),
++      eg.getChannelTopicsEntry(name: 'Newer topic', maxId: 20),
++    ], messages: []);
++    check(tester.getTopLeft(find.text('Newer topic')).dy)
++      .isLessThan(tester.getTopLeft(find.text('Older topic')).dy);
++    await tester.longPress(find.text('Older topic'));
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 350));
++    await tester.tap(find.text('Pin topic'));
++    await tester.pumpAndSettle();
++    check(tester.getTopLeft(find.text('Older topic')).dy)
++      .isLessThan(tester.getTopLeft(find.text('Newer topic')).dy);
++    check(connection.takeRequests()).isEmpty();
++    await tester.longPress(find.text('Older topic'));
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 350));
++    await tester.tap(find.text('Unpin topic'));
++    await tester.pumpAndSettle();
++    check(tester.getTopLeft(find.text('Newer topic')).dy)
++      .isLessThan(tester.getTopLeft(find.text('Older topic')).dy);
++  });
++
++  testWidgets('confirmed rename preserves pin and an updated topic stays above activity', (tester) async {
++    final channel = eg.stream();
++    final old = eg.streamMessage(id: 10, stream: channel, topic: 'Old name');
++    await prepare(tester, channel: channel, topics: [
++      eg.getChannelTopicsEntry(name: 'Old name', maxId: old.id),
++      eg.getChannelTopicsEntry(name: 'Active topic', maxId: 20),
++    ], messages: [old]);
++    final pins = store.topicPins;
++    await pins.setPinned(TopicPin(channel.streamId, const TopicName('OLD NAME')), true);
++    await pins.setPinned(TopicPin(channel.streamId + 100, const TopicName('Active topic')), true);
++    await store.handleEvent(eg.updateMessageEventMoveFrom(
++      origMessages: [old], newTopicStr: 'Renamed', propagateMode: .changeAll));
++    await tester.pump();
++    check(find.text('Old name')).findsNothing();
++    check(find.text('Renamed')).findsOne();
++    check(tester.getTopLeft(find.text('Renamed')).dy)
++      .isLessThan(tester.getTopLeft(find.text('Active topic')).dy);
++    check(pins.isPinned(TopicPin(channel.streamId, const TopicName('Renamed')))).isTrue();
++    check(pins.isPinned(TopicPin(channel.streamId, const TopicName('Active topic')))).isFalse();
++    check(connection.takeRequests()).isEmpty();
++  });
++
++  testWidgets('whole-topic move transfers a pin to an accessible channel only', (tester) async {
++    final channel = eg.stream();
++    final destination = eg.stream();
++    final old = eg.streamMessage(id: 10, stream: channel, topic: 'Moved');
++    await prepare(tester, channel: channel, topics: [
++      eg.getChannelTopicsEntry(name: 'Moved', maxId: old.id),
++    ], messages: [old]);
++    await store.addStream(destination);
++    await store.addSubscription(eg.subscription(destination));
++    final from = TopicPin(channel.streamId, const TopicName('Moved'));
++    final to = TopicPin(destination.streamId, const TopicName('Moved'));
++    await store.topicPins.setPinned(from, true);
++    await store.handleEvent(eg.updateMessageEventMoveFrom(
++      origMessages: [old], newStreamId: destination.streamId, propagateMode: .changeAll));
++    await tester.pump();
++    check(store.topicPins.isPinned(from)).isFalse();
++    check(store.topicPins.isPinned(to)).isTrue();
++    check(find.text('Moved')).findsNothing();
++  });
++
++  testWidgets('move to inaccessible channel leaves removable stale pin, not a reused name', (tester) async {
++    final channel = eg.stream();
++    final destination = eg.stream(inviteOnly: true,
++      canSubscribeGroup: eg.groupSetting(), canAddSubscribersGroup: eg.groupSetting());
++    final old = eg.streamMessage(id: 10, stream: channel, topic: 'Moved');
++    await prepare(tester, channel: channel, topics: [
++      eg.getChannelTopicsEntry(name: 'Moved', maxId: old.id),
++      eg.getChannelTopicsEntry(name: 'Other topic', maxId: 20),
++    ], messages: [old]);
++    await store.addStream(destination);
++    check(store.selfHasContentAccess(store.streams[destination.streamId]!)).isFalse();
++    final from = TopicPin(channel.streamId, const TopicName('Moved'));
++    await store.topicPins.setPinned(from, true);
++    await store.handleEvent(eg.updateMessageEventMoveFrom(
++      origMessages: [old], newStreamId: destination.streamId, propagateMode: .changeAll));
++    await tester.pump();
++    check(store.topicPins.items.single.stale).isTrue();
++    check(find.text('Topic unavailable or not loaded')).findsOne();
++    await tester.tap(find.text('Moved'));
++    await tester.pump();
++    check(find.byType(MessageListPage)).findsNothing();
++
++    final reused = eg.streamMessage(id: 15, stream: channel, topic: 'Moved');
++    await store.addMessages([reused]);
++    await tester.pump();
++    check(store.topicPins.isPinned(from)).isFalse();
++    check(find.text('Moved')).findsExactly(2);
++    check(tester.getTopLeft(find.text('Other topic')).dy)
++      .isLessThan(tester.getTopLeft(find.text('Moved').first).dy);
++    await tester.tap(find.byTooltip('Unpin topic'));
++    await tester.pump();
++    check(find.text('Moved')).findsOne();
++    check(store.topicPins.items).isEmpty();
++  });
++
++  testWidgets('deleted pinned topic is not navigable and can be unpinned', (tester) async {
++    final channel = eg.stream();
++    final old = eg.streamMessage(id: 10, stream: channel, topic: 'Deleted topic');
++    await prepare(tester, channel: channel, topics: [
++      eg.getChannelTopicsEntry(name: 'Deleted topic', maxId: old.id),
++      eg.getChannelTopicsEntry(name: 'Other topic', maxId: 20),
++    ], messages: [old]);
++    final pin = TopicPin(channel.streamId, const TopicName('Deleted topic'));
++    await store.topicPins.setPinned(pin, true);
++    await tester.pump();
++
++    connection.prepare(json: GetChannelTopicsResult(topics: [
++      eg.getChannelTopicsEntry(name: 'Other topic', maxId: 20),
++    ]).toJson());
++    await store.handleEvent(eg.deleteMessageEvent([old]));
++    await tester.pump();
++    await tester.pump(Duration.zero);
++    await tester.pump();
++    check(find.text('Topic unavailable or not loaded')).findsOne();
++    check(find.text('Deleted topic')).findsOne();
++    check(connection.takeRequests()).length.equals(1);
++    await tester.tap(find.text('Deleted topic'));
++    await tester.pump();
++    check(find.byType(MessageListPage)).findsNothing();
++    await tester.tap(find.byTooltip('Unpin topic'));
++    await tester.pump();
++    check(find.text('Deleted topic')).findsNothing();
++    check(store.topicPins.isPinned(pin)).isFalse();
++  });
++
++  testWidgets('partial move does not guess the destination of a pin', (tester) async {
++    final channel = eg.stream();
++    final old = eg.streamMessage(id: 10, stream: channel, topic: 'Source');
++    await prepare(tester, channel: channel, topics: [
++      eg.getChannelTopicsEntry(name: 'Source', maxId: old.id),
++    ], messages: [old]);
++    final pin = TopicPin(channel.streamId, const TopicName('Source'));
++    await store.topicPins.setPinned(pin, true);
++    connection.prepare(json: GetChannelTopicsResult(topics: [
++      eg.getChannelTopicsEntry(name: 'Destination', maxId: old.id),
++    ]).toJson());
++    await store.handleEvent(eg.updateMessageEventMoveFrom(
++      origMessages: [old], newTopicStr: 'Destination', propagateMode: .changeOne));
++    await tester.pump();
++    await tester.pump(Duration.zero);
++    await tester.pump();
++    check(connection.takeRequests()).length.equals(1);
++    check(store.topicPins.isPinned(pin)).isTrue();
++    check(store.topicPins.isPinned(TopicPin(channel.streamId, const TopicName('Destination')))).isFalse();
++    check(find.text('Topic unavailable or not loaded')).findsOne();
++    check(find.text('Source')).findsOne();
++    check(find.text('Destination')).findsOne();
++  });
++
    testWidgets("don't fetch again when navigating away and back", (tester) async {
      addTearDown(testBinding.reset);
      await testBinding.globalStore.add(eg.selfAccount, eg.initialSnapshot());
+@@ -226,28 +399,37 @@ void main() {
+     // Before the move, "foo"'s maxId is known to be accurate. This makes
+     // topic actions that require `someMessageIdInTopic` available.
+     await tester.longPress(find.text('foo'));
+-    await tester.pump(Duration(milliseconds: 150)); // bottom-sheet animation
++    await tester.pumpAndSettle(); // finite bottom-sheet animation
+     check(find.text('Mark as resolved')).findsOne();
+     await tester.tap(find.text('Cancel'));
++    await tester.pumpAndSettle();
+ 
++    // A previous message in foo remains on the server, but isn't loaded.
++    connection.prepare(json: GetChannelTopicsResult(topics: [
++      eg.getChannelTopicsEntry(name: 'foo', maxId: 99),
++      eg.getChannelTopicsEntry(name: 'bar', maxId: 100),
++    ]).toJson());
+     await store.handleEvent(eg.updateMessageEventMoveFrom(
+       origMessages: [message],
+       newTopicStr: 'bar'));
+     await tester.pump();
++    await tester.pump(Duration.zero);
++    await tester.pump();
+     check(topicItemFinder).findsExactly(2);
+ 
+     // After the move, the message with maxId moved away from "foo". The topic
+     // actions that require `someMessageIdInTopic` are no longer available.
+     await tester.longPress(find.text('foo'));
+-    await tester.pump(Duration(milliseconds: 150)); // bottom-sheet animation
++    await tester.pumpAndSettle(); // finite bottom-sheet animation
+     check(find.text('Mark as resolved')).findsNothing();
+     await tester.tap(find.text('Cancel'));
++    await tester.pumpAndSettle();
+     await tester.pump();
+ 
+     // Topic actions that require `someMessageIdInTopic` are available
+     // for "bar", the new topic that the message moved to.
+     await tester.longPress(find.text('bar'));
+-    await tester.pump(Duration(milliseconds: 150)); // bottom-sheet animation
++    await tester.pumpAndSettle(); // finite bottom-sheet animation
+     check(find.text('Mark as resolved')).findsOne();
+   });
+ 
