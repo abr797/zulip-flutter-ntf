@@ -16,9 +16,8 @@ import tempfile
 import time
 import urllib.request
 from foreground_probe import probe
-from sequential_qa import DIAGNOSTICS, INITIAL_CHOOSER_BLOCKED
+from sequential_qa import EXECUTION_SUITES, INITIAL_CHOOSER_BLOCKED
 from ux_device import DeviceUx, exact_notice_row
-from os_diagnostic import dnd_diagnostic, sound_diagnostic
 
 CONTROL = 'http://127.0.0.1:18767'
 
@@ -368,7 +367,7 @@ def main():
     parser.add_argument('fixture',type=Path)
     parser.add_argument('baseline_script',type=Path)
     parser.add_argument('--serial',default='emulator-5560')
-    parser.add_argument('--suite',required=True,choices=DIAGNOSTICS)
+    parser.add_argument('--suite',required=True,choices=EXECUTION_SUITES)
     args=parser.parse_args()
     accounts=json.loads(args.fixture.read_text())['accounts']
     with tempfile.TemporaryDirectory() as tmp:
@@ -1394,9 +1393,7 @@ def main():
         return 3
 
     ux=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state) if args.suite.startswith('ux-') else None
-    checks={'ux-os-dnd-diagnostic':lambda:dnd_diagnostic(ux),
-            'ux-os-sound-diagnostic':lambda:sound_diagnostic(ux),
-            'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
+    checks={'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
             'ux-message-actions':lambda:ux.message_actions(),
             'ux-notifications-status':lambda:ux.notification_status(),
             'ux-notifications-local-test':lambda:ux.notification_local_test(),

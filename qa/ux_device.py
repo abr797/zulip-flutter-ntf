@@ -110,6 +110,33 @@ def message_channel_states(report):
     return states
 
 
+def active_default_interception(report,key):
+    """Return the exact API33 live p3 record interception state or unknown."""
+    sections=list(re.finditer(r'(?m)^  Notification List:[ \t]*$',report))
+    if len(sections)!=1 or len(key.split('|'))<4 or key.split('|')[1]!=APP:
+        return None
+    # NotificationManagerService lists active records at four spaces, with
+    # six-space fields and a two-space terminator. Archive/enqueued/ranking
+    # may mention the same event, but cannot prove a live interception.
+    tail=report[sections[0].end()+1:]
+    boundary=re.search(r'(?m)^(?: {0,2}\S| {0,2}$)',tail)
+    if boundary is None: return None
+    active=tail[:boundary.start()]
+    rows=list(re.finditer(r'(?m)^    NotificationRecord\([^\n]*$',active))
+    matches=[]
+    for i,header in enumerate(rows):
+        body=active[header.end():rows[i+1].start() if i+1<len(rows) else len(active)]
+        keys=re.findall(r'(?m)^      key=([^\r\n]+)$',body)
+        if key not in keys: continue
+        if keys!=[key] or not re.search(r'\bpkg='+re.escape(APP)+r'\s',header[0]) or not re.search(r'\bimportance=3 key='+re.escape(key)+r': ',header[0]):
+            return None
+        fields=re.findall(r'(?m)^      mIntercept=([^\r\n]*)$',body)
+        channels=re.findall(r"(?m)^      effectiveNotificationChannel=NotificationChannel\{mId='([^']+)'",body)
+        if fields not in (['true'],['false']) or channels!=['ntf-message-3']: return None
+        matches.append(fields[0]=='true')
+    return matches[0] if len(matches)==1 else None
+
+
 def wait_until(read,description,seconds=45):
     deadline=time.monotonic()+seconds
     while time.monotonic()<deadline:
@@ -679,13 +706,48 @@ class DeviceUx:
     def zen(self):
         return self.adb('shell','settings','get','global','zen_mode').strip()
 
-    def select_default_silence(self,*,open_sound=None):
+    def default_sound_node(self,before):
+        settings='com.android.settings'
+        self.default_category_switch()
+        component=self.focused_component()
+        if not component or not component.startswith(settings+'/'):
+            raise RuntimeError('Focused default category not observed')
+        def focused(): return self.focused_component()==component
+        def enabled_sound():
+            matches=self.candidates('Sound',package=settings)
+            return matches[0] if len(matches)==1 and matches[0].get('enabled')=='true' and focused() else None
+        try:
+            sound=self.node('Sound',package=settings)
+        except RuntimeError:
+            # #39 actually reproduced the missing row on API33: it is below
+            # the visible viewport. Only scroll the confirmed category's
+            # unique native Settings recycler, never a generic scroll target.
+            self.default_category_switch()
+            if self.preferences()!=before or not focused(): raise RuntimeError('Sound category precondition changed')
+            for attempt in range(1,4):
+                nodes=[n for n in self.nodes() if n.get('package')==settings and self.bounds(n)]
+                matches=[n for n in nodes if 'Sound' in self.label(n).splitlines()]
+                views=[self.bounds(n) for n in nodes if n.get('resource-id')==settings+':id/recycler_view' and n.get('scrollable')=='true']
+                if matches or len(views)!=1 or not focused(): raise RuntimeError('Sound absent/viewport identity not established')
+                a,b,c,d=views[0]; x=str((a+c)//2)
+                self.adb('shell','input','swipe',x,str(b+3*(d-b)//4),x,str(b+(d-b)//4),'400')
+                try:
+                    sound=wait_until(enabled_sound,'enabled unique Sound after bounded scroll',8)
+                except RuntimeError:
+                    continue
+                print('Observed Sound after verified Settings viewport gesture',attempt,flush=True)
+                break
+            else:
+                raise RuntimeError('Sound not revealed within three verified viewport gestures')
+        if sound.get('enabled')!='true' or not focused() or self.preferences()!=before:
+            raise RuntimeError('Enabled Sound on unchanged default category not observed')
+        return sound
+
+    def select_default_silence(self):
         before=self.preferences()
         zen=self.zen()
         if not self.granted() or zen!='0': raise RuntimeError('Expected permission and normal DND state')
-        self.default_category_switch()
-        if open_sound is None: self.click('Sound',package='com.android.settings')
-        else: open_sound()
+        self.tap(self.default_sound_node(before))
         packages={'com.android.settings','com.android.providers.media','com.android.providers.media.module',
                   'com.android.soundpicker','com.google.android.soundpicker'}
         def selector():
@@ -712,9 +774,11 @@ class DeviceUx:
             wait_until(lambda:self.zen()=='2','actual total-silence DND enabled')
             event=self.real_notice(3,3)
             def intercepted():
-                records=re.split(r'(?m)^\s*NotificationRecord\(',self.adb('shell','dumpsys','notification','--noredact'))
-                matches=[record for record in records[1:] if event in record and APP in record]
-                return len(matches)==1 and bool(re.search(r'\b(?:mIntercept|intercept|intercepted)=true\b',matches[0]))
+                keys=[key for key in self.adb('shell','cmd','notification','list').splitlines()
+                      if len(key.split('|'))>=4 and key.split('|')[1]==APP and event in key.split('|')[3]]
+                if len(keys)!=1: return False
+                report=self.adb('shell','dumpsys','notification','--noredact')
+                return active_default_interception(report,keys[0]) is True
             wait_until(intercepted,'actual fresh message intercepted by OS DND')
             print('Observed OS DND interception (not physical audio)',flush=True)
         finally:

@@ -13,18 +13,21 @@ export TMPDIR="$HOME/tmp" PUB_CACHE="$HOME/pub-cache" GRADLE_USER_HOME="$HOME/gr
 export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-mode="${6:?explicit temporary os-diagnostic required}"
-[[ "$mode" == os-diagnostic ]]
+mode="${6:-signed}"
+[[ "$mode" == signed || "$mode" == native-preflight ]]
 port=5560
+if [[ "$mode" == native-preflight ]]; then port=5558; fi
 serial="emulator-$port"
 app=io.github.abr797.pulse
-apk="$run/pulse-v30.0.275-1.apk"
+apk="$run/zulip/build/app/outputs/flutter-apk/app-release.apk"
+if [[ "$mode" == signed ]]; then
 [[ -s "$apk" ]]
-# Verify the exact public predecessor, never build or sign during diagnosis.
-printf '%s  %s\n' d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d "$apk" | sha256sum -c -
+# The exact candidate is verified before any installation. This repeats
+# only integrity, not assembly, and refuses a debug or substitute APK.
+test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$(cat "$run/configured-apk.sha256")"
 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$run/device-apksigner.txt"
 grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/device-apksigner.txt"
-test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/device-apksigner.txt")" = 1
+fi
 
 certdir="$run/synthetic-tls"
 mkdir -p "$certdir" "$ANDROID_AVD_HOME"
@@ -61,7 +64,7 @@ cleanup() {
       status=1
     fi
   fi
-  if [[ -n "${avd:-}" ]]; then
+  if [[ "$mode" == native-preflight && -n "${avd:-}" ]]; then
     avdmanager delete avd --name "$avd" >/dev/null || status=1
   fi
   echo "Native QA API $api $mode exit=$status"
@@ -121,6 +124,10 @@ adbq shell settings put secure show_ime_with_hard_keyboard 0
 # The ntfy transport must be inside Custom Zulip, not a separately installed client.
 [[ -z "$(adbq shell pm list packages | grep -Ei '^package:.*ntfy' || true)" ]]
 echo "No standalone ntfy application installed"
+if [[ "$mode" == native-preflight ]]; then
+  python3 "$qa/native_instrumentation.py" "$run" "$qa" "$bridge_python" "$serial"
+  exit 0
+fi
 # Official public tagged upstream binary; no official app login or launch.
 official="$run/official-zulip-v30.0.275.apk"
 test -s "$official"
@@ -140,8 +147,13 @@ echo 'Official upstream APK installed without launching it; coexistence checked 
 # install and independent synthetic server state on this isolated emulator.
 test ! -e "$fixture"
 test -s "$QA_MANAGED_FIXTURE_PATH"
-echo "Using exact managed raw API fixture; no APK build"
+echo "Using managed raw API fixture checked before exact APK build"
 test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
 adbq reverse tcp:18765 tcp:18765
 adbq reverse tcp:18768 tcp:18768
-python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((2200-SECONDS))" --suites ux-os-dnd-diagnostic ux-os-sound-diagnostic
+suite_args=()
+if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
+  read -r -a selected <<< "$QA_SELECTED_SUITES"
+  suite_args=(--suites "${selected[@]}")
+fi
+python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${suite_args[@]}"

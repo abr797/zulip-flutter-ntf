@@ -394,6 +394,107 @@ class UxDeviceTest(unittest.TestCase):
                     self.assertIn('OS category transition diagnostic:',output.getvalue())
                     self.assertIn(str(after),output.getvalue())
 
+    def test_dnd_interception_uses_only_exact_fresh_active_record_and_restores_state(self):
+        event='QA0000000001'
+        key=f'0|{APP}|41|message:1:{event}|10123'
+        other=f'0|{APP}|42|message:1:other|10123'
+        def record(value, intercept, *, package=APP, importance=3, channel='ntf-message-3'):
+            return (f'    NotificationRecord(0x01234567: pkg={package} user=UserHandle{{0}} id=41 '
+                    f'tag=message importance={importance} key={value}: Notification(channel={channel}))\n'
+                    f'      key={value}\n      mIntercept={intercept}\n'
+                    f"      effectiveNotificationChannel=NotificationChannel{{mId='{channel}', mImportance=3}}\n")
+        def dump(*records, trailing=''):
+            return 'Current Notification Manager state:\n  Notification List:\n'+''.join(records)+'  \n'+trailing
+        for defect in ('none','false','archived','duplicate','wrong-priority','wrong-channel','wrong-package','missing-field','duplicate-field','malformed-field','duplicate-key','missing-key'):
+            with self.subTest(defect=defect):
+                device,_=self.device(Element('hierarchy'))
+                mode='0'; commands=[]
+                primary=record(key,'true')
+                if defect=='false': primary=record(key,'false')
+                if defect=='wrong-priority': primary=record(key,'true',importance=2)
+                if defect=='wrong-channel': primary=record(key,'true',channel='ntf-message-2')
+                if defect=='wrong-package': primary=record(key,'true',package='other.app')
+                if defect=='missing-field': primary=primary.replace('      mIntercept=true\n','')
+                if defect=='duplicate-field': primary=primary.replace('      mIntercept=true','      mIntercept=true\n      mIntercept=false')
+                if defect=='malformed-field': primary=primary.replace('      mIntercept=true','      mIntercept=true\n      mIntercept=unknown')
+                report=dump(primary,record(other,'false'),trailing='  Archive:\n    archived '+key+'\n')
+                if defect=='archived': report=dump(record(other,'false'),trailing='  Archive:\n'+primary)
+                if defect=='duplicate': report=dump(primary,primary)
+                def adb(*args):
+                    nonlocal mode
+                    if args[-2:]==('set_dnd','none'): mode='2';commands.append(args);return ''
+                    if args[-2:]==('set_dnd','off'): mode='0';commands.append(args);return ''
+                    if args[-2:]==('notification','list'):
+                        if defect=='missing-key': return ''
+                        return key+'\n'+key if defect=='duplicate-key' else key
+                    if args[-2:]==('notification','--noredact'): return report
+                    self.fail('unexpected adb action')
+                device.adb=adb;device.real_notice=lambda *a:event
+                device.preferences=lambda:{'ntf-message-3':('sound',3,'false','channel')}
+                device.granted=lambda:True;device.zen=lambda:mode
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll),redirect_stdout(io.StringIO()):
+                    if defect=='none': device.check_dnd()
+                    else:
+                        with self.assertRaises(RuntimeError): device.check_dnd()
+                self.assertEqual(mode,'0')
+                self.assertEqual([a[-1] for a in commands],['none','off'])
+
+    def test_default_sound_reveals_exact_hidden_row_with_bounded_settings_gesture(self):
+        settings='com.android.settings'; picker='com.android.providers.media'
+        for defect in ('none','unrelated','ambiguous-viewport','missing-sound','ambiguous-sound','disabled-sound','wrong-focus'):
+            with self.subTest(defect=defect):
+                root=Element('hierarchy');attrs={'package':settings,'bounds':'[0,0][1080,300]','enabled':'true'}
+                SubElement(root,'node',dict(attrs,text='ntfy messages (default priority)'))
+                bar=SubElement(root,'node',dict(attrs,clickable='true',text='Allow notifications'))
+                SubElement(bar,'node',dict(attrs,**{'class':'android.widget.Switch','checkable':'true','checked':'true','bounds':'[800,120][1050,250]'}))
+                viewport=SubElement(root,'node',dict(attrs,**{'resource-id':settings+':id/recycler_view','scrollable':'true','bounds':'[0,300][1080,1800]'}))
+                if defect=='unrelated': viewport.set('resource-id','other')
+                if defect=='ambiguous-viewport': SubElement(root,'node',dict(viewport.attrib))
+                device,taps=self.device(root);actions=[];page=settings;chosen=False;saved=False
+                old_line="NotificationChannel{mId='ntf-message-3', mImportance=3, mSound=content://settings/system/notification_sound, mBypassDnd=false, mUserLockedFields=0, mDeleted=false}"
+                new_line=old_line.replace('content://settings/system/notification_sound','null').replace('mUserLockedFields=0','mUserLockedFields=20')
+                old={'ntf-message-3':('content://settings/system/notification_sound',3,'false',old_line)}
+                new={'ntf-message-3':('null',3,'false',new_line)}
+                def adb(*args):
+                    nonlocal page
+                    if args==('shell','dumpsys','window'):
+                        return 'mCurrentFocus=Window{test u0 '+page+'/.Settings}'
+                    if args[:3]==('shell','input','swipe'):
+                        actions.append(args)
+                        self.assertEqual(args[3:7],('540','1425','540','675'))
+                        if defect=='missing-sound': return ''
+                        if defect=='wrong-focus': page=APP;return ''
+                        if len(actions)==1:
+                            row=SubElement(viewport,'node',dict(attrs,text='Sound',bounds='[0,400][1080,500]',enabled=str(defect!='disabled-sound').lower()))
+                            if defect=='ambiguous-sound': SubElement(viewport,'node',dict(row.attrib))
+                        return ''
+                    self.fail('unexpected adb action')
+                def tap(node):
+                    nonlocal page,chosen,saved
+                    taps.append(node)
+                    text=node.get('text')
+                    if text=='Sound':
+                        root.clear();page=picker
+                        for value in ('None','OK'): SubElement(root,'node',dict(attrs,package=picker,text=value))
+                    elif text=='None': chosen=True
+                    elif text=='OK':
+                        self.assertTrue(chosen);saved=True
+                    else: self.fail('unexpected tap')
+                device.adb=adb;device.tap=tap;device.preferences=lambda:new if saved else old
+                device.granted=lambda:True;device.zen=lambda:'0'
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll),redirect_stdout(io.StringIO()):
+                    if defect=='none': self.assertEqual(device.select_default_silence(),new)
+                    else:
+                        with self.assertRaises(RuntimeError): device.select_default_silence()
+                if defect=='none':
+                    self.assertEqual([n.get('text') for n in taps],['Sound','None','OK'])
+                    self.assertEqual(len(actions),1)
+                else:
+                    self.assertEqual(taps,[])
+                    self.assertLessEqual(len(actions),3)
+                    if defect in ('unrelated','ambiguous-viewport'): self.assertFalse(actions)
+                    if defect=='missing-sound': self.assertEqual(len(actions),3)
+
     def test_denied_permission_ui_requires_settled_denial_and_actual_feedback(self):
         for defect in ('none','not-revoked','flags-not-applied','lost-denial','no-inbox','missing-feedback','new-notification','changed-during-test'):
             with self.subTest(defect=defect):
