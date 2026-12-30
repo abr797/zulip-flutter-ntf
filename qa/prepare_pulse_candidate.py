@@ -70,6 +70,14 @@ def main():
     fork.require(re.search(r'\bjavac '+str(pin['jdk_major'])+r'(?:\.|\s|$)',version),'Wrong JDK')
     execute([jdk/'bin/java','--version'],run); execute([android/'platform-tools/adb','version'],run)
     print('locked_toolchain='+json.dumps(pin,sort_keys=True),flush=True)
+    # Cheap real SDK compilation before any full Flutter/Gradle gate. Reuse
+    # these classes in the later test-only signed native recipient.
+    probe_build=run/'clipboard-probe-build'
+    probe_build.mkdir()
+    execute([jdk/'bin/javac','-source','8','-target','8','-classpath',
+             android/'platforms'/f"android-{pin['android_compile_sdk']}"/'android.jar',
+             '-d',probe_build,QA/'clipboard-probe/ProbeActivity.java'],run)
+    print('Native clipboard recipient public SDK compilation PASS',flush=True)
     fork.load(ROOT,workspace,lock,source)
     fork.require(fork.git_text(workspace,'rev-parse','HEAD^{tree}')==os.environ['QA_EXPECTED_TREE'],
                  'Derived exact product tree mismatch')

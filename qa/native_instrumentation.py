@@ -77,9 +77,9 @@ def main():
     if package(debug)!=APP or package(test)!=APP+'.test': raise RuntimeError('Unexpected native APK identity')
     probe=run/'clipboard-probe.apk'
     build=run/'clipboard-probe-build'
-    build.mkdir()
     source=qa/'clipboard-probe'
-    command('javac','-source','8','-target','8','-classpath',aj,'-d',build,source/'ProbeActivity.java')
+    if not (build/'io/github/abr797/pulse/qa/clipboard/ProbeActivity.class').is_file():
+        raise RuntimeError('Early exact SDK recipient compilation missing')
     command(bt/'d8','--lib',aj,'--min-api','33','--output',build,
             *build.rglob('*.class'))
     unsigned=build/'unsigned.apk'

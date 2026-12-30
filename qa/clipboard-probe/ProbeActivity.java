@@ -56,13 +56,13 @@ public final class ProbeActivity extends Activity {
         if (!focused()) throw new IllegalStateException();
         field.setText(SENTINEL);
         field.selectAll();
-        if (!field.performContextMenuAction(android.R.id.copy)) throw new IllegalStateException();
+        if (!field.onTextContextMenuItem(android.R.id.copy)) throw new IllegalStateException();
         field.setText("");
     }
 
     private String paste() {
         if (!focused() || field.length() != 0
-            || !field.performContextMenuAction(android.R.id.paste)) throw new IllegalStateException();
+            || !field.onTextContextMenuItem(android.R.id.paste)) throw new IllegalStateException();
         String value = field.getText().toString();
         field.setText("");
         if (value.isEmpty()) throw new IllegalStateException();

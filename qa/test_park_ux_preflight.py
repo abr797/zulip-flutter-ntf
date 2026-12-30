@@ -58,6 +58,15 @@ class ParkUxPreflightTest(unittest.TestCase):
         self.assertLess(PREPARE.index("'native-preflight'"), PREPARE.index("'--release','--config-only'"))
         self.assertLess(WORKFLOW.index('prepare_pulse_candidate.py'), WORKFLOW.index('id: sign'))
 
+    def test_native_clipboard_public_context_action_compiles_before_expensive_gates(self):
+        source=(QA/'clipboard-probe/ProbeActivity.java').read_text()
+        self.assertIn('field.onTextContextMenuItem(android.R.id.copy)', source)
+        self.assertIn('field.onTextContextMenuItem(android.R.id.paste)', source)
+        self.assertNotIn('performContextMenuAction', source)
+        self.assertNotIn('getPrimaryClip(', source)
+        self.assertLess(PREPARE.index("QA/'clipboard-probe/ProbeActivity.java'"),
+                        PREPARE.index("execute([flutter,'analyze','--no-pub'])"))
+
     def test_verified_monotonic_upgrade_and_identity(self):
         self.assertIn('d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d', WORKFLOW)
         self.assertIn("name='io.github.abr797.pulse' versionCode='275'", WORKFLOW)
