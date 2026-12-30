@@ -679,12 +679,13 @@ class DeviceUx:
     def zen(self):
         return self.adb('shell','settings','get','global','zen_mode').strip()
 
-    def select_default_silence(self):
+    def select_default_silence(self,*,open_sound=None):
         before=self.preferences()
         zen=self.zen()
         if not self.granted() or zen!='0': raise RuntimeError('Expected permission and normal DND state')
         self.default_category_switch()
-        self.click('Sound',package='com.android.settings')
+        if open_sound is None: self.click('Sound',package='com.android.settings')
+        else: open_sound()
         packages={'com.android.settings','com.android.providers.media','com.android.providers.media.module',
                   'com.android.soundpicker','com.google.android.soundpicker'}
         def selector():

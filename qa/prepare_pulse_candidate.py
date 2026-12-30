@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""Exact pinned source/toolchain/test gates; no release APK or signing secrets."""
+"""Temporary exact fixture export for published predecessor OS diagnosis; no builds."""
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import sys
-import xml.etree.ElementTree as ET
 
 ROOT=Path(os.environ['QA_EXACT_ROOT']).resolve(strict=True)
 QA=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'scripts'))
 import android_baseline as baseline
-from baseline_retry import run_lint
-from sequential_qa import copy_public_modules
-from warm_dependency import verify_seed
 
 def main():
     fork=baseline.fork
@@ -38,9 +34,6 @@ def main():
                  'Flutter SDK differs from locked clean commit')
     fork.require((android/'platforms'/f"android-{pin['android_compile_sdk']}"/'android.jar').is_file(),
                  'Missing exact Android compile SDK')
-    ndk=android/'ndk'/pin['android_ndk']/'source.properties'
-    fork.require(ndk.is_file() and re.search(r'^Pkg.Revision\s*=\s*'+re.escape(pin['android_ndk'])+r'\s*$',ndk.read_text(),re.M),
-                 'Missing exact Android NDK')
     run=fork.workspace_path(ROOT,Path(os.environ['QA_RUN_DIR']))
     fork.require(all(not p.is_relative_to(run) for p in (sdk,jdk,android,source)),
                  'SDKs/source must be outside build directory')
@@ -63,51 +56,20 @@ def main():
                ANDROID_HOME=str(android),ANDROID_SDK_ROOT=str(android),ANDROID_USER_HOME=str(home/'.android'),
                PATH=os.pathsep.join(map(str,(sdk/'bin',jdk/'bin',android/'platform-tools',env['PATH']))),
                CI='true',FLUTTER_SUPPRESS_ANALYTICS='true',DART_SUPPRESS_ANALYTICS='true')
-    baseline.configure_gradle_proxy(home,env)
     def execute(argv,cwd=workspace,capture=False,extra=None):
         return baseline.run(argv,cwd,env if extra is None else {**env,**extra},capture=capture)
     version=execute([jdk/'bin/javac','-version'],run,capture=True)
     fork.require(re.search(r'\bjavac '+str(pin['jdk_major'])+r'(?:\.|\s|$)',version),'Wrong JDK')
     execute([jdk/'bin/java','--version'],run); execute([android/'platform-tools/adb','version'],run)
     print('locked_toolchain='+json.dumps(pin,sort_keys=True),flush=True)
-    # Cheap real SDK compilation before any full Flutter/Gradle gate. Reuse
-    # these classes in the later test-only signed native recipient.
-    probe_build=run/'clipboard-probe-build'
-    probe_build.mkdir()
-    execute([jdk/'bin/javac','-source','8','-target','8','-classpath',
-             android/'platforms'/f"android-{pin['android_compile_sdk']}"/'android.jar',
-             '-d',probe_build,QA/'clipboard-probe/ProbeActivity.java'],run)
-    print('Native clipboard recipient public SDK compilation PASS',flush=True)
     fork.load(ROOT,workspace,lock,source)
     fork.require(fork.git_text(workspace,'rev-parse','HEAD^{tree}')==os.environ['QA_EXPECTED_TREE'],
                  'Derived exact product tree mismatch')
-    cache=Path(os.environ['QA_PUBLIC_GRADLE_CACHE_DIR'])
-    target=Path(env['GRADLE_USER_HOME'])/'caches/modules-2'
-    cache_hit=os.environ.get('QA_PUBLIC_GRADLE_CACHE_HIT')=='true'
-    if cache_hit:
-        verify_seed(cache); copy_public_modules(cache,target)
-        fork.require(verify_seed(cache)==verify_seed(target),'Public dependency cache seed integrity')
-        print('Reused exact previous public dependency cache: dependencies unchanged',flush=True)
-    else:
-        seed=Path(os.environ['QA_PUBLIC_GRADLE_SEED_DIR'])
-        digest=verify_seed(seed); copy_public_modules(seed,target)
-        fork.require(verify_seed(target)==digest,'Independent dependency seed integrity')
-        print('Imported actual Gradle-resolved exact dependency seed',flush=True)
     version=json.loads(execute([flutter,'--version','--machine'],capture=True))
     fork.require(version['frameworkRevision']==pin['flutter_commit'],'Flutter executable pin mismatch')
     execute([sdk/'bin/dart','--version'])
     execute([flutter,'config','--jdk-dir',jdk,'--android-sdk',android])
     execute([flutter,'pub','get','--enforce-lockfile'])
-    # New product tree: cache is dependency-only, not test evidence.
-    execute([flutter,'analyze','--no-pub'])
-    execute([flutter,'test','--no-pub'])
-    policy=workspace/'test/qa_universal_policy_test.dart'
-    fork.require(not policy.exists(),'QA policy test path collision')
-    try:
-        shutil.copyfile(QA/'universal_policy_test.dart',policy)
-        execute([flutter,'test','--no-pub','test/qa_universal_policy_test.dart'])
-    finally:
-        policy.unlink(missing_ok=True)
     fixture=workspace/'test/qa_managed_fixture_export_test.dart'
     fork.require(not fixture.exists(),'QA test path collision')
     fixture_path=run/'managed-fixture.json'
@@ -120,62 +82,8 @@ def main():
         fixture.unlink(missing_ok=True)
     tls=run/'synthetic-tls'
     execute(['bash',QA/'make_tls.sh',tls])
-    for args in ([],['--negative-enrollment']):
-        execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',fixture_path,tls,*args])
-    # Always execute JVM and release lint against this new source tree.
-    gradle=workspace/'tools/gradle'
-    def check_gradle():
-        version=execute([gradle,'--version'],capture=True)
-        fork.require(re.search(r'^Gradle '+re.escape(pin['gradle'])+r'\s*$',version,re.M),'Gradle pin mismatch')
-        fork.require(re.search(r'^Launcher JVM:\s+'+str(pin['jdk_major'])+r'(?:\.|\s|$)',version,re.M),'Gradle launcher JDK mismatch')
-        fork.require(re.search(r'^Daemon JVM:\s+'+re.escape(str(jdk))+r'(?:\s|$)',version,re.M),'Gradle daemon JDK mismatch')
-    execute([flutter,'build','apk','--debug','--config-only'])
-    check_gradle()
-    execute([gradle,':app:testDebugUnitTest'])
-    results=workspace/'build/app/test-results/testDebugUnitTest'
-    suites=list(results.glob('TEST-com.zulip.flutter.ntf.*.xml'))
-    fork.require({report.stem for report in suites} >= {
-        'TEST-com.zulip.flutter.ntf.NtfStreamTest',
-        'TEST-com.zulip.flutter.ntf.NtfEnrollmentRecordTest',
-    }, 'Expected native JVM test suites missing')
-    for report in suites:
-        suite=ET.parse(report).getroot()
-        fork.require(int(suite.attrib['tests'])>0
-                     and all(int(suite.attrib[status])==0 for status in ('failures','errors','skipped')),
-                     f'{report.stem} did not execute all JVM tests successfully')
-        print(f"{report.stem}: {suite.attrib['tests']} JVM tests PASS",flush=True)
-    # Separate test variant and disposable serial, no permanent signer.
-    execute([gradle,':app:assembleDebug',':app:assembleDebugAndroidTest','-Ptarget-platform=android-x64'])
-    execute(['bash',QA/'native_device.sh',run,QA,os.environ['QA_BRIDGE_PYTHON'],'33',sdk,'native-preflight'])
-    for directory in (workspace/'build/app/outputs/apk/debug',workspace/'build/app/outputs/apk/androidTest'):
-        shutil.rmtree(directory)
-    (workspace/'build/app/outputs/flutter-apk/app-debug.apk').unlink(missing_ok=True)
-    # Pinned Flutter regenerates platform tooling only when shouldRunPub is
-    # true; --no-pub left the dev-inclusive registrant from pub get in #20.
-    # Allow normal release-mode generation (no APK assembly) after the
-    # lock-enforced pub get; never edit generated Java or add test plugins.
-    execute([flutter,'build','apk','--release','--config-only'])
-    fork.require(not fork.git(workspace,'diff','--name-only','HEAD','--','pubspec.yaml','pubspec.lock'),
-                 'Release config changed locked dependency inputs')
-    registrant=(workspace/'android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java').read_text()
-    fork.require('flutterEngine.getPlugins().add(' in registrant
-                 and 'dev.flutter.plugins.integration_test' not in registrant
-                 and 'pl.leancode.patrol' not in registrant,
-                 'Generated release plugin registrant retains dev plugins or is empty')
-    print('Generated release registrant excludes test-only plugins; lock unchanged',flush=True)
-    check_gradle()
-    run_lint([gradle,'-q',':app:lintRelease'],workspace,env,retry_delays=(120,240,480))
-    if not cache_hit:
-        copy_public_modules(target,cache)
-        verify_seed(cache)
-        (cache.parent/'qa-public-gradle-cache-ready').write_text('release lint/JVM gates PASS\n')
-    fork.require(not fork.git(workspace,'status','--porcelain','--untracked-files=all'),
-                 'Preflight changed tracked or unknown source files')
-    fork.require(not (workspace/'build/app/outputs/flutter-apk/app-release.apk').exists(),
-                 'Unexpected premature APK assembly')
-    fork.require(not (workspace/'build/app/outputs/flutter-apk/app-debug.apk').exists(),
-                 'Unexpected debug APK assembly')
-    print('Exact FORK, fresh Flutter, wire, JVM and native instrumentation gates satisfied; release APK assembly NOT RUN',flush=True)
+    execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',fixture_path,tls])
+    print('Exact synthetic fixture and wire PASS; no APK build',flush=True)
 
 if __name__=='__main__':
     main()

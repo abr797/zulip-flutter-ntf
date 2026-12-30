@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated QA packages, one verified signed release APK, no upload or production."""
+"""Temporary isolated diagnostics on one verified public predecessor, no upload or production."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -16,6 +16,7 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
           'cold-activity', 'negative-wrong', 'negative-wrong-account',
           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
 UX_SUITES = ('ux-notifications','ux-navigation','ux-dm-pins','ux-message-actions')
+DIAGNOSTICS = ('ux-os-dnd-diagnostic','ux-os-sound-diagnostic')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
               'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
               'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES)
@@ -117,16 +118,17 @@ def main():
     parser.add_argument('qa',type=Path)
     parser.add_argument('bridge_python',type=Path)
     parser.add_argument('serial')
-    parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
+    parser.add_argument('--suites',nargs='+',choices=DIAGNOSTICS)
     parser.add_argument('--budget-seconds',type=int,default=4800)
     args=parser.parse_args()
-    selected=args.suites or DEFAULT_SUITES
+    selected=args.suites
+    if tuple(selected or ())!=DIAGNOSTICS: parser.error('Temporary predecessor-only diagnostics required')
     execution=expand_suites(selected)
     if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
-    apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
-    expected=(args.run/'configured-apk.sha256').read_text().strip()
+    apk=args.run/'pulse-v30.0.275-1.apk'
     predecessor_digest='d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d'
+    expected=predecessor_digest
     fixture=args.run/'managed-fixture.json'
     tls=args.run/'synthetic-tls'
     server=None
@@ -191,7 +193,7 @@ def main():
             if 'Managed synthetic fixture ready' in path.read_text(): break
             time.sleep(1)
         else: raise RuntimeError('Synthetic server not ready')
-        # Only the upgrade case starts from the actual published predecessor.
+        # This temporary lane installs the exact public predecessor for both diagnostics.
         predecessor=args.run/'pulse-v30.0.275-1.apk'
         if name=='reinstall':
             with predecessor.open('rb') as f:
@@ -258,6 +260,7 @@ def main():
     if 'ux-notifications' in selected:
         results['ux-notifications']=notification_result(cases)
         print('QA RESULT ux-notifications: '+results['ux-notifications'],flush=True)
+    print('OSDIAG predecessor-only observation; all 21 required parent/25 units NOT RUN',flush=True)
     print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
     if args.suites is not None:
