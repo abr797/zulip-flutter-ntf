@@ -83,15 +83,33 @@ public final class NtfNotifications {
     @NonNull String show(NtfStream.Message message) {
         CharSequence title = message.title.isEmpty()
             ? context.getApplicationInfo().loadLabel(context.getPackageManager()) : message.title;
-        return post(message.priority, title, message.body, message.id,
-            () -> NtfTap.contentIntent(context, account, message.id, message.click));
+        // The lock spans selection and post. A rule removal cannot race a
+        // notification into the old category; logout drains the worker first.
+        synchronized (NtfPersonalSounds.LOCK) {
+            if (!notificationsAllowed(context)) return "permissionDenied";
+            final String personal;
+            try {
+                personal = NtfPersonalSounds.route(context, account, message.click);
+            } catch (Exception ignored) {
+                // Unreadable active rules must not silently bypass a user's silence.
+                return "failed";
+            }
+            return post(message.priority, personal, title, message.body, message.id,
+                () -> NtfTap.contentIntent(context, account, message.id, message.click));
+        }
     }
 
     /** Test the default real message category, with no message data or tap route. */
     @NonNull String showTest() {
         // Real message IDs are 12 alphanumeric characters; the reserved colon
         // prefix cannot collide. The account prefix preserves logout cleanup.
-        return post(3, context.getString(R.string.ntf_test_title),
+        return post(3, null, context.getString(R.string.ntf_test_title),
+            context.getString(R.string.ntf_test_body), "test:" + UUID.randomUUID(), () -> null);
+    }
+
+    /** A synthetic test of precisely the selected existing personal category. */
+    @NonNull String showPersonalTest(String personal) {
+        return post(0, personal, context.getString(R.string.ntf_test_title),
             context.getString(R.string.ntf_test_body), "test:" + UUID.randomUUID(), () -> null);
     }
 
@@ -139,17 +157,27 @@ public final class NtfNotifications {
         try {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             NotificationChannel channel = manager == null ? null : ensureMessageChannel(context, manager, priority);
-            if (channel != null) {
-                context.startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
-                    .putExtra(Settings.EXTRA_CHANNEL_ID, channel.getId())
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                return "channel";
-            }
+            if (channel != null) return openChannelSettings(context, channel);
         } catch (RuntimeException ignored) {
             // OEM may not expose the category screen or channel creation may fail.
             // Fall back to the app notification settings without logging details.
         }
+        return openAppSettings(context);
+    }
+
+    @NonNull static String openChannelSettings(Context context, NotificationChannel channel) {
+        try {
+            context.startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                .putExtra(Settings.EXTRA_CHANNEL_ID, channel.getId())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "channel";
+        } catch (RuntimeException ignored) {
+            return openAppSettings(context);
+        }
+    }
+
+    @NonNull private static String openAppSettings(Context context) {
         try {
             context.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
@@ -162,11 +190,20 @@ public final class NtfNotifications {
 
     /** "submitted" means only that the Android notification request returned. */
     @SuppressLint("MissingPermission") // OS permission is checked immediately before post.
-    @NonNull private String post(int priority, CharSequence title, String body,
+    @NonNull private String post(int priority, @Nullable String personal, CharSequence title, String body,
                                  String suffix, Supplier<PendingIntent> tap) {
         if (!notificationsAllowed(context)) return "permissionDenied";
         try {
-            NotificationChannel channel = ensureMessageChannel(context, manager, priority);
+            NotificationChannel channel = priority == 0 ? null
+                : ensureMessageChannel(context, manager, priority);
+            if (priority != 0 && channel == null) return "failed";
+            // A disabled original priority cannot be circumvented by a personal rule.
+            if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return "channelBlocked";
+            }
+            // Never create a personal category on delivery or select an ordinary
+            // category in place of a missing/blocked active personal category.
+            if (personal != null) channel = manager.getNotificationChannel(personal);
             if (channel == null) return "failed";
             if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
                 return "channelBlocked";

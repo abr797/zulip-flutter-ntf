@@ -7,6 +7,7 @@ enum NtfTestResult { submitted, permissionDenied, channelBlocked, unavailable, f
 
 /// Launch request outcome, not proof of an OEM settings screen or sound change.
 enum NtfSoundSettingsResult { channel, app, unavailable, failed }
+enum NtfPersonalSoundSettingsResult { channel, app, limitReached, unavailable, failed }
 
 /// A sanitized, transient snapshot. Null at the API boundary means unmanaged.
 /// A null permission or unknown connection is not evidence of success.
@@ -14,6 +15,7 @@ typedef NtfStatus = ({NtfConnectionState connection, bool? notificationsAllowed}
 
 
 enum NtfChannelState { enabled, blocked, notCreated, unknown }
+typedef NtfPersonalSound = ({int channelId, String code, NtfChannelState state});
 enum NtfErrorCategory { checkpoint, stream, streamEnded, display, permissionDenied, channelBlocked }
 
 NtfConnectionState _connection(Object? value) => switch (value) {
@@ -81,6 +83,11 @@ abstract interface class NtfNative {
   Future<NtfDiagnostics?> diagnostics(String key);
   Future<NtfTestResult> testNotification(String key);
   Future<NtfSoundSettingsResult> openSoundSettings(String key, int priority);
+  Future<List<NtfPersonalSound>?> personalSounds(String key);
+  Future<NtfPersonalSoundSettingsResult> openPersonalSound(String key, String origin, int channelId);
+  Future<NtfTestResult> testPersonalSound(String key, int channelId);
+  Future<bool> disablePersonalSound(String key, int channelId);
+  Future<void> retainPersonalSounds(String key, List<int> channelIds);
   Future<bool> ordinaryAllowed(String key);
   Future<void> restore(String key);
   Future<void> prepareRemove(String key);
@@ -141,6 +148,61 @@ class MethodChannelNtfNative implements NtfNative {
       'unavailable' => NtfSoundSettingsResult.unavailable,
       _ => NtfSoundSettingsResult.failed,
     };
+
+  @override
+  Future<List<NtfPersonalSound>?> personalSounds(String key) async {
+    final rows = await _channel.invokeListMethod<Object?>('personalSounds', {'key': key});
+    if (rows == null) return null;
+    if (rows.length > 20) throw const FormatException('Invalid sound rules');
+    final ids = <int>{};
+    final result = <NtfPersonalSound>[];
+    for (final row in rows) {
+      if (row is! Map<Object?, Object?>) throw const FormatException('Invalid sound rule');
+      final id = row['channelId'];
+      final code = row['code'];
+      if (id is! int || id <= 0 || !ids.add(id) || code is! String || code.length != 12
+          || !RegExp(r'^[0-9a-f]{12}$').hasMatch(code)) {
+        throw const FormatException('Invalid sound rule');
+      }
+      final state = switch (row['state']) {
+        'enabled' => NtfChannelState.enabled,
+        'blocked' => NtfChannelState.blocked,
+        'notCreated' => NtfChannelState.notCreated,
+        _ => NtfChannelState.unknown,
+      };
+      result.add((channelId: id, code: code, state: state));
+    }
+    return List.unmodifiable(result);
+  }
+
+  @override
+  Future<NtfPersonalSoundSettingsResult> openPersonalSound(String key, String origin, int channelId) async =>
+    switch (await _channel.invokeMethod<String>('openPersonalSound',
+        {'key': key, 'origin': origin, 'channelId': channelId})) {
+      'channel' => NtfPersonalSoundSettingsResult.channel,
+      'app' => NtfPersonalSoundSettingsResult.app,
+      'limitReached' => NtfPersonalSoundSettingsResult.limitReached,
+      'unavailable' => NtfPersonalSoundSettingsResult.unavailable,
+      _ => NtfPersonalSoundSettingsResult.failed,
+    };
+
+  @override
+  Future<NtfTestResult> testPersonalSound(String key, int channelId) async =>
+    switch (await _channel.invokeMethod<String>('testPersonalSound', {'key': key, 'channelId': channelId})) {
+      'submitted' => NtfTestResult.submitted,
+      'permissionDenied' => NtfTestResult.permissionDenied,
+      'channelBlocked' => NtfTestResult.channelBlocked,
+      'unavailable' => NtfTestResult.unavailable,
+      _ => NtfTestResult.failed,
+    };
+
+  @override
+  Future<bool> disablePersonalSound(String key, int channelId) async =>
+    await _channel.invokeMethod<bool>('disablePersonalSound', {'key': key, 'channelId': channelId}) ?? false;
+
+  @override
+  Future<void> retainPersonalSounds(String key, List<int> channelIds) =>
+    _channel.invokeMethod<void>('retainPersonalSounds', {'key': key, 'channelIds': channelIds});
 
   @override
   Future<bool> ordinaryAllowed(String key) async =>

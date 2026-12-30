@@ -33,6 +33,9 @@ void main() {
         realmUsers: [eg.otherUser]));
     }
     messenger.setMockMethodCallHandler(channel, (call) {
+      // The per-account model reconciles known channel access without reading
+      // or creating any personal rule; this is not a sound-settings action.
+      if (call.method == 'retainPersonalSounds') return Future.value(null);
       expect(call.method, isIn(['status', if (allowTest) 'testNotification',
         if (allowDiagnostics) 'diagnostics', if (allowSound) 'openSoundSettings']));
       expect((call.arguments as Map).keys, ['key', if (call.method == 'openSoundSettings') 'priority']);

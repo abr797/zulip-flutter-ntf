@@ -20,7 +20,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 /** Per-account AES-GCM records, with a non-exportable Android Keystore key. */
-final class NtfSecureStore {
+final class NtfSecureStore implements NtfSoundRules.Store {
     private static final int NONCE_LENGTH = 12;
     private final int maxRecord;
     private final String keyPrefix;
@@ -32,9 +32,18 @@ final class NtfSecureStore {
 
     /** Separate encrypted cursor-only namespace; never overwrites enrollment. */
     NtfSecureStore(Context context, boolean delivery) {
-        directory = new File(context.getNoBackupFilesDir(), delivery ? "ntf-delivery" : "ntf");
-        keyPrefix = delivery ? "ntf.delivery." : "ntf.account.";
-        maxRecord = delivery ? 16 * 1024 : 4096;
+        this(context, delivery ? "ntf-delivery" : "ntf",
+            delivery ? "ntf.delivery." : "ntf.account.", delivery ? 16 * 1024 : 4096);
+    }
+
+    static NtfSecureStore sounds(Context context) {
+        return new NtfSecureStore(context, "ntf-sounds", "ntf.sounds.", 4096);
+    }
+
+    private NtfSecureStore(Context context, String directoryName, String keyPrefix, int maxRecord) {
+        directory = new File(context.getNoBackupFilesDir(), directoryName);
+        this.keyPrefix = keyPrefix;
+        this.maxRecord = maxRecord;
     }
 
     static boolean validKey(String key) {
@@ -70,7 +79,7 @@ final class NtfSecureStore {
         return generator.generateKey();
     }
 
-    synchronized String read(String account) throws Exception {
+    @Override public synchronized String read(String account) throws Exception {
         AtomicFile file = file(account);
         byte[] ciphertext;
         try {
@@ -94,7 +103,7 @@ final class NtfSecureStore {
         return new String(plain, StandardCharsets.UTF_8);
     }
 
-    synchronized void write(String account, String record) throws Exception {
+    @Override public synchronized void write(String account, String record) throws Exception {
         AtomicFile file = file(account);
         byte[] plain = record.getBytes(StandardCharsets.UTF_8);
         if (plain.length == 0 || plain.length > maxRecord) throw new IOException("Invalid NTF record");
@@ -160,7 +169,7 @@ final class NtfSecureStore {
             envelope.length - NONCE_LENGTH), StandardCharsets.UTF_8);
     }
 
-    synchronized void remove(String account) throws Exception {
+    @Override public synchronized void remove(String account) throws Exception {
         AtomicFile file = file(account);
         try {
             // Destroy the key even if disk cleanup later fails.
@@ -178,7 +187,7 @@ final class NtfSecureStore {
     }
 
     /** Include orphaned files or keys from an interrupted logout/write. */
-    synchronized Set<String> accountKeys() throws Exception {
+    @Override public synchronized Set<String> accountKeys() throws Exception {
         Set<String> accounts = new HashSet<>();
         var aliases = keys().aliases();
         while (aliases.hasMoreElements()) {

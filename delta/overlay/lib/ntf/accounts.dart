@@ -82,6 +82,64 @@ Future<NtfSoundSettingsResult> ntfOpenSoundSettings(Account account, int priorit
     ? NtfSoundSettingsResult.unavailable : result;
 }
 
+/// Verify the exact account lifetime on either side of local IPC.
+Future<bool> _personalSoundScopeLive(Account account, GlobalStore store) async {
+  if (!ntfEligible(account) || NtfAccounts._earlyRemoving.contains(account.id)) return false;
+  final current = store.getAccount(account.id);
+  return current != null && _accountKey(current) == _accountKey(account)
+    && await store.accountExists(account.id)
+    && !NtfAccounts._earlyRemoving.contains(account.id)
+    && store.getAccount(account.id) != null;
+}
+
+Future<List<NtfPersonalSound>?> ntfPersonalSounds(Account account) async {
+  final store = await ZulipBinding.instance.getGlobalStore();
+  if (!await _personalSoundScopeLive(account, store)) return null;
+  final result = await ZulipBinding.instance.ntfNative.personalSounds(_accountKey(account));
+  return await _personalSoundScopeLive(account, store) ? result : null;
+}
+
+Future<NtfPersonalSoundSettingsResult> ntfOpenPersonalSound(Account account, int channelId,
+    {required bool Function() canOpen}) async {
+  final store = await ZulipBinding.instance.getGlobalStore();
+  if (!await _personalSoundScopeLive(account, store) || !canOpen()) {
+    return NtfPersonalSoundSettingsResult.unavailable;
+  }
+  // Origin comes only from the authenticated account, never the push click.
+  final result = await ZulipBinding.instance.ntfNative.openPersonalSound(
+    _accountKey(account), account.realmUrl.origin, channelId);
+  return await _personalSoundScopeLive(account, store)
+    ? result : NtfPersonalSoundSettingsResult.unavailable;
+}
+
+Future<NtfTestResult> ntfTestPersonalSound(Account account, int channelId,
+    {required bool Function() canPost}) async {
+  final store = await ZulipBinding.instance.getGlobalStore();
+  if (!await _personalSoundScopeLive(account, store) || !canPost()) return NtfTestResult.unavailable;
+  final result = await ZulipBinding.instance.ntfNative.testPersonalSound(_accountKey(account), channelId);
+  return await _personalSoundScopeLive(account, store) ? result : NtfTestResult.unavailable;
+}
+
+Future<bool> ntfDisablePersonalSound(Account account, int channelId,
+    {required bool Function() canDisable}) async {
+  final store = await ZulipBinding.instance.getGlobalStore();
+  if (!await _personalSoundScopeLive(account, store) || !canDisable()) return false;
+  final changed = await ZulipBinding.instance.ntfNative.disablePersonalSound(_accountKey(account), channelId);
+  return changed && await _personalSoundScopeLive(account, store);
+}
+
+/// Reconcile known local channel access, without loading a store or contacting
+/// Zulip. Called synchronously after a relevant model update, before UI actions.
+Future<void> ntfRetainPersonalSounds(Account account, List<int> accessible) async {
+  if (!ntfEligible(account) || NtfAccounts._earlyRemoving.contains(account.id)) return;
+  try {
+    await ZulipBinding.instance.ntfNative.retainPersonalSounds(_accountKey(account), accessible);
+  } catch (_) {
+    // The local model remains authoritative; never translate this into a new
+    // enrollment or a network request. Reconcile again at the next snapshot.
+  }
+}
+
 /// Recheck the exact local lifetime, not just the realm/user, after async
 /// notification preparation. Logout can have started before its DB deletion.
 Future<bool> ntfOrdinaryDisplayAllowed(Account account) async {

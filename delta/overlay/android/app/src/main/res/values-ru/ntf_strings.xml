@@ -11,4 +11,5 @@
     <string name="ntf_service_waiting">Подключение или ожидание сети</string>
     <string name="ntf_test_title">Тестовое уведомление</string>
     <string name="ntf_test_body">Проверка локального отображения и звука, не доставки по сети.</string>
+    <string name="ntf_personal_channel">Индивидуальный звук %1$s</string>
 </resources>

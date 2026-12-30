@@ -4,6 +4,8 @@ import '../generated/l10n/zulip_localizations.dart';
 import '../model/store.dart';
 import '../ntf/accounts.dart';
 import '../ntf/native.dart';
+import 'ntf_personal_sounds.dart';
+import 'page.dart';
 
 /// Android owns sound and silence for each app-wide message category.
 class NtfSoundSettingsPage extends StatefulWidget {
@@ -103,6 +105,15 @@ class _NtfSoundSettingsPageState extends State<NtfSoundSettingsPage> {
             trailing: const Icon(Icons.chevron_right),
             enabled: !_opening,
             onTap: _opening ? null : () => _open(i + 1)),
+        ListTile(
+          title: Text(ru ? 'Индивидуальные звуки' : 'Individual sounds'),
+          trailing: const Icon(Icons.chevron_right),
+          enabled: !_opening,
+          onTap: _opening ? null : () {
+            if (!_canOpen()) return;
+            Navigator.push(context, MaterialAccountWidgetRoute<void>(accountId: widget.account.id,
+              page: NtfPersonalSoundsPage(account: widget.account)));
+          }),
         Padding(padding: const EdgeInsets.all(16), child: Text(ru
           ? 'Если экран не открылся, перейдите в настройки Android → Приложения → pulse → Уведомления. '
             'Для проверки обычного приоритета вернитесь в настройки pulse и нажмите «Тестовое уведомление».'

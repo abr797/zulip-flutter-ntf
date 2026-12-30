@@ -510,7 +510,7 @@ index a20ee9de0b5659338e6cad52877346c62bd3898e..606f016ce798482550b34032f1f6ca4d
        case TargetPlatform.android:
          await addFcmToken(connection, token: token);
 diff --git a/lib/model/store.dart b/lib/model/store.dart
-index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e3b7bbc6e 100644
+index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..f7aad55a0d3cf89ddc625a1f15ce65ffb197f383 100644
 --- a/lib/model/store.dart
 +++ b/lib/model/store.dart
 @@ -21,11 +21,17 @@ import '../api/route/realm.dart';
@@ -641,6 +641,15 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
    /// Construct a store for the user's data, starting from the given snapshot.
    ///
    /// The global store must already have been updated with
+@@ -706,7 +758,7 @@ class PerAccountStore extends PerAccountStoreBase with
+       userMap: userMap);
+     final channels = ChannelStoreImpl(users: users,
+       initialSnapshot: initialSnapshot);
+-    return PerAccountStore._(
++    final store = PerAccountStore._(
+       core: core,
+       groups: groups,
+       realm: realm,
 @@ -723,7 +775,7 @@ class PerAccountStore extends PerAccountStoreBase with
        presence: Presence(realm: realm,
          initial: initialSnapshot.presences),
@@ -650,7 +659,33 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
        messages: MessageStoreImpl(channels: channels,
          initialStarredMessages: initialSnapshot.starredMessages),
        unreads: Unreads(core: core, channelStore: channels,
-@@ -897,6 +949,7 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -732,6 +784,8 @@ class PerAccountStore extends PerAccountStoreBase with
+         initial: initialSnapshot.recentPrivateConversations),
+       recentSenders: RecentSenders(),
+     );
++    store.reconcileNtfSoundAccess();
++    return store;
+   }
+ 
+   PerAccountStore._({
+@@ -754,6 +808,16 @@ class PerAccountStore extends PerAccountStoreBase with
+     required this.recentSenders,
+   });
+ 
++  /// Only the already-loaded access model; no new fetch or topic index.
++  void reconcileNtfSoundAccess() {
++    final account = _globalStore.getAccount(accountId);
++    if (account == null || !ntfEligible(account)) return;
++    unawaited(ntfRetainPersonalSounds(account, [
++      for (final channel in streams.values)
++        if (selfHasContentAccess(channel)) channel.streamId,
++    ]));
++  }
++
+   //|//////////////////////////////////////////////////////////////
+   // Data.
+ 
+@@ -897,6 +961,7 @@ class PerAccountStore extends PerAccountStoreBase with
    void dispose() {
      assert(!_disposed);
      recentDmConversationsView.dispose();
@@ -658,7 +693,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
      unreads.dispose();
      _messages.dispose();
      presence.dispose();
-@@ -959,12 +1012,14 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -959,12 +1024,15 @@ class PerAccountStore extends PerAccountStoreBase with
  
        case UserGroupEvent():
          assert(debugLog("server event: user_group/${event.op}"));
@@ -670,10 +705,11 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
            autocompleteViewManager.handleUserGroupUpdateEvent(event);
          }
 +        topics.handleContentAccessChange(this, accessBefore);
++        reconcileNtfSoundAccess();
          notifyListeners();
  
        case RealmUserAddEvent():
-@@ -980,10 +1035,12 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -980,10 +1048,13 @@ class PerAccountStore extends PerAccountStoreBase with
  
        case RealmUserUpdateEvent():
          assert(debugLog("server event: realm_user/update"));
@@ -683,10 +719,11 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
          _users.handleRealmUserEvent(event);
          autocompleteViewManager.handleRealmUserUpdateEvent(event);
 +        topics.handleContentAccessChange(this, accessBefore);
++        reconcileNtfSoundAccess();
          notifyListeners();
  
        case SavedSnippetsEvent():
-@@ -997,12 +1054,24 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -997,12 +1068,25 @@ class PerAccountStore extends PerAccountStoreBase with
            _messages.handleChannelDeleteEvent(event);
          }
          _channels.handleChannelEvent(event);
@@ -696,6 +733,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
          } else if (event is ChannelUpdateEvent) {
            autocompleteViewManager.handleChannelUpdateEvent(event);
          }
++        reconcileNtfSoundAccess();
          notifyListeners();
 +        // Publish the event before local I/O: this store may be disposed
 +        // while the account-scoped pin edit finishes.
@@ -711,15 +749,16 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
  
        case SubscriptionEvent():
          assert(debugLog("server event: subscription/${event.op}"));
-@@ -1010,6 +1079,7 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1010,6 +1094,8 @@ class PerAccountStore extends PerAccountStoreBase with
            _messages.handleSubscriptionRemoveEvent(event);
          }
          _channels.handleSubscriptionEvent(event);
 +        topics.handleSubscriptionEvent(event);
++        reconcileNtfSoundAccess();
          notifyListeners();
  
        case ChannelFolderEvent():
-@@ -1030,7 +1100,8 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1030,7 +1116,8 @@ class PerAccountStore extends PerAccountStoreBase with
          notifyListeners();
  
        case MessageEvent():
@@ -729,7 +768,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
          // Assert against malformed events that might be created in test code.
          assert(event.message.matchContent == null);
          assert(event.message.matchTopic == null);
-@@ -1047,7 +1118,48 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1047,7 +1134,48 @@ class PerAccountStore extends PerAccountStoreBase with
          assert(debugLog("server event: update_message ${event.messageId}"));
          _messages.handleUpdateMessageEvent(event);
          unreads.handleUpdateMessageEvent(event);
@@ -778,7 +817,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
  
        case DeleteMessageEvent():
          assert(debugLog("server event: delete_message ${event.messageIds}"));
-@@ -1059,6 +1171,8 @@ class PerAccountStore extends PerAccountStoreBase with
+@@ -1059,6 +1187,8 @@ class PerAccountStore extends PerAccountStoreBase with
          recentSenders.handleDeleteMessageEvent(event, messages);
          shouldNotify |= _messages.handleDeleteMessageEvent(event);
          unreads.handleDeleteMessageEvent(event);
@@ -787,7 +826,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
          if (shouldNotify) notifyListeners();
  
        case UpdateMessageFlagsEvent():
-@@ -1111,6 +1225,15 @@ class LiveGlobalStoreBackend implements GlobalStoreBackend {
+@@ -1111,6 +1241,15 @@ class LiveGlobalStoreBackend implements GlobalStoreBackend {
  
    final AppDatabase _db;
  
@@ -803,7 +842,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
    @override
    Future<void> doUpdateGlobalSettings(GlobalSettingsCompanion data) async {
      final rowsAffected = await _db.update(_db.globalSettings).write(data);
-@@ -1232,6 +1355,13 @@ class LiveGlobalStore extends GlobalStore {
+@@ -1232,6 +1371,13 @@ class LiveGlobalStore extends GlobalStore {
        // the database file has been created on disk.
        unawaited(_maybeDisableOsBackup(file)); // TODO(log) on error
  
@@ -817,7 +856,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
        return LiveGlobalStore._(
          backend: LiveGlobalStoreBackend._(db: db),
          globalSettings: globalSettings,
-@@ -1411,6 +1541,10 @@ class LiveGlobalStore extends GlobalStore {
+@@ -1411,6 +1557,10 @@ class LiveGlobalStore extends GlobalStore {
      assert(rowsAffected == 1);
    }
  
@@ -828,7 +867,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
    @override
    Future<void> doRemoveAccount(int accountId) async {
      final rowsAffected = await (_db.delete(_db.accounts)
-@@ -1530,7 +1664,7 @@ class UpdateMachine {
+@@ -1530,7 +1680,7 @@ class UpdateMachine {
              // Leave it to [GlobalStore.loadPerAccount].
              rethrow;
            default:
@@ -837,7 +876,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
              // Print stack trace in its own log entry; log entries are truncated
              // at 1 kiB (at least on Android), and stack can be longer than that.
              assert(debugLog('Stack:\n$stackTrace'));
-@@ -1937,7 +2071,7 @@ class UpdateMachine {
+@@ -1937,7 +2087,7 @@ class UpdateMachine {
          Error.throwWithStackTrace(error, stackTrace);
      }
  
@@ -846,7 +885,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
          'Backing off, then will retry…'));
      if (shouldReportToUser) {
        _maybeReportToUserTransientError(error);
-@@ -1973,13 +2107,13 @@ class UpdateMachine {
+@@ -1973,13 +2123,13 @@ class UpdateMachine {
          isUnexpected = false;
  
        case _EventHandlingException(:final cause, :final event):
@@ -863,7 +902,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
          // We can't just continue with the next event, because our state
          // may be garbled due to failing to apply this one (and worse,
          // any invariants that were left in a broken state from where
-@@ -1990,7 +2124,7 @@ class UpdateMachine {
+@@ -1990,7 +2140,7 @@ class UpdateMachine {
          isUnexpected = true;
  
        default:
@@ -872,7 +911,7 @@ index 1028450d223b3ca52127c56e61bfcd8e7a018a6f..07a4d640cd08054c1ace937d45e5175e
          // Print stack trace in its own log entry; log entries are truncated
          // at 1 kiB (at least on Android), and stack can be longer than that.
          assert(debugLog('Stack trace:\n$stackTrace'));
-@@ -2041,7 +2175,7 @@ class UpdateMachine {
+@@ -2041,7 +2191,7 @@ class UpdateMachine {
    }) {
      final zulipLocalizations = GlobalLocalizations.zulipLocalizations;
  
@@ -2374,7 +2413,7 @@ index 5f76d8844fbe538cb08ef9915baeafa31fd3b01f..2c7509ef8de28725445812e3001c5d9c
          .single.equals(eg.selfAccount.id);
  
 diff --git a/test/model/binding.dart b/test/model/binding.dart
-index a3b7dab37921df0ec3180652b843c3584767105d..8f6a386600a416635a2476c5b249dc335f4154d3 100644
+index a3b7dab37921df0ec3180652b843c3584767105d..c4da8a40c8bcdeeb8db006e687a1fb0c54e260d8 100644
 --- a/test/model/binding.dart
 +++ b/test/model/binding.dart
 @@ -18,6 +18,8 @@ import 'package:zulip/host/ios_notifications.g.dart';
@@ -2421,7 +2460,7 @@ index a3b7dab37921df0ec3180652b843c3584767105d..8f6a386600a416635a2476c5b249dc33
    @override
    Stopwatch stopwatch() => clock.stopwatch();
  
-@@ -1115,3 +1130,39 @@ typedef CopySoundResourceToMediaStoreCall = ({
+@@ -1115,3 +1130,51 @@ typedef CopySoundResourceToMediaStoreCall = ({
    String targetFileDisplayName,
    String sourceResourceName,
  });
@@ -2443,6 +2482,18 @@ index a3b7dab37921df0ec3180652b843c3584767105d..8f6a386600a416635a2476c5b249dc33
 +  @override
 +  Future<NtfSoundSettingsResult> openSoundSettings(String key, int priority) async =>
 +    NtfSoundSettingsResult.unavailable;
++
++  @override
++  Future<List<NtfPersonalSound>?> personalSounds(String key) async => null;
++  @override
++  Future<NtfPersonalSoundSettingsResult> openPersonalSound(String key, String origin, int channelId) async =>
++    NtfPersonalSoundSettingsResult.unavailable;
++  @override
++  Future<NtfTestResult> testPersonalSound(String key, int channelId) async => NtfTestResult.unavailable;
++  @override
++  Future<bool> disablePersonalSound(String key, int channelId) async => false;
++  @override
++  Future<void> retainPersonalSounds(String key, List<int> channelIds) async {}
 +
 +  @override
 +  Future<bool> ordinaryAllowed(String key) async => true;

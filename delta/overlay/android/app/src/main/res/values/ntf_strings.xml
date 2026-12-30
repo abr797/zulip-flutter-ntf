@@ -11,4 +11,5 @@
     <string name="ntf_service_waiting">Connecting or waiting for network</string>
     <string name="ntf_test_title">Test notification</string>
     <string name="ntf_test_body">Local display and sound test only; not a network delivery test.</string>
+    <string name="ntf_personal_channel">Individual sound %1$s</string>
 </resources>

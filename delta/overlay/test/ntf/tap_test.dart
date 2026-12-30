@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:checks/checks.dart';
 import 'package:crypto/crypto.dart';
@@ -57,6 +58,27 @@ void main() {
       await native.changed.close();
     });
   }
+
+  test('channel click contract shared with native sound routing', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final port = eg.account(id: 4, realmUrl: Uri.parse('$realm:8443'), user: user1);
+    final accounts = [first, other, port];
+    final store = eg.globalStore(accounts: accounts);
+    addTearDown(store.dispose);
+    setManaged(accounts);
+    final fixture = File('android/app/src/test/resources/ntf-channel-clicks.tsv');
+    final lines = await fixture.readAsLines();
+    expect(lines, hasLength(36));
+    for (final (index, line) in lines.indexed) {
+      final [expected, origin, click] = line.split('\t');
+      final account = accounts.singleWhere((a) => a.realmUrl.origin == origin);
+      final result = await parseNtfTap(eventUrl(account, click), store);
+      final narrow = result?.narrow;
+      expect(narrow is TopicNarrow ? narrow.channelId : null,
+        expected == '-' ? null : int.parse(expected), reason: 'Fixture ${index + 1}');
+    }
+  });
 
   group('account-scoped NTF tap', () {
     late GlobalStore store;

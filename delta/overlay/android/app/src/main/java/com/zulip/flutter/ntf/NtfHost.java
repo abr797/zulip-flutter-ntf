@@ -77,6 +77,8 @@ public final class NtfHost implements AutoCloseable {
                 catch (Exception e) { failed = true; }
                 try { stale.addAll(deliveryStore.accountKeys()); }
                 catch (Exception e) { failed = true; }
+                try { stale.addAll(NtfPersonalSounds.accountKeys(context)); }
+                catch (Exception e) { failed = true; }
                 stale.removeAll(keep);
                 for (String key : stale) {
                     try { remove(key); }
@@ -121,6 +123,33 @@ public final class NtfHost implements AutoCloseable {
                     result.success(priority instanceof Integer
                         ? openSoundSettings(context, store, account, (Integer) priority) : "failed");
                     return;
+                case "personalSounds":
+                    result.success(personalSounds(context, store, account));
+                    return;
+                case "openPersonalSound":
+                    String origin = call.argument("origin");
+                    result.success(openPersonalSound(context, store, account,
+                        origin, positiveChannelId(call.argument("channelId"))));
+                    return;
+                case "testPersonalSound":
+                    result.success(testPersonalSound(context, store, account,
+                        positiveChannelId(call.argument("channelId"))));
+                    return;
+                case "disablePersonalSound":
+                    result.success(disablePersonalSound(context, store, account,
+                        positiveChannelId(call.argument("channelId"))));
+                    return;
+                case "retainPersonalSounds":
+                    List<?> accessible = call.argument("channelIds");
+                    if (accessible == null) throw new IllegalArgumentException();
+                    Set<Long> retained = new HashSet<>();
+                    for (Object value : accessible) retained.add(positiveChannelId(value));
+                    // This is a trusted model access update, not an enable action.
+                    // It may invalidate a rule while enrollment is temporarily revoked.
+                    if (!REMOVED.contains(account)) {
+                        NtfPersonalSounds.retain(context, account, retained);
+                    }
+                    break;
                 case "ordinaryAllowed":
                     if (REMOVED.contains(account)) { result.success(false); return; }
                     try {
@@ -282,6 +311,54 @@ public final class NtfHost implements AutoCloseable {
         }
     }
 
+    private static long positiveChannelId(Object value) {
+        if (!(value instanceof Integer) && !(value instanceof Long)) throw new IllegalArgumentException();
+        long id = ((Number) value).longValue();
+        if (id <= 0) throw new IllegalArgumentException();
+        return id;
+    }
+
+    /** Caller holds OPERATIONS; same durable ownership proof as ordinary settings. */
+    private static boolean managedForPersonalSounds(NtfSecureStore store, String account) throws Exception {
+        if (REMOVED.contains(account) || INVALIDATION_PENDING.contains(account)) return false;
+        String enrollment = store.read(account);
+        return enrollment != null && NtfEnrollmentRecord.isManaged(
+            JsonParser.parseString(enrollment).getAsJsonObject());
+    }
+
+    @Nullable static List<Map<String, Object>> personalSounds(
+            Context context, NtfSecureStore store, String account) throws Exception {
+        synchronized (OPERATIONS) {
+            return managedForPersonalSounds(store, account)
+                ? NtfPersonalSounds.snapshot(context, account) : null;
+        }
+    }
+
+    @NonNull static String openPersonalSound(Context context, NtfSecureStore store,
+            String account, String origin, long id) throws Exception {
+        synchronized (OPERATIONS) {
+            return managedForPersonalSounds(store, account)
+                ? NtfPersonalSounds.open(context, account, origin, id) : "unavailable";
+        }
+    }
+
+    @NonNull static String testPersonalSound(Context context, NtfSecureStore store,
+            String account, long id) throws Exception {
+        synchronized (OPERATIONS) {
+            return managedForPersonalSounds(store, account)
+                ? NtfPersonalSounds.test(context, account, id) : "unavailable";
+        }
+    }
+
+    static boolean disablePersonalSound(Context context, NtfSecureStore store,
+            String account, long id) throws Exception {
+        synchronized (OPERATIONS) {
+            if (!managedForPersonalSounds(store, account)) return false;
+            NtfPersonalSounds.disable(context, account, id);
+            return true;
+        }
+    }
+
     /** Keep the pinned bot identity and cooldown, but retire its subscription. */
     private void invalidate(String account) throws Exception {
         INVALIDATION_PENDING.add(account);
@@ -319,8 +396,11 @@ public final class NtfHost implements AutoCloseable {
         try {
             NtfNotifications.removeAccount(context, account);
         } finally {
-            try { deliveryStore.remove(account); }
-            finally { store.remove(account); }
+            try { NtfPersonalSounds.removeAccount(context, account); }
+            finally {
+                try { deliveryStore.remove(account); }
+                finally { store.remove(account); }
+            }
         }
         INVALIDATION_PENDING.remove(account);
     }
