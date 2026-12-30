@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:zulip/ntf/native.dart';
+import 'package:zulip/widgets/ntf_sound_settings.dart';
 import 'package:zulip/widgets/settings.dart';
 import 'package:zulip/widgets/page.dart';
 import 'package:zulip/widgets/store.dart';
@@ -83,19 +84,56 @@ void main() {
       ('High priority', 4), ('Maximum priority', 5),
     ]) {
       final row = find.text(label);
+      await tester.scrollUntilVisible(row, 100);
       await tester.ensureVisible(row);
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(opened.last, priority);
     }
     expect(opened, [1, 2, 3, 4, 5]);
-    expect(find.textContaining('Test notification'), findsOneWidget);
+    final testGuidance = find.textContaining('Test notification');
+    await tester.scrollUntilVisible(testGuidance, 100);
+    expect(testGuidance, findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Test notification'), findsOneWidget);
     await tick(tester);
     expect(opened, [1, 2, 3, 4, 5]);
   });
+
+  for (final (locale, title, labels, examples, caveat) in [
+    (const Locale('en'), 'Notification sound',
+      ['Minimum priority', 'Low priority', 'Default priority', 'High priority', 'Maximum priority'],
+      ['1 — No message types by default; assigned explicitly by the server.',
+        '2 — Ordinary channel messages.',
+        '3 — @all / @everyone mentions, group direct messages, test notifications.',
+        '4 — @user / @group mentions and one-to-one direct messages.',
+        '5 — Messages assigned priority 5 by the server, for example from a maximum-priority folder.'],
+      'The server administrator can change message-type priorities'),
+    (const Locale('ru'), 'Звук уведомлений',
+      ['Минимальный приоритет', 'Низкий приоритет', 'Обычный приоритет',
+        'Высокий приоритет', 'Максимальный приоритет'],
+      ['1 — Нет типов сообщений по умолчанию; назначается сервером явно.',
+        '2 — Обычные сообщения в каналах.',
+        '3 — Упоминания всех (@all / @everyone), групповые личные чаты, тестовые уведомления.',
+        '4 — Адресные упоминания (@user / @group) и личные чаты один на один.',
+        '5 — Сообщения, которым сервер назначил приоритет 5, например из папки с максимальным приоритетом.'],
+      'Администратор сервера может изменить приоритеты типов сообщений'),
+  ]) {
+    testWidgets('notification priority examples and server caveat in ${locale.languageCode}', (tester) async {
+      tester.binding.platformDispatcher.localesTestValue = [locale];
+      addTearDown(tester.binding.platformDispatcher.clearLocalesTestValue);
+      await tester.pumpWidget(TestZulipApp(child: NtfSoundSettingsPage(account: eg.selfAccount)));
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsOneWidget);
+      expect(find.textContaining(caveat), findsOneWidget);
+      for (var i = 0; i < examples.length; i++) {
+        final row = find.widgetWithText(ListTile, labels[i]);
+        await tester.scrollUntilVisible(row, 100);
+        expect(find.descendant(of: row, matching: find.text(examples[i])), findsOneWidget);
+      }
+    });
+  }
 
   testWidgets('sound settings fallback and launch failure give guidance without auto-retry', (tester) async {
     var response = 'app';
@@ -120,10 +158,13 @@ void main() {
       ('unexpectedCode', 'Could not open settings.'),
     ]) {
       response = code;
+      await tester.scrollUntilVisible(regular, 100);
       await tester.ensureVisible(regular);
       await tester.tap(regular);
       await tester.pumpAndSettle();
-      expect(find.textContaining(guidance), findsOneWidget);
+      final message = find.textContaining(guidance);
+      await tester.scrollUntilVisible(message, -100);
+      expect(message, findsOneWidget);
     }
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
@@ -150,10 +191,13 @@ void main() {
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Default priority'));
+    final regular = find.text('Default priority');
+    await tester.scrollUntilVisible(regular, 100);
+    await tester.tap(regular);
     await tester.pumpAndSettle();
     expect(calls, 1);
     final other = find.widgetWithText(ListTile, 'High priority');
+    await tester.scrollUntilVisible(other, 100);
     expect(tester.widget<ListTile>(other).onTap, isNull);
 
     testBinding.debugNtfNative = const NoNtfNative();

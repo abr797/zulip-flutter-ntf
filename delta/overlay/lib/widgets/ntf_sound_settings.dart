@@ -52,6 +52,21 @@ class _NtfSoundSettingsPageState extends State<NtfSoundSettingsPage> {
           'Высокий приоритет', 'Максимальный приоритет']
       : const ['Minimum priority', 'Low priority', 'Default priority',
           'High priority', 'Maximum priority'];
+    final descriptions = ru
+      ? const [
+          'Нет типов сообщений по умолчанию; назначается сервером явно.',
+          'Обычные сообщения в каналах.',
+          'Упоминания всех (@all / @everyone), групповые личные чаты, тестовые уведомления.',
+          'Адресные упоминания (@user / @group) и личные чаты один на один.',
+          'Сообщения, которым сервер назначил приоритет 5, например из папки с максимальным приоритетом.',
+        ]
+      : const [
+          'No message types by default; assigned explicitly by the server.',
+          'Ordinary channel messages.',
+          '@all / @everyone mentions, group direct messages, test notifications.',
+          '@user / @group mentions and one-to-one direct messages.',
+          'Messages assigned priority 5 by the server, for example from a maximum-priority folder.',
+        ];
     final result = switch (_result) {
       NtfSoundSettingsResult.channel => null,
       NtfSoundSettingsResult.app => ru
@@ -71,15 +86,20 @@ class _NtfSoundSettingsPageState extends State<NtfSoundSettingsPage> {
       appBar: AppBar(title: Text(ru ? 'Звук уведомлений' : 'Notification sound')),
       body: ListView(children: [
         Padding(padding: const EdgeInsets.all(16), child: Text(ru
-          ? 'Выберите приоритет сообщений. Звук и беззвучный режим задаются Android '
-            'для всего приложения; доступные параметры зависят от категории и устройства.'
-          : 'Choose a message priority. Android controls sound and silence for the entire app; '
-            'available options depend on the category and device.')),
+          ? 'Примеры соответствуют стандартным настройкам ntfy4zulip. '
+            'Администратор сервера может изменить приоритеты типов сообщений; '
+            'папка канала может повысить приоритет. Звук и важность задаются в Android '
+            'для всего приложения. По умолчанию приоритеты 1 и 2 беззвучны.'
+          : 'Examples follow the default ntfy4zulip configuration. '
+            'The server administrator can change message-type priorities; '
+            'a channel folder can raise priority. Android controls sound and importance '
+            'for the entire app. Priorities 1 and 2 are silent by default.')),
         if (result != null)
           Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(result)),
         for (var i = 0; i < labels.length; i++)
           ListTile(
             title: Text(labels[i]),
+            subtitle: Text('${i + 1} — ${descriptions[i]}'),
             trailing: const Icon(Icons.chevron_right),
             enabled: !_opening,
             onTap: _opening ? null : () => _open(i + 1)),
