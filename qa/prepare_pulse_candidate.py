@@ -15,6 +15,7 @@ import android_baseline as baseline
 from baseline_retry import run_lint
 from sequential_qa import copy_public_modules
 from warm_dependency import verify_seed
+from personal_sound_jvm import REQUIRED_PERSONAL_SOUND_TESTS, exact_personal_sound_suite
 
 def main():
     fork=baseline.fork
@@ -137,12 +138,15 @@ def main():
     fork.require({report.stem for report in suites} >= {
         'TEST-com.zulip.flutter.ntf.NtfStreamTest',
         'TEST-com.zulip.flutter.ntf.NtfEnrollmentRecordTest',
+        *REQUIRED_PERSONAL_SOUND_TESTS,
     }, 'Expected native JVM test suites missing')
     for report in suites:
         suite=ET.parse(report).getroot()
         fork.require(int(suite.attrib['tests'])>0
                      and all(int(suite.attrib[status])==0 for status in ('failures','errors','skipped')),
                      f'{report.stem} did not execute all JVM tests successfully')
+        fork.require(exact_personal_sound_suite(report.stem, suite),
+                     f'{report.stem} personal-sound JVM test identity/count mismatch')
         print(f"{report.stem}: {suite.attrib['tests']} JVM tests PASS",flush=True)
     # Separate test variant and disposable serial, no permanent signer.
     execute([gradle,':app:assembleDebug',':app:assembleDebugAndroidTest','-Ptarget-platform=android-x64'])

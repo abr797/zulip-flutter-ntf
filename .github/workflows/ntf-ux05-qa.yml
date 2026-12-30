@@ -1,0 +1,234 @@
+name: pulse NTF-UX-05 preflight QA only
+on:
+  push:
+    branches: ['qa/ntf-ux05-20261230']
+permissions:
+  contents: read
+concurrency:
+  group: park-ntf-isolated
+  cancel-in-progress: false
+
+jobs:
+  qa:
+    if: github.repository == 'abr797/zulip-flutter-ntf' && github.ref == 'refs/heads/qa/ntf-ux05-20261230'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      QA_EXPECTED_MAIN: 593fcb18c18e7764ecb340b293223740aa77658e
+      QA_EXPECTED_TREE: 00097bda6fa7e67707b388c8de49218477d4afab
+      QA_SCOPE_READY: 'true' # Owner admitted NTF-UX-05 QA; preflight only.
+      CI: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DART_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - name: Exact accepted source and reviewed QA harness
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$QA_SCOPE_READY" = true || { echo "NTF-UX-05 preflight is not admitted"; exit 1; }
+          git --version
+          python3 --version
+          df -h
+          git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
+          git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor e7b7ebfd678961d4538a9d7d108ae8a588f2f520 "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor ba20c01e3e3cd8002b7d3f4d5de9d845f598c07e "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor d762d0c9b217b80851d6cd2a6d180312206f367f "$GITHUB_SHA"
+          # Current origin/main KISS and NTF-UX-05 source completion, not only historical source.
+          bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
+          for test in test_native_instrumentation.py test_synthetic_smoke.py test_baseline_retry.py test_adb_root.py test_foreground_probe.py test_managed_selector.py test_sequential_qa.py test_warm_dependency.py test_foreground_timing_diagnostic.py test_park_ux_preflight.py test_ux_device.py test_ntf_ux05_preflight.py; do
+            python3 "$RUNNER_TEMP/ntf/qa/$test" -v
+          done
+          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" "$QA_EXPECTED_MAIN"
+          cd "$RUNNER_TEMP/main-exact"
+          test "$(git rev-parse HEAD)" = "$QA_EXPECTED_MAIN"
+          python3 scripts/roadmap_gate.py --kiss-cycle
+          python3 -m unittest discover -s tests -v
+          python3 -c 'import json,os; d=json.load(open("delta/manifest.json")); assert d["tree"] == os.environ["QA_EXPECTED_TREE"]'
+          git init "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" remote add origin https://github.com/zulip/zulip-flutter.git
+          git -C "$RUNNER_TEMP/upstream" fetch --no-tags --depth=1 origin 92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1
+          git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD^{tree})" = 19fe80ac5611bce5d62cf4cf499c81128d1a0e3a
+          python3 scripts/fork.py verify --source "$RUNNER_TEMP/upstream"
+          python3 scripts/fork.py load --source "$RUNNER_TEMP/upstream" --workspace "$RUNNER_TEMP/roundtrip"
+          test "$(git -C "$RUNNER_TEMP/roundtrip" rev-parse HEAD^{tree})" = "$QA_EXPECTED_TREE"
+          python3 scripts/fork.py save --workspace "$RUNNER_TEMP/roundtrip"
+          python3 scripts/fork.py verify --source "$RUNNER_TEMP/upstream"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'Exact pinned FORK load/save/verify PASS (unchanged delta)'
+          echo 'Historical public module cache reused: pinned Gradle/JDK/Flutter and dependency graph unchanged; no signing or application data cached.'
+      - name: Restore only public Gradle dependency cache
+        id: gradle-cache
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-modules
+          key: ntf-public-modules-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-flutter-a29b620b741a1f1a5a0e371c87a59d06f4984865
+      - name: Restore independent exact public dependency seed on full-cache miss
+        id: seed-cache
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-seed
+          key: ntf-public-seed-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-gradle9.5.0-robolectric-nativeruntime-dist-compat-1.0.16
+      - name: Actually resolve exact repeatedly throttled JAR before Android SDK or build
+        id: seed
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        timeout-minutes: 22
+        env:
+          QA_SEED_CACHE_HIT: ${{ steps.seed-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          # Never import a partial-prefix full or seed cache.
+          rm -rf -- "$RUNNER_TEMP/qa-public-gradle-modules"
+          rm -f -- "$RUNNER_TEMP/qa-public-gradle-cache-ready"
+          options=()
+          if [[ "$QA_SEED_CACHE_HIT" == true ]]; then
+            options+=(--restore)
+          else
+            rm -rf -- "$RUNNER_TEMP/qa-public-gradle-seed"
+          fi
+          # Clean upstream tracks the wrapper properties, but Flutter generates
+          # gradlew and its JAR later. Use the same exact official distribution.
+          grep -Fxq 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.0-all.zip' "$RUNNER_TEMP/upstream/android/gradle/wrapper/gradle-wrapper.properties"
+          distro="$RUNNER_TEMP/qa-gradle-9.5.0"
+          mkdir "$distro"
+          archive="$distro/gradle-9.5.0-all.zip"
+          if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --output "$archive" 'https://services.gradle.org/distributions/gradle-9.5.0-all.zip'; then
+            echo 'INFRA BLOCKED: pinned Gradle distribution unavailable; no Android build'
+            exit 2
+          fi
+          # Official release checksum: https://gradle.org/release-checksums/
+          printf '%s  %s\n' 'a3c4ba4aca8f0075688b9c5b18939fd28e8cb4357c227da5c1d9f38343791439' "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$distro"
+          test -x "$distro/gradle-9.5.0/bin/gradle"
+          python3 "$RUNNER_TEMP/ntf/qa/warm_dependency.py" "$distro/gradle-9.5.0/bin/gradle" "$JAVA_HOME_17_X64" "$RUNNER_TEMP/qa-dependency-warm" "$RUNNER_TEMP/qa-public-gradle-seed" "${options[@]}"
+      - name: Save independent exact dependency seed before Android setup
+        if: steps.seed.outcome == 'success' && steps.seed-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-seed
+          key: ntf-public-seed-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-gradle9.5.0-robolectric-nativeruntime-dist-compat-1.0.16
+      - name: Provision exact locked SDKs
+        id: setup
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euxo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$JAVA_HOME/bin/java" -version
+          git clone --filter=blob:none --single-branch -b main https://github.com/flutter/flutter "$RUNNER_TEMP/flutter"
+          git -C "$RUNNER_TEMP/flutter" fetch --filter=blob:none --tags origin
+          git -C "$RUNNER_TEMP/flutter" update-ref refs/remotes/origin/master refs/remotes/origin/main
+          git -C "$RUNNER_TEMP/flutter" checkout --detach a29b620b741a1f1a5a0e371c87a59d06f4984865
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = a29b620b741a1f1a5a0e371c87a59d06f4984865
+          # Bootstrap the Flutter tool once before the runner parses --version --machine.
+          # SDK tool snapshot/cache are ignored; app pub cache remains isolated by the runner.
+          mkdir -p "$RUNNER_TEMP/flutter-bootstrap-home"
+          export HOME="$RUNNER_TEMP/flutter-bootstrap-home"
+          export PUB_CACHE="$HOME/pub-cache"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          "$RUNNER_TEMP/flutter/bin/flutter" --version --machine > "$RUNNER_TEMP/flutter-version.json"
+          python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["frameworkRevision"]=="a29b620b741a1f1a5a0e371c87a59d06f4984865"; print(v)' "$RUNNER_TEMP/flutter-version.json"
+          test -z "$(git -C "$RUNNER_TEMP/flutter" status --porcelain --untracked-files=all)"
+          # GitHub's image may not put the installed command-line tools on PATH.
+          sdkbin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if ! test -x "$sdkbin/sdkmanager"; then
+            sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+            test -n "$sdkmanager_path"
+            sdkbin="$(dirname "$sdkmanager_path")"
+          fi
+          test -x "$sdkbin/sdkmanager" && test -x "$sdkbin/avdmanager"
+          echo "$sdkbin" >> "$GITHUB_PATH"
+          export PATH="$sdkbin:$PATH"
+          # The Owner previously authorized Android SDK licences. Runner is disposable.
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1' 'emulator' 'system-images;android-33;default;x86_64'
+          df -h
+      - name: Exact bridge test checkout and isolated dependency environment
+        id: bridge
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
+          git init "$RUNNER_TEMP/bridge"
+          git -C "$RUNNER_TEMP/bridge" remote add origin https://github.com/abr797/ntfy4zulip.git
+          git -C "$RUNNER_TEMP/bridge" fetch --no-tags --depth=1 origin 25fe40cf515d351ab1a03bdba50843450e91238d
+          git -C "$RUNNER_TEMP/bridge" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = 25fe40cf515d351ab1a03bdba50843450e91238d
+          git -C "$RUNNER_TEMP/bridge" rev-parse HEAD^{tree}
+          test -z "$(git -C "$RUNNER_TEMP/bridge" status --porcelain --untracked-files=all)"
+          python3 -m venv "$RUNNER_TEMP/bridge-venv"
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m pip install "$RUNNER_TEMP/bridge"
+          cd "$RUNNER_TEMP/bridge"
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m unittest discover -s tests -v
+      - name: Fresh exact Flutter/native gates and synthetic wire
+        id: preflight
+        shell: bash
+        timeout-minutes: 125
+        env:
+          QA_PUBLIC_GRADLE_CACHE_HIT: ${{ steps.gradle-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          export QA_EXACT_ROOT="$RUNNER_TEMP/main-exact" QA_UPSTREAM="$RUNNER_TEMP/upstream" QA_FLUTTER_SDK="$RUNNER_TEMP/flutter"
+          export QA_RUN_DIR="$QA_EXACT_ROOT/.workspace/runner-qa" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python"
+          export QA_PUBLIC_GRADLE_CACHE_DIR="$RUNNER_TEMP/qa-public-gradle-modules" QA_PUBLIC_GRADLE_SEED_DIR="$RUNNER_TEMP/qa-public-gradle-seed"
+          python3 "$RUNNER_TEMP/ntf/qa/prepare_pulse_candidate.py"
+      - name: Report all release lint errors if fresh gates fail
+        if: ${{ failure() && steps.preflight.outcome == 'failure' }}
+        shell: bash
+        run: |
+          python3 - <<'PY_LINT'
+          import json, os
+          from pathlib import Path
+          report = Path(os.environ["RUNNER_TEMP"]) / "main-exact/.workspace/runner-qa/zulip/build/app/reports/lint-results-release.sarif"
+          if not report.is_file():
+              print("Release lint SARIF unavailable; see fresh gate log")
+          else:
+              for run in json.loads(report.read_text()).get("runs", []):
+                  for result in run.get("results", []):
+                      if result.get("level") != "error":
+                          continue
+                      for location in result.get("locations", []):
+                          physical = location.get("physicalLocation", {})
+                          uri = physical.get("artifactLocation", {}).get("uri", "")
+                          line = physical.get("region", {}).get("startLine", "?")
+                          print(f"Lint error {result.get('ruleId', '?')}: {Path(uri).name}:{line}")
+          PY_LINT
+      - name: Check public cache ready independently of APK and device
+        id: cache-ready
+        if: ${{ !cancelled() && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/qa-public-gradle-cache-ready" && -d "$RUNNER_TEMP/qa-public-gradle-modules/files-2.1" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save public Gradle dependencies after preflight
+        if: ${{ !cancelled() && steps.cache-ready.outputs.ready == 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-modules
+          key: ntf-public-modules-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-flutter-a29b620b741a1f1a5a0e371c87a59d06f4984865
+      - name: Record actual preflight outcome (not full device acceptance)
+        if: ${{ !cancelled() }}
+        env:
+          QA_PREFLIGHT_OUTCOME: ${{ steps.preflight.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "NTF-UX-05 source $QA_EXPECTED_MAIN; derived tree $QA_EXPECTED_TREE; QA harness $GITHUB_SHA; preflight $QA_PREFLIGHT_OUTCOME." >> "$GITHUB_STEP_SUMMARY"
+          echo "Signed candidate, full SystemUI/device sound and DND, restart/upgrade: NOT RUN. No permanent signing, upload or publication in this stage." >> "$GITHUB_STEP_SUMMARY"
+          test "$QA_PREFLIGHT_OUTCOME" = success

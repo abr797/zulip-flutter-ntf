@@ -12,6 +12,8 @@ from clipboard_probe import PACKAGE, probe_action
 
 APP='io.github.abr797.pulse'
 CLASSES={
+    'com.zulip.flutter.ntf.NtfPersonalSoundsTest': (
+        'explicitSettingsRouteRealMessagesAndPreserveAccountIsolation',),
     'com.zulip.flutter.ntf.NtfForegroundTest': (
         'foregroundNoticeTitleUsesPulseBrandInEnglishAndRussian','foregroundNoticeAndLastAccountRemoval'),
     'com.zulip.flutter.ntf.NtfNotificationTest': ('liveSyntheticMessageIsShownByZulip',),
@@ -175,7 +177,7 @@ def main():
                 finally:
                     output=''
             if failed: raise RuntimeError('Native diagnostic confirmed non-PASS classes: '+', '.join(failed))
-            print('Native instrumentation 13/13 PASS',flush=True)
+            print('Native instrumentation 14/14 PASS',flush=True)
         finally:
             try:
                 for name in (PACKAGE,APP+'.test',APP):

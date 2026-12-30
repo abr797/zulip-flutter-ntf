@@ -30,14 +30,16 @@ class NativeInstrumentationTest(unittest.TestCase):
         self.assertIn("probe_action(adb,'self-test')",runner)
         self.assertIn("adb('uninstall',PACKAGE)",runner)
         self.assertIn("for name in (PACKAGE,APP+'.test',APP)",runner)
-        self.assertIn("Native instrumentation 13/13 PASS",runner)
+        self.assertIn("Native instrumentation 14/14 PASS",runner)
         self.assertLess(runner.index("probe_action(adb,'self-test')"),runner.index("adb('install',debug)"))
         self.assertIn("for cls,methods in CLASSES.items():",runner)
         self.assertIn("adb('install',args.run/'clipboard-probe.apk')",(Path(__file__).parent/'sequential_qa.py').read_text())
 
     def test_exact_existing_test_count(self):
-        self.assertEqual(len(CLASSES),5)
-        self.assertEqual(sum(map(len,CLASSES.values())),13)
+        self.assertEqual(len(CLASSES),6)
+        self.assertEqual(sum(map(len,CLASSES.values())),14)
+        self.assertEqual(CLASSES['com.zulip.flutter.ntf.NtfPersonalSoundsTest'],
+                         ('explicitSettingsRouteRealMessagesAndPreserveAccountIsolation',))
 
 
 if __name__=='__main__': unittest.main()
