@@ -1,6 +1,7 @@
 """PRODUCT-02 black-box Android UI actions, on the one disposable signed APK."""
 import re
 import time
+from clipboard_probe import matches_report, probe_action, stream_nodes
 
 APP='io.github.abr797.pulse'
 SYSTEM='com.android.systemui'
@@ -31,7 +32,7 @@ def exact_notice_row(nodes,title,body):
 
 def exact_report(value,forbidden):
     """Report schema and allowed values are independent expected UI contract."""
-    lines=value.strip().splitlines()
+    lines=value.split('\n')
     flags=r'(?:Yes|No|Unknown)'
     category=r'(?:Enabled|Blocked|Not yet created|Unknown)'
     stamp=r'(?:Unknown|\d{4}-\d{2}-\d{2}T[0-9:.]+Z)'
@@ -48,8 +49,8 @@ def exact_report(value,forbidden):
             and not any(secret and secret in value for secret in forbidden))
 
 
-def message_channel_states(report):
-    """Read live pulse-owned preference records; absent is not unknown."""
+def package_channel_rows(report):
+    """Scope channel records to the unique live pulse package."""
     section=re.search(r'(?ms)^ *PackagePreferences:[ \t]*\n(.*?)^ *Restored without uid:',report)
     if not section: raise RuntimeError('Live OS package preference section not observed')
     data=section[1]
@@ -59,9 +60,44 @@ def message_channel_states(report):
         raise RuntimeError('Unique live pulse OS package preference record not observed')
     index=matches[0]
     block=data[headers[index].end():headers[index+1].start() if index+1<len(headers) else len(data)]
+    return [line.strip() for line in block.splitlines() if line.strip().startswith('NotificationChannel{')]
+
+
+def channel_preferences(report):
+    result={}
+    for line in package_channel_rows(report):
+        identity=re.match(r"NotificationChannel\{mId='([^']+)'",line)
+        sound=re.findall(r"\bmSound=([^,}]+)",line)
+        importance=re.findall(r"\bmImportance=([0-5])(?=[,}])",line)
+        bypass=re.findall(r"\bmBypassDnd=(true|false)(?=[,}])",line)
+        if not identity or len(sound)!=1 or len(importance)!=1 or len(bypass)!=1:
+            raise RuntimeError('Unparseable OS channel preferences')
+        if identity[1] in result: raise RuntimeError('Duplicate OS channel identity')
+        result[identity[1]]=(sound[0],int(importance[0]),bypass[0],line)
+    if not result: raise RuntimeError('No live OS channel preferences')
+    return result
+
+
+def sound_transition(before,after):
+    key='ntf-message-3'
+    if set(before)!=set(after) or key not in before: return False
+    if any(before[k]!=after[k] for k in before if k!=key): return False
+    old,new=before[key],after[key]
+    if old[0] in ('null',"'null'") or new[0] not in ('null',"'null'") or old[1:3]!=new[1:3] or new[2]!='false':
+        return False
+    lock=lambda line: re.search(r'\bmUserLockedFields=([0-9a-fA-F]+)(?=[,}])',line)
+    old_lock,new_lock=lock(old[3]),lock(new[3])
+    if not old_lock or not new_lock or int(new_lock[1],16)!=(int(old_lock[1],16)|0x20): return False
+    def stable(line):
+        return re.sub(r"\bm(?:Sound|UserLockedFields)=[^,}]+",'',line)
+    return stable(old[3])==stable(new[3])
+
+
+def message_channel_states(report):
+    """Read live pulse-owned preference records; absent is not unknown."""
     states=dict.fromkeys(range(1,6))
     observed=set()
-    for line in block.splitlines():
+    for line in package_channel_rows(report):
         if not re.match(r"^ *NotificationChannel\{mId='ntf-message-",line): continue
         identity=re.match(r"^ *NotificationChannel\{mId='ntf-message-([1-5])'",line)
         importance=re.findall(r'\bmImportance=([0-5])(?=[,}])',line)
@@ -89,6 +125,7 @@ class DeviceUx:
     def __init__(self,g,control,chooser,accounts,wait_state,notice_record,pending_intent):
         self.adb=g['adb']; self.nodes=g['nodes']; self.label=g['label']; self.tap=g['tap']
         self.ui_dump_status=lambda:g.get('last_dump_status','unavailable')
+        self.private_nodes=lambda:stream_nodes(self.adb)
         self.control=control; self.chooser=chooser; self.accounts=accounts
         self.wait_state=wait_state; self.notice_record=notice_record; self.pending_intent=pending_intent; self.activity=g['APP']
         sizes=re.findall(r'(?m)^\s*(?:Physical|Override) size:\s*(\d+)x(\d+)\s*$',self.adb('shell','wm','size'))
@@ -341,21 +378,6 @@ class DeviceUx:
         except RuntimeError:
             print('Channels result locator diagnostic:',diagnostic,flush=True)
             raise
-
-    def paste_report(self,copied,forbidden):
-        # Use the same user-visible Flutter selection toolbar as a finger tap,
-        # not KEYCODE_PASTE (unsupported by the pinned editing shortcuts).
-        # The single-line search input deletes LF, rather than replacing it
-        # with spaces; compare all remaining characters, not partial matches.
-        expected=copied.replace('\n','')
-        if not expected or any(secret and secret in expected for secret in forbidden):
-            raise RuntimeError('Unsafe local report paste expected value')
-        self.tap(self.input_field('Find channels and topics',expected_value=''))
-        a,b,c,d=self.bounds(self.input_field('Find channels and topics',focused=True))
-        x,y=str((a+c)//2),str((b+d)//2)
-        self.adb('shell','input','swipe',x,y,x,y,'750')
-        self.click('Paste',clickable=True)
-        self.input_field('Find channels and topics',expected_value=expected)
 
     def open_channels(self):
         self.home_tab('Channels')
@@ -648,12 +670,63 @@ class DeviceUx:
             raise RuntimeError('App notification permission not granted after category action')
         print('Observed user-selected default category blocked, all other category states and app permission preserved',flush=True)
 
+    def preferences(self):
+        return channel_preferences(self.adb('shell','dumpsys','notification','--noredact'))
+
+    def granted(self):
+        return bool(re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=true',self.adb('shell','dumpsys','package',APP)))
+
+    def zen(self):
+        return self.adb('shell','settings','get','global','zen_mode').strip()
+
+    def select_default_silence(self):
+        before=self.preferences()
+        zen=self.zen()
+        if not self.granted() or zen!='0': raise RuntimeError('Expected permission and normal DND state')
+        self.default_category_switch()
+        self.click('Sound',package='com.android.settings')
+        packages={'com.android.settings','com.android.providers.media','com.android.providers.media.module',
+                  'com.android.soundpicker','com.google.android.soundpicker'}
+        def selector():
+            focused=self.focused_component()
+            picker=focused.split('/',1)[0] if focused else None
+            if picker not in packages: return None
+            matches=self.candidates('None',package=picker)
+            return (picker,matches[0]) if len(matches)==1 and matches[0].get('enabled')=='true' else None
+        picker,none=wait_until(selector,'focused native sound selector, unique None')
+        self.tap(none)
+        self.click('OK',package=picker,seconds=15)
+        after=wait_until(lambda: (prefs if sound_transition(before,prefs:=self.preferences()) else None),
+                         'actual p3 sound selection without unrelated settings change')
+        if not self.granted() or self.zen()!=zen: raise RuntimeError('Permission or DND changed')
+        print('Actual isolated native choice changed default message channel sound to silence',flush=True)
+        return after
+
+    def check_dnd(self):
+        if self.zen()!='0' or not self.granted(): raise RuntimeError('Normal DND and permission prerequisite missing')
+        before=self.preferences()
+        if before['ntf-message-3'][2]!='false': raise RuntimeError('Unexpected DND bypass')
+        try:
+            self.adb('shell','cmd','notification','set_dnd','none')
+            wait_until(lambda:self.zen()=='2','actual total-silence DND enabled')
+            event=self.real_notice(3,3)
+            def intercepted():
+                records=re.split(r'(?m)^\s*NotificationRecord\(',self.adb('shell','dumpsys','notification','--noredact'))
+                matches=[record for record in records[1:] if event in record and APP in record]
+                return len(matches)==1 and bool(re.search(r'\b(?:mIntercept|intercept|intercepted)=true\b',matches[0]))
+            wait_until(intercepted,'actual fresh message intercepted by OS DND')
+            print('Observed OS DND interception (not physical audio)',flush=True)
+        finally:
+            self.adb('shell','cmd','notification','set_dnd','off')
+            wait_until(lambda:self.zen()=='0','original DND restored')
+            if self.preferences()!=before or not self.granted(): raise RuntimeError('DND changed channel or permission preferences')
+
     def copy_diagnostic_report(self,forbidden):
         def read_report():
-            nodes=[n for n in self.nodes() if n.get('package')==APP]
+            nodes=[n for n in self.private_nodes() if n.get('package')==APP]
             if any('Could not copy report' in self.label(n) for n in nodes):
                 raise RuntimeError('UI reported diagnostic copy failure')
-            values={value.strip() for n in nodes for field in ('text','content-desc')
+            values={value for n in nodes for field in ('text','content-desc')
                     if exact_report(value:=n.get(field,''),forbidden)}
             buttons=[n for n in nodes if self.label(n)=='Copy report' and self.bounds(n)
                      and n.get('clickable')=='true']
@@ -668,14 +741,10 @@ class DeviceUx:
         # snapshot. The mandatory proof is the complete actual clipboard paste
         # below; a visible explicit failure still fails immediately.
         print('Copy confirmation visible in refreshed snapshot:',confirmed,flush=True)
-        self.back(); self.back()
-        # Paste only into the local name search; never send a report.
-        self.open_channels()
-        self.paste_report(copied,forbidden)
-        print('Observed complete projected clipboard report in local search',flush=True)
-        self.click('Clear',clickable=True)
-        self.input_field('Find channels and topics',expected_value='')
-        self.hide_keyboard()
+        digest=probe_action(self.adb,'paste')
+        if not matches_report(copied,digest):
+            raise RuntimeError('Native paste did not exactly match the refreshed allowlisted report')
+        print('Observed complete native multiline clipboard paste and cleanup',flush=True)
 
     def check_denied_permission_ui(self):
         # The pinned upstream requests permission at every process start.
@@ -723,10 +792,10 @@ class DeviceUx:
             user_flags={'USER_SET','USER_FIXED'}
             if flags&user_flags!=initial_flags&user_flags: raise RuntimeError('Initial notification permission flags not restored')
 
-    def notifications(self):
+    def notification_status(self):
         self.settings()
         self.contains('Connected')
-        before=self.control('/stats')
+        if not self.granted(): raise RuntimeError('Notification permission not granted')
         if self.control('/stream-control',{'user':102,'pause':True})!={'ok':True}: raise RuntimeError('Stream pause failed')
         try:
             self.wait_state(lambda s:s['active']['102']==0,'selected managed account disconnected')
@@ -735,6 +804,9 @@ class DeviceUx:
             if self.control('/stream-control',{'user':102,'pause':False})!={'ok':True}: raise RuntimeError('Stream resume failed')
         self.wait_state(lambda s:s['active']['102']>=1,'selected managed account connected')
         self.contains('Connected')
+
+    def local_test(self):
+        before=self.control('/stats')
         initial=self.test_keys()
         self.click('Test notification',clickable=True)
         self.contains('Request sent to Android.')
@@ -749,65 +821,95 @@ class DeviceUx:
         after=self.control('/stats')
         if after['publishes']!=before['publishes'] or after['post_attempts']!=before['post_attempts']:
             raise RuntimeError('Local test made a bridge publish or enrollment request')
-        # Actual bridge events prove that local test uses the same default
-        # channel and establish nonempty redaction canaries.
-        def real_notice(kind,priority,expected=True):
-            result=self.control('/publish',{'user':102,'kind':kind})
-            if result['sent']!=1 or result['failed']!=0: raise RuntimeError('Actual bridge publication failed')
-            event=result['event_id']
-            def keys():
-                return [k for k in self.adb('shell','cmd','notification','list').splitlines() if APP in k and event in k]
-            if expected:
-                wait_until(keys,'actual fresh message notification')
-                self.notice_record(event,priority)
-            else:
-                for _ in range(10):
-                    if keys(): raise RuntimeError('Blocked channel displayed actual message notification')
-                    time.sleep(1)
-            return event
-        real_notice(3,3)
-        real_notice(1,2)
+
+    def real_notice(self,kind,priority,expected=True):
+        result=self.control('/publish',{'user':102,'kind':kind})
+        if result['sent']!=1 or result['failed']!=0: raise RuntimeError('Actual bridge publication failed')
+        event=result['event_id']
+        def keys():
+            return [k for k in self.adb('shell','cmd','notification','list').splitlines() if APP in k and event in k]
+        if expected:
+            wait_until(keys,'actual fresh message notification')
+            self.notice_record(event,priority)
+        else:
+            for _ in range(10):
+                if keys(): raise RuntimeError('Blocked channel displayed actual message notification')
+                time.sleep(1)
+        return event
+
+    def notification_local_test(self):
+        self.settings()
+        self.local_test()
+        self.real_notice(3,3)
+        self.real_notice(1,2)
         states=self.category_states()
         if states[3]!=3 or states[2]!=2: raise RuntimeError('Default/low OS channel importance not observed')
-        # Opening SystemUI may reset the route-local last-test state.
-        # Submit again on the current foreground route immediately before
-        # reading the report, rather than expecting an obsolete session value.
-        self.click('Test notification',clickable=True)
-        self.contains('Request sent to Android.')
-        self.click('Diagnostics',clickable=True)
-        audit=self.control('/audit')
-        forbidden=[*audit['topics'],*audit['endpoints'],*audit['credentials'],*audit['clicks'],
-                   *audit['previews'],*[a['login']['email'] for a in self.accounts]]
-        if not audit['clicks'] or not audit['previews']: raise RuntimeError('Diagnostic redaction canaries missing')
-        self.copy_diagnostic_report(forbidden)
-        self.settings()
-        self.click('Notification sound',clickable=True)
-        for label in ('Minimum priority','Low priority','Default priority','High priority','Maximum priority'):
-            self.node(label)
-        original=self.category_states()
-        if original[3]!=3 or original[2]!=2: raise RuntimeError('Expected category states before user action missing')
-        self.click('Default priority',clickable=True)
-        self.disable_default_category(original)
-        # Some system panels close automatically after the toggle; navigate
-        # back only from the actual foreground OS settings activity.
+
+    def notification_clipboard(self):
+        try:
+            probe_action(self.adb,'seed')
+            self.adb('shell','am','start','-W','-n',self.activity)
+            self.node('Inbox',bottom=True,seconds=90)
+            self.notification_local_test()
+            self.click('Test notification',clickable=True)
+            self.contains('Request sent to Android.')
+            audit=self.control('/audit')
+            groups=[audit[k] for k in ('topics','endpoints','credentials','clicks','previews')]
+            groups.append([a['login']['email'] for a in self.accounts])
+            if any(not group or not all(isinstance(x,str) and x for x in group) for group in groups):
+                raise RuntimeError('Diagnostic redaction canaries missing')
+            self.click('Diagnostics',clickable=True)
+            self.copy_diagnostic_report([x for group in groups for x in group])
+        finally:
+            probe_action(self.adb,'clear')
+
+    def back_from_category(self):
         focused=wait_until(self.focused_component,'known foreground window after category change')
         if focused.startswith('com.android.settings/'): self.back()
         elif not focused.startswith(APP+'/'): raise RuntimeError('Unexpected foreground after category change')
         self.node('Default priority',clickable=True)
         self.back()
         self.node('Test notification',clickable=True)
+
+    def notification_category(self):
+        self.settings()
+        self.real_notice(3,3)
+        self.real_notice(1,2)
+        self.check_dnd()
+        self.click('Notification sound',clickable=True)
+        for label in ('Minimum priority','Low priority','Default priority','High priority','Maximum priority'):
+            self.node(label)
+        self.click('Default priority',clickable=True)
+        silent=self.select_default_silence()
+        self.back_from_category()
+        self.local_test()
+        self.real_notice(3,3)
+        self.real_notice(1,2)
+        self.restart()
+        self.settings()
+        if self.preferences()!=silent or not self.granted() or self.zen()!='0':
+            raise RuntimeError('User sound preference not retained after restart')
+        self.click('Notification sound',clickable=True)
+        self.click('Default priority',clickable=True)
+        original=self.category_states()
+        self.disable_default_category(original)
+        self.back_from_category()
         old=self.test_keys()
         self.click('Test notification',clickable=True)
         self.contains('Enable the default pulse message category in Android settings.')
         if self.test_keys()-old: raise RuntimeError('Blocked category generated a new test notification')
-        blocked=real_notice(3,3,expected=False)
-        real_notice(1,2)
+        blocked=self.real_notice(3,3,expected=False)
+        self.real_notice(1,2)
         if any(APP in key and blocked in key for key in self.adb('shell','cmd','notification','list').splitlines()):
             raise RuntimeError('Blocked message resurfaced after unrelated priority delivery')
         self.restart()
         self.settings()
         if self.category_states()!={**original,3:0}: raise RuntimeError('Category choice not retained after restart')
+        final=self.preferences()
+        if any(final.get(k)!=v for k,v in silent.items() if k!='ntf-message-3') or set(final)!=set(silent) or final['ntf-message-3'][0] not in ('null',"'null'") or final['ntf-message-3'][1:3]!=(0,'false') or self.zen()!='0' or not self.granted():
+            raise RuntimeError('Unrelated OS preference changed after block')
         self.click('Test notification',clickable=True)
         self.contains('Enable the default pulse message category in Android settings.')
+
+    def notification_denied_permission(self):
         self.check_denied_permission_ui()
-        print('NTF-UX-01 state, 02 actual local notice and blocked category, 03 safe report/copy, 04 Android category launch PASS',flush=True)

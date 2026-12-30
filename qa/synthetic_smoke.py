@@ -170,6 +170,8 @@ def nodes():
     except (subprocess.SubprocessError, ET.ParseError) as error:
         last_dump_status = type(error).__name__
         return []
+    finally:
+        adb("shell", "rm", "-f", "/sdcard/ntf-qa.xml", timeout=5)
 
 
 def label(node):

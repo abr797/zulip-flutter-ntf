@@ -2,7 +2,9 @@
 # Disposable API33 AOSP emulator only. ADB can close the transport when adbd restarts.
 set -euo pipefail
 serial="$1"
-[[ "$serial" == emulator-5560 ]]
+[[ "$serial" == emulator-5560 || "$serial" == emulator-5558 ]]
+[[ "$(timeout 15 adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+[[ "$(timeout 15 adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" == 33 ]]
 for attempt in 1 2 3; do
   if ! timeout 30 adb -s "$serial" wait-for-device; then
     echo "ADB root attempt $attempt/3: device transport not ready" >&2

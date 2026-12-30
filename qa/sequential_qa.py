@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+from clipboard_probe import PACKAGE as PROBE, probe_action
 import re
 import shutil
 import signal
@@ -26,11 +27,23 @@ DEFAULT_SUITES = (*UX_SUITES, 'reinstall','positive-channel','positive-dm','posi
                   'logout','recovery','permission','dedup','audit','cold-fcm',
                   'negative-wrong-account','negative-deleted','negative-inaccessible')
 DEFAULT_REQUIREMENTS = {}
-# Admitted repeat only: #31 proved the other three UX cases again.
-# Defer them until the unresolved notification case passes; all 21 are
-# still required fresh, and all four UX gate the remaining regressions.
-UX_FIRST_REQUIREMENTS = {name: UX_SUITES if name not in UX_SUITES else ('ux-notifications',)
-                         for name in DEFAULT_SUITES if name!='ux-notifications'}
+# Physical execution units for the one logical notification suite. None of
+# these results authorizes skipping any of the other 20 logical suites.
+NOTIFICATION_CASES = tuple('ux-notifications-'+name for name in
+                           ('status','local-test','clipboard','category','denied-permission'))
+EXECUTION_SUITES = tuple(n for n in ALL_SUITES if n!='ux-notifications') + NOTIFICATION_CASES
+
+
+def expand_suites(suites):
+    return tuple(case for name in suites for case in
+                 (NOTIFICATION_CASES if name=='ux-notifications' else (name,)))
+
+
+def notification_result(results):
+    statuses=[results.get(case,'NOT RUN') for case in NOTIFICATION_CASES]
+    return next((status for status in ('FAIL','BLOCKED','NOT RUN') if status in statuses),'PASS')
+
+
 APP = 'io.github.abr797.pulse'
 INITIAL_CHOOSER_BLOCKED = 4
 
@@ -57,13 +70,15 @@ def copy_public_modules(source, target):
 def run_suites(suites, setup, execute, cleanup, can_start=lambda name:True, requirements=None):
     results={}
     safe=True
-    chooser_blocked=False
+    chooser_blocked=set()
     for name in suites:
         status='NOT RUN'
         unmet=[gate for gate in (requirements or {}).get(name,()) if results.get(gate)!='PASS']
         if unmet:
             print(f'QA {name} confirmation deferred until targeted diagnostics PASS: '+', '.join(unmet),flush=True)
-        if chooser_blocked:
+        started=time.monotonic()
+        chooser_scope='predecessor' if name=='reinstall' else 'candidate'
+        if chooser_scope in chooser_blocked:
             status='BLOCKED'
             print(f'QA {name}: common initial account chooser blocked in earlier suite',flush=True)
         elif not unmet and safe and can_start(name):
@@ -77,7 +92,7 @@ def run_suites(suites, setup, execute, cleanup, can_start=lambda name:True, requ
                     code=execute(name)
                     status='PASS' if code==0 else 'BLOCKED' if code in (3,INITIAL_CHOOSER_BLOCKED) else 'FAIL'
                     if code==INITIAL_CHOOSER_BLOCKED:
-                        chooser_blocked=True
+                        chooser_blocked.add(chooser_scope)
                     print(f'QA {name} case exit={code}',flush=True)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     status='BLOCKED'
@@ -92,7 +107,7 @@ def run_suites(suites, setup, execute, cleanup, can_start=lambda name:True, requ
                     safe=False
                     print(f'QA {name} cleanup not confirmed: {type(error).__name__}',flush=True)
         results[name]=status
-        print(f'QA RESULT {name}: {status}',flush=True)
+        print(f'QA RESULT {name}: {status}; elapsed={int(time.monotonic()-started)}s',flush=True)
     return results
 
 
@@ -103,18 +118,15 @@ def main():
     parser.add_argument('bridge_python',type=Path)
     parser.add_argument('serial')
     parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
-    parser.add_argument('--require-ux-first',action='store_true',
-                        help='On admitted retry, check notifications first, then all UX before regressions')
     parser.add_argument('--budget-seconds',type=int,default=4800)
     args=parser.parse_args()
     selected=args.suites or DEFAULT_SUITES
-    if args.require_ux_first and args.suites is not None:
-        parser.error('UX-first gate requires the full default matrix')
-    requirements=UX_FIRST_REQUIREMENTS if args.require_ux_first else DEFAULT_REQUIREMENTS if args.suites is None else {}
+    execution=expand_suites(selected)
     if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
     apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
     expected=(args.run/'configured-apk.sha256').read_text().strip()
+    predecessor_digest='d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d'
     fixture=args.run/'managed-fixture.json'
     tls=args.run/'synthetic-tls'
     server=None
@@ -138,6 +150,20 @@ def main():
     def present():
         return 'package:'+APP in adb('shell','pm','list','packages',APP,capture=True).splitlines()
 
+    def installed_digest(*allowed):
+        paths=adb('shell','pm','path',APP,capture=True).splitlines()
+        if len(paths)!=1 or not paths[0].startswith('package:'):
+            raise RuntimeError('Single exact installed app APK not observed')
+        if adb('shell','sha256sum',paths[0].removeprefix('package:'),capture=True).split()[0] not in allowed:
+            raise RuntimeError('Installed app bytes differ from verified APK')
+
+    def require_normal_dnd():
+        if adb('shell','settings','get','global','zen_mode',capture=True)!='0':
+            raise RuntimeError('Expected normal isolated device DND state')
+
+    def probe_present():
+        return 'package:'+PROBE in adb('shell','pm','list','packages',PROBE,capture=True).splitlines()
+
     def exact_digest():
         with apk.open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()!=expected:
@@ -147,11 +173,13 @@ def main():
         raise RuntimeError('Not the expected disposable API33 emulator')
     if present(): raise RuntimeError('Unexpected pre-existing application in fresh emulator')
     exact_digest()
+    require_normal_dnd()
 
     def setup(name):
         nonlocal server,log
         exact_digest()
-        if present(): raise RuntimeError('Previous app state not removed')
+        require_normal_dnd()
+        if present() or probe_present(): raise RuntimeError('Previous app or probe state not removed')
         path=args.run/f'managed-server-{name}.log'
         log=path.open('w')
         server=subprocess.Popen([str(args.bridge_python),str(args.qa/'managed_server.py'),str(fixture),
@@ -167,26 +195,46 @@ def main():
         predecessor=args.run/'pulse-v30.0.275-1.apk'
         if name=='reinstall':
             with predecessor.open('rb') as f:
-                if hashlib.file_digest(f,'sha256').hexdigest()!='d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d':
+                if hashlib.file_digest(f,'sha256').hexdigest()!=predecessor_digest:
                     raise RuntimeError('Published predecessor digest mismatch')
         adb('install',predecessor if name=='reinstall' else apk)
         if not present(): raise RuntimeError('Exact app installation not observed')
+        installed_digest(predecessor_digest if name=='reinstall' else expected)
+        if name=='ux-notifications-clipboard':
+            adb('install',args.run/'clipboard-probe.apk')
+            if not probe_present(): raise RuntimeError('Native test recipient not installed')
         if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile',capture=True).splitlines():
             raise RuntimeError('Official upstream app not co-installed')
         print(f'QA {name}: fresh case-specific APK install and synthetic server ready',flush=True)
 
     def execute(name):
-        return subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
+        result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
                                str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
-                              timeout=1200 if name in UX_SUITES else 600).returncode
+                              timeout=1200 if name in UX_SUITES or name=='ux-notifications-category' else 600)
+        if result.returncode==0: installed_digest(expected)
+        return result.returncode
 
     def cleanup(name):
         nonlocal server,log
         try:
-            if present():
-                adb('uninstall',APP)
-            if present(): raise RuntimeError('Application removal not observed')
-            exact_digest()
+            try:
+                if probe_present():
+                    try: probe_action(lambda *a,timeout=30:adb(*a,capture=True),'clear')
+                    finally: adb('uninstall',PROBE)
+                if probe_present(): raise RuntimeError('Recipient removal not observed')
+                adb('shell','rm','-f','/sdcard/ntf-qa.xml')
+                if adb('shell','settings','get','global','zen_mode',capture=True)!='0':
+                    adb('shell','cmd','notification','set_dnd','off')
+                    require_normal_dnd()
+                    raise RuntimeError('Case did not restore isolated DND state; stop later cases')
+            finally:
+                if present():
+                    try:
+                        if name=='reinstall': installed_digest(expected,predecessor_digest)
+                        else: installed_digest(expected)
+                    finally: adb('uninstall',APP)
+                if present(): raise RuntimeError('Application removal not observed')
+                exact_digest()
         finally:
             if server is not None:
                 if server.poll() is None:
@@ -200,12 +248,16 @@ def main():
 
     def can_start(name):
         # Leave time for the maximum per-suite run, ADB setup, checks and cleanup.
-        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES else 900):
+        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES or name=='ux-notifications-category' else 900):
             print('QA remaining scope not run: controlled device budget/interruption',flush=True)
             return False
         return True
 
-    results=run_suites(selected,setup,execute,cleanup,can_start,requirements)
+    cases=run_suites(execution,setup,execute,cleanup,can_start)
+    results={name:cases[name] for name in selected if name!='ux-notifications'}
+    if 'ux-notifications' in selected:
+        results['ux-notifications']=notification_result(cases)
+        print('QA RESULT ux-notifications: '+results['ux-notifications'],flush=True)
     print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
     if args.suites is not None:

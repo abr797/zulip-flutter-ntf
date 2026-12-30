@@ -13,17 +13,21 @@ export TMPDIR="$HOME/tmp" PUB_CACHE="$HOME/pub-cache" GRADLE_USER_HOME="$HOME/gr
 export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-port=5558
-if [[ "$api" == 33 ]]; then port=5560; fi
+mode="${6:-signed}"
+[[ "$mode" == signed || "$mode" == native-preflight ]]
+port=5560
+if [[ "$mode" == native-preflight ]]; then port=5558; fi
 serial="emulator-$port"
 app=io.github.abr797.pulse
 apk="$run/zulip/build/app/outputs/flutter-apk/app-release.apk"
+if [[ "$mode" == signed ]]; then
 [[ -s "$apk" ]]
 # The exact candidate is verified before any installation. This repeats
 # only integrity, not assembly, and refuses a debug or substitute APK.
 test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$(cat "$run/configured-apk.sha256")"
 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$run/device-apksigner.txt"
 grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/device-apksigner.txt"
+fi
 
 certdir="$run/synthetic-tls"
 mkdir -p "$certdir" "$ANDROID_AVD_HOME"
@@ -60,7 +64,10 @@ cleanup() {
       status=1
     fi
   fi
-  echo "Native QA API $api exit=$status"
+  if [[ "$mode" == native-preflight && -n "${avd:-}" ]]; then
+    avdmanager delete avd --name "$avd" >/dev/null || status=1
+  fi
+  echo "Native QA API $api $mode exit=$status"
   exit "$status"
 }
 trap cleanup EXIT
@@ -71,14 +78,15 @@ boot() {
   timeout 240 bash -c 'until [[ "$(adb -s "$1" shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done' _ "$serial"
 }
 
-echo no | avdmanager create avd --name "ntf-native-$api" --package "system-images;android-$api;default;x86_64" --device pixel_2
-config="$ANDROID_AVD_HOME/ntf-native-$api.avd/config.ini"
+avd="ntf-native-$api-$mode"
+echo no | avdmanager create avd --name "$avd" --package "system-images;android-$api;default;x86_64" --device pixel_2
+config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
 test -f "$config"
 sed -i '/^hw.keyboard=/d' "$config"
 printf '\nhw.keyboard=yes\n' >> "$config"
 args=()
 if [[ "$api" == 33 ]]; then args+=(-writable-system); fi
-emulator -avd "ntf-native-$api" -port "$port" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
+emulator -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
 emu_pid=$!
 boot
 adbq shell getprop ro.build.version.sdk
@@ -116,6 +124,10 @@ adbq shell settings put secure show_ime_with_hard_keyboard 0
 # The ntfy transport must be inside Custom Zulip, not a separately installed client.
 [[ -z "$(adbq shell pm list packages | grep -Ei '^package:.*ntfy' || true)" ]]
 echo "No standalone ntfy application installed"
+if [[ "$mode" == native-preflight ]]; then
+  python3 "$qa/native_instrumentation.py" "$run" "$qa" "$bridge_python" "$serial"
+  exit 0
+fi
 # Official public tagged upstream binary; no official app login or launch.
 official="$run/official-zulip-v30.0.275.apk"
 test -s "$official"
@@ -143,9 +155,5 @@ suite_args=()
 if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
   read -r -a selected <<< "$QA_SELECTED_SUITES"
   suite_args=(--suites "${selected[@]}")
-fi
-if [[ "${QA_REQUIRE_UX_FIRST:-false}" == true ]]; then
-  [[ -z "${QA_SELECTED_SUITES:-}" ]]
-  suite_args+=(--require-ux-first)
 fi
 python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${suite_args[@]}"

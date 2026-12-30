@@ -8,7 +8,7 @@ import unittest
 HELPER = Path(__file__).with_name("ensure_adb_root.sh")
 ADB = r'''#!/usr/bin/env bash
 set -eu
-[[ "$1" == -s && "$2" == emulator-5560 ]]
+[[ "$1" == -s && "$2" == "$SERIAL" ]]
 shift 2
 case "$1" in
   wait-for-device) exit 0 ;;
@@ -22,6 +22,14 @@ case "$1" in
       false-success) echo 'restarting adbd as root'; exit 0 ;;
     esac ;;
   shell)
+    if [[ "$2" == getprop ]]; then
+      case "$3" in
+        ro.kernel.qemu) if [[ "$CASE" == physical ]]; then echo 0; else echo 1; fi ;;
+        ro.build.version.sdk) if [[ "$CASE" == wrong-api ]]; then echo 34; else echo 33; fi ;;
+        *) exit 99 ;;
+      esac
+      exit 0
+    fi
     [[ "$2" == id && "$3" == -u ]]
     n=$(cat "$STATE")
     if [[ "$CASE" == closed-root || ( "$CASE" == retry && "$n" -ge 2 ) ]]; then
@@ -40,7 +48,7 @@ class AdbRootTest(unittest.TestCase):
                 path.write_text(body); path.chmod(0o755)
             state=p/'state'; state.write_text('0\n')
             env={**os.environ,'PATH':str(p)+os.pathsep+os.environ['PATH'],
-                 'STATE':str(state),'CASE':case}
+                 'STATE':str(state),'CASE':case,'SERIAL':serial}
             result=subprocess.run(['bash',HELPER,serial],env=env,capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
             self.assertEqual(int(state.read_text()),attempts)
@@ -60,6 +68,9 @@ class AdbRootTest(unittest.TestCase):
         self.assertLess(guard,root)
         self.assertLess(root,first_reverse)
 
-    def test_wrong_device_not_touched(self): self.run_case('closed-root',1,0,'emulator-5558')
+    def test_wrong_device_not_touched(self): self.run_case('closed-root',1,0,'emulator-5554')
+    def test_native_preflight_device_is_guarded(self): self.run_case('closed-root',0,1,'emulator-5558')
+    def test_no_root_on_non_qemu(self): self.run_case('physical',1,0,'emulator-5558')
+    def test_no_root_on_wrong_api(self): self.run_case('wrong-api',1,0,'emulator-5558')
 
 if __name__ == '__main__': unittest.main()

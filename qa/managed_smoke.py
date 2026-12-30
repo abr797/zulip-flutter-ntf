@@ -16,7 +16,7 @@ import tempfile
 import time
 import urllib.request
 from foreground_probe import probe
-from sequential_qa import ALL_SUITES, INITIAL_CHOOSER_BLOCKED
+from sequential_qa import EXECUTION_SUITES, INITIAL_CHOOSER_BLOCKED
 from ux_device import DeviceUx, exact_notice_row
 
 CONTROL = 'http://127.0.0.1:18767'
@@ -367,7 +367,7 @@ def main():
     parser.add_argument('fixture',type=Path)
     parser.add_argument('baseline_script',type=Path)
     parser.add_argument('--serial',default='emulator-5560')
-    parser.add_argument('--suite',required=True,choices=ALL_SUITES)
+    parser.add_argument('--suite',required=True,choices=EXECUTION_SUITES)
     args=parser.parse_args()
     accounts=json.loads(args.fixture.read_text())['accounts']
     with tempfile.TemporaryDirectory() as tmp:
@@ -1312,8 +1312,18 @@ def main():
             time.sleep(1)
         if not foreground_app(): raise RuntimeError('Actual synthetic login link did not resolve to pulse')
         print('Actual shared Android login-link chooser and pulse selection observed (no login credential or live SSO)',flush=True)
+        ux_upgrade=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state)
+        ux_upgrade.real_notice(3,3)
+        adb('shell','am','start','-W','-a','android.settings.CHANNEL_NOTIFICATION_SETTINGS',
+            '--es','android.provider.extra.APP_PACKAGE','io.github.abr797.pulse',
+            '--es','android.provider.extra.CHANNEL_ID','ntf-message-3')
+        saved_preferences=ux_upgrade.select_default_silence()
+        adb('shell','am','start','-W','-n',g['APP'])
         if 'Success' not in adb('install','-r',str(apk),timeout=120):
             raise RuntimeError('Actual same-signer upgrade not accepted')
+        installed=adb('shell','pm','path','io.github.abr797.pulse').strip()
+        if not installed.startswith('package:') or '\n' in installed or adb('shell','sha256sum',installed.removeprefix('package:')).split()[0]!=expected:
+            raise RuntimeError('Installed upgrade bytes do not match exact candidate')
         if installed_version()!=276:
             raise RuntimeError('Candidate version not observed after upgrade')
         adb('shell','am','start','-W','-n',g['APP'])
@@ -1324,6 +1334,9 @@ def main():
                    'both subscriptions restored without new login/DM after same-signer upgrade',120)
         if 'package:com.zulipmobile' not in adb('shell','pm','list','packages','com.zulipmobile').splitlines():
             raise RuntimeError('Official app lost during pulse reinstall')
+        if ux_upgrade.preferences()!=saved_preferences or not ux_upgrade.granted() or ux_upgrade.zen()!='0':
+            raise RuntimeError('Predecessor user-selected OS sound preference not preserved after upgrade')
+        ux_upgrade.real_notice(3,3)
         for uid in (101,102):
             event=publish(uid,1); wait_notice(event['event_id'],True)
         wait_foreground('upgraded candidate')
@@ -1381,7 +1394,12 @@ def main():
 
     ux=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state) if args.suite.startswith('ux-') else None
     checks={'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
-            'ux-message-actions':lambda:ux.message_actions(),'ux-notifications':lambda:ux.notifications(),
+            'ux-message-actions':lambda:ux.message_actions(),
+            'ux-notifications-status':lambda:ux.notification_status(),
+            'ux-notifications-local-test':lambda:ux.notification_local_test(),
+            'ux-notifications-clipboard':lambda:ux.notification_clipboard(),
+            'ux-notifications-category':lambda:ux.notification_category(),
+            'ux-notifications-denied-permission':lambda:ux.notification_denied_permission(),
             'positive-channel':lambda:positive(101,1,'QA channel 101'),
             'positive-dm':lambda:positive(102,2,'QA DM 102'),
             'positive-group':lambda:positive(101,3,'QA group 101'),

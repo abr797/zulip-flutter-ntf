@@ -5,7 +5,7 @@ import io
 from unittest.mock import patch
 from xml.etree.ElementTree import Element, SubElement
 
-from ux_device import APP, DeviceUx, exact_notice_row, exact_report, message_channel_states, wait_until
+from ux_device import APP, DeviceUx, exact_notice_row, exact_report, message_channel_states, channel_preferences, sound_transition, wait_until
 from ux_fixture import channel_topics, requested_message, forward_destination
 
 
@@ -147,37 +147,14 @@ class UxDeviceTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 device.search('qa-topic')
 
-    def test_paste_full_report_via_toolbar_and_exact_single_line_projection(self):
+    def test_native_paste_digest_requires_complete_multiline_and_fresh_value(self):
+        from clipboard_probe import matches_report, SENTINEL
+        import hashlib
         report='pulse 30.0.276\nConnection: Connected\nSubscription configured: Yes'
-        for supplied in (report.replace('\n',''),report.replace('\n',' '),report.replace('\n','')[:-1]):
-            with self.subTest(complete=supplied==report.replace('\n','')):
-                root,_,_,panel,field=self.channel_screen()
-                paste=SubElement(root,'node',{'package':APP,'clickable':'true',
-                    'enabled':'true','bounds':'[20,200][200,260]','content-desc':'Paste'})
-                device,taps=self.device(root)
-                actions=[]
-                def tap(n):
-                    taps.append(n)
-                    if n is field: field.set('focused','true')
-                    if n is paste: field.set('text',supplied)
-                def adb(*args):
-                    actions.append(args)
-                    return ''
-                device.tap=tap; device.adb=adb
-                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
-                    if supplied==report.replace('\n',''):
-                        device.paste_report(report, ['secret-canary'])
-                    else:
-                        with self.assertRaises(RuntimeError):
-                            device.paste_report(report, ['secret-canary'])
-                self.assertEqual(taps,[field,paste])
-                self.assertTrue(any(a[:3]==('shell','input','swipe') for a in actions))
-                self.assertNotIn(('shell','input','keyevent','279'),actions)
-        root,_,_,_,_=self.channel_screen()
-        device,taps=self.device(root)
-        with self.assertRaisesRegex(RuntimeError,'Unsafe local report paste expected value'):
-            device.paste_report('secret\ncanary',['secretcanary'])
-        self.assertEqual(taps,[])
+        for supplied in (report,report.replace('\n',''),report.replace('\n',' '),report[:-1],SENTINEL):
+            digest=hashlib.sha256(supplied.encode()).hexdigest()
+            self.assertEqual(matches_report(report,digest),supplied==report)
+        self.assertFalse(matches_report(SENTINEL,hashlib.sha256(SENTINEL.encode()).hexdigest()))
 
     def test_diagnostic_copy_uses_actual_paste_even_if_snackbar_expires(self):
         report='\n'.join(['pulse 30.0.276','Connection: Connected','Subscription configured: Yes',
@@ -199,14 +176,9 @@ class UxDeviceTest(unittest.TestCase):
                 if defect=='disabled-copy': copy.set('enabled','false')
                 if defect=='duplicate-copy': SubElement(diagnostics,'node',attrs)
                 if defect=='absent-copy': diagnostics.remove(copy)
-                search,_,_,_,field=self.channel_screen()
-                paste=SubElement(search,'node',{'package':APP,'text':'Paste','clickable':'true',
-                    'enabled':'true','bounds':'[20,200][200,260]'})
-                clear=SubElement(search,'node',{'package':APP,'text':'Clear','clickable':'true',
-                    'enabled':'true','bounds':'[800,150][1000,220]'})
                 device,taps=self.device(diagnostics)
-                def open_channels():
-                    device.nodes=lambda:list(search.iter('node'))
+                device.private_nodes=device.nodes
+                calls=[]
                 def tap(n):
                     taps.append(n)
                     if n is copy and defect in ('snackbar-visible','copy-error'):
@@ -215,24 +187,23 @@ class UxDeviceTest(unittest.TestCase):
                             'bounds':'[12,1600][1068,1680]'})
                     if n is copy and defect in ('refreshed-report','stale-paste'):
                         report_node.set('text',refreshed)
-                    if n is field: field.set('focused','true')
-                    if n is paste:
-                        projected=(refreshed if defect=='refreshed-report' else report).replace('\n','')
-                        field.set('text',projected[:-1] if defect=='truncated-paste' else projected)
-                    if n is clear: field.set('text','')
-                device.open_channels=open_channels
                 device.tap=tap
-                device.adb=lambda *args: ''
-                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                import hashlib
+                def probe(adb,mode):
+                    calls.append(mode)
+                    actual=refreshed if defect=='refreshed-report' else report
+                    if defect=='truncated-paste': actual=actual[:-1]
+                    return hashlib.sha256(actual.encode()).hexdigest()
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll), patch('ux_device.probe_action',side_effect=probe):
                     if defect in ('none','snackbar-visible','refreshed-report'):
                         device.copy_diagnostic_report(['canary-secret'])
-                        self.assertEqual(taps,[copy,field,paste,clear])
-                        self.assertEqual(field.get('text'),'')
+                        self.assertEqual(taps,[copy])
+                        self.assertEqual(calls,['paste'])
                     else:
                         with self.assertRaises(RuntimeError): device.copy_diagnostic_report(['canary-secret'])
-                        self.assertNotIn(clear,taps)
                         if defect in ('disabled-copy','duplicate-copy','absent-copy'): self.assertEqual(taps,[])
                         if defect=='copy-error': self.assertEqual(taps,[copy])
+                        if defect in ('disabled-copy','duplicate-copy','absent-copy','copy-error'): self.assertEqual(calls,[])
 
     def test_channel_marker_can_be_reached_by_bounded_user_scroll(self):
         root=Element('hierarchy')
@@ -512,6 +483,21 @@ class UxDeviceTest(unittest.TestCase):
                           before.replace('io.github.abr797.pulse (10100)','unrelated.app (10100)')):
             with self.subTest(malformed=malformed):
                 with self.assertRaises(RuntimeError): message_channel_states(malformed)
+
+    def test_sound_change_is_exactly_scoped_and_preserves_importance(self):
+        def row(id,sound,importance=3,locked=0,bypass='false'):
+            return f"NotificationChannel{{mId='{id}', mImportance={importance}, mSound={sound}, mBypassDnd={bypass}, mUserLockedFields={locked}, mDeleted=false}}"
+        def report(*rows):
+            return channel_preferences('PackagePreferences:\n  AppSettings: '+APP+' (10100)\n'+'\n'.join(rows)+'\nRestored without uid:')
+        old=report(row('ntf-message-3','content://settings/system/notification_sound'),row('ntf-message-2','null',2),row('ntf-service','null',2))
+        good=report(row('ntf-message-3','null',locked='20'),row('ntf-message-2','null',2),row('ntf-service','null',2))
+        self.assertTrue(sound_transition(old,good))
+        self.assertFalse(sound_transition(old,old))
+        for bad in (report(row('ntf-message-3','null',2),row('ntf-message-2','null',2),row('ntf-service','null',2)),
+                    report(row('ntf-message-3','null',locked='20',bypass='true'),row('ntf-message-2','null',2),row('ntf-service','null',2)),
+                    report(row('ntf-message-3','null',locked='21'),row('ntf-message-2','null',2),row('ntf-service','null',2)),
+                    report(row('ntf-message-3','null',locked='20'),row('ntf-message-2','null',2))):
+            self.assertFalse(sound_transition(old,bad))
 
     def test_title_and_state_must_belong_to_same_leaf_notification(self):
         title='pulse notification service'

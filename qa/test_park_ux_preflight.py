@@ -43,10 +43,20 @@ class ParkUxPreflightTest(unittest.TestCase):
 
     def test_changed_shared_fixture_requires_fresh_matrix_even_on_identical_apk(self):
         self.assertIn("test \"$(sha256sum \"$apk\" | cut -d' ' -f1)\" = \"$digest\"",WORKFLOW)
-        self.assertIn('export QA_REQUIRE_UX_FIRST=true',WORKFLOW)
+        self.assertNotIn('QA_REQUIRE_UX_FIRST',WORKFLOW)
+        self.assertIn('origin/main',WORKFLOW)
+        self.assertIn('KISS REVIEW COMPLETE',WORKFLOW)
         self.assertNotIn('export QA_SELECTED_SUITES=',WORKFLOW)
         self.assertNotIn('17 mandatory regression suites PASS on identical APK',WORKFLOW)
         self.assertIn('All 21 mandatory suites PASS this run',WORKFLOW)
+        self.assertIn("steps.sign.outcome == 'success'",WORKFLOW)
+        self.assertIn("steps.android.outcome",WORKFLOW)
+
+    def test_native_test_variant_and_probe_precede_permanent_signing(self):
+        self.assertIn("':app:assembleDebugAndroidTest'", PREPARE)
+        self.assertIn("'native-preflight'", PREPARE)
+        self.assertLess(PREPARE.index("'native-preflight'"), PREPARE.index("'--release','--config-only'"))
+        self.assertLess(WORKFLOW.index('prepare_pulse_candidate.py'), WORKFLOW.index('id: sign'))
 
     def test_verified_monotonic_upgrade_and_identity(self):
         self.assertIn('d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d', WORKFLOW)

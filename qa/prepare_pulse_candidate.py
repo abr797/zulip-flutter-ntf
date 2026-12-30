@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact pinned source/toolchain/test gates; no APK assembly or signing secrets."""
+"""Exact pinned source/toolchain/test gates; no release APK or signing secrets."""
 import json
 import os
 from pathlib import Path
@@ -136,6 +136,12 @@ def main():
                      and all(int(suite.attrib[status])==0 for status in ('failures','errors','skipped')),
                      f'{report.stem} did not execute all JVM tests successfully')
         print(f"{report.stem}: {suite.attrib['tests']} JVM tests PASS",flush=True)
+    # Separate test variant and disposable serial, no permanent signer.
+    execute([gradle,':app:assembleDebug',':app:assembleDebugAndroidTest','-Ptarget-platform=android-x64'])
+    execute(['bash',QA/'native_device.sh',run,QA,os.environ['QA_BRIDGE_PYTHON'],'33',sdk,'native-preflight'])
+    for directory in (workspace/'build/app/outputs/apk/debug',workspace/'build/app/outputs/apk/androidTest'):
+        shutil.rmtree(directory)
+    (workspace/'build/app/outputs/flutter-apk/app-debug.apk').unlink(missing_ok=True)
     # Pinned Flutter regenerates platform tooling only when shouldRunPub is
     # true; --no-pub left the dev-inclusive registrant from pub get in #20.
     # Allow normal release-mode generation (no APK assembly) after the
@@ -161,7 +167,7 @@ def main():
                  'Unexpected premature APK assembly')
     fork.require(not (workspace/'build/app/outputs/flutter-apk/app-debug.apk').exists(),
                  'Unexpected debug APK assembly')
-    print('Exact FORK, fresh Flutter, wire, native gates satisfied; APK assembly NOT RUN',flush=True)
+    print('Exact FORK, fresh Flutter, wire, JVM and native instrumentation gates satisfied; release APK assembly NOT RUN',flush=True)
 
 if __name__=='__main__':
     main()

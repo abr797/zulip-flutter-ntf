@@ -25,34 +25,26 @@ class SequentialQaTest(unittest.TestCase):
         self.assertEqual(failed[UX_SUITES[0]],'FAIL')
         self.assertEqual(sum(v=='PASS' for v in failed.values()),len(DEFAULT_SUITES)-1)
 
-    def test_repeat_device_regression_waits_for_all_ux_on_new_digest(self):
-        # Run the sole unresolved UX case first; all 21 still have to pass
-        # fresh on the signed candidate for acceptance.
-        from sequential_qa import UX_FIRST_REQUIREMENTS
-        self.assertEqual(DEFAULT_SUITES[0],'ux-notifications')
+    def test_notification_subcases_independent_and_parent_never_partial_pass(self):
+        from sequential_qa import expand_suites, notification_result, NOTIFICATION_CASES
+        cases=expand_suites(DEFAULT_SUITES)
+        self.assertEqual(len(cases),25)
+        self.assertEqual(len(NOTIFICATION_CASES),5)
+        self.assertNotIn('ux-notifications',cases)
+        self.assertEqual(cases[:5],NOTIFICATION_CASES)
+        self.assertEqual(tuple(cases[5:]),DEFAULT_SUITES[1:])
         calls=[]
         with redirect_stdout(io.StringIO()):
-            result=run_suites(DEFAULT_SUITES,lambda n:None,
-                lambda n:calls.append(n) or (1 if n==UX_SUITES[0] else 0),
-                lambda n:None,requirements=UX_FIRST_REQUIREMENTS)
-        self.assertEqual(calls,['ux-notifications'])
-        self.assertEqual(result['ux-notifications'],'FAIL')
-        self.assertTrue(all(result[n]=='NOT RUN' for n in DEFAULT_SUITES[1:]))
-        calls.clear()
-        with redirect_stdout(io.StringIO()):
-            result=run_suites(DEFAULT_SUITES,lambda n:None,
-                lambda n:calls.append(n) or 0,lambda n:None,
-                requirements=UX_FIRST_REQUIREMENTS)
-        self.assertEqual(calls,list(DEFAULT_SUITES))
-        self.assertTrue(all(v=='PASS' for v in result.values()))
-        calls.clear()
-        with redirect_stdout(io.StringIO()):
-            result=run_suites(DEFAULT_SUITES,lambda n:None,
-                lambda n:calls.append(n) or (1 if n=='ux-navigation' else 0),
-                lambda n:None,requirements=UX_FIRST_REQUIREMENTS)
-        self.assertEqual(calls,list(UX_SUITES))
-        self.assertEqual(result['ux-navigation'],'FAIL')
-        self.assertTrue(all(result[n]=='NOT RUN' for n in DEFAULT_SUITES[4:]))
+            result=run_suites(cases,lambda n:None,
+                lambda n:calls.append(n) or (1 if n==NOTIFICATION_CASES[2] else 0),
+                lambda n:None)
+        self.assertEqual(calls,list(cases))
+        self.assertEqual(notification_result(result),'FAIL')
+        self.assertTrue(all(result[n]=='PASS' for n in DEFAULT_SUITES[1:]))
+        self.assertEqual(notification_result(dict.fromkeys(NOTIFICATION_CASES,'PASS')),'PASS')
+        self.assertEqual(notification_result({NOTIFICATION_CASES[0]:'PASS'}),'NOT RUN')
+        self.assertEqual(notification_result({NOTIFICATION_CASES[0]:'BLOCKED'}),'BLOCKED')
+        self.assertEqual(notification_result({NOTIFICATION_CASES[0]:'FAIL',NOTIFICATION_CASES[1]:'BLOCKED'}),'FAIL')
 
     def test_failed_suite_does_not_mask_failure_or_skip_independent_suite(self):
         calls=[]
@@ -88,6 +80,16 @@ class SequentialQaTest(unittest.TestCase):
                               lambda n:calls.append(('cleanup',n)))
         self.assertEqual(result,{'positive-channel':'BLOCKED','cold-fcm':'BLOCKED','catalog-absent':'BLOCKED'})
         self.assertEqual(calls,[('setup','positive-channel'),('cleanup','positive-channel')])
+
+    def test_predecessor_chooser_is_independent_of_candidate_chooser(self):
+        calls=[]
+        with redirect_stdout(io.StringIO()):
+            result=run_suites(['positive-channel','reinstall','positive-dm'],
+                              lambda n:calls.append(n),
+                              lambda n:0 if n=='reinstall' else INITIAL_CHOOSER_BLOCKED,
+                              lambda n:None)
+        self.assertEqual(result,{'positive-channel':'BLOCKED','reinstall':'PASS','positive-dm':'BLOCKED'})
+        self.assertEqual(calls,['positive-channel','reinstall'])
 
     def test_setup_failure_can_continue_after_confirmed_cleanup(self):
         def setup(name):
