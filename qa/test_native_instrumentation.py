@@ -1,5 +1,5 @@
-import unittest
 from pathlib import Path
+import unittest
 from native_instrumentation import executed_tests, CLASSES, safe_native_status
 
 
@@ -23,35 +23,17 @@ class NativeInstrumentationTest(unittest.TestCase):
         self.assertNotIn('SECRET',repr(safe_native_status(raw,cls,CLASSES[cls])))
         self.assertEqual(safe_native_status(raw.replace(method,'unknown_secret'),cls,CLASSES[cls])[0][0],'unknown')
 
-    def test_diagnostic_branch_never_signs_or_repeats_full_gates(self):
-        qa=Path(__file__).parent
-        workflow=(qa.parent/'.github/workflows/park-ntf.yml').read_text()
-        prepare=(qa/'prepare_pulse_candidate.py').read_text()
-        self.assertIn("branches: ['qa/park-ntf-20261227']",workflow)
-        self.assertIn('contents: read',workflow)
-        self.assertIn("QA_DIAGNOSTIC_ONLY: 'true'",workflow)
-        for forbidden in ('PULSE_KEYSTORE_B64','PULSE_KEYSTORE_PASSWORD','sign_pulse_candidate.sh',
-                          'upload-artifact','gh release','steps.android','QA_SELECTED_SUITES'):
-            self.assertNotIn(forbidden,workflow)
-        for forbidden in ("[flutter,'analyze'", "[flutter,'test'", ':app:lintRelease', ':app:testDebugUnitTest', 'managed_preflight.py'):
-            self.assertNotIn(forbidden,prepare)
-        self.assertIn("':app:assembleDebugAndroidTest'",prepare)
-
-    def test_foreground_startup_hypothesis_only(self):
-        qa=Path(__file__).parent
-        prepare=(qa/'prepare_pulse_candidate.py').read_text()
-        runner=(qa/'native_instrumentation.py').read_text()
-        patch=(qa/'native_foreground_startup.patch').read_text()
-        path='android/app/src/androidTest/java/com/zulip/flutter/ntf/NtfForegroundTest.java'
-        self.assertEqual([x for x in patch.splitlines() if x.startswith(('--- ','+++ '))],
-                         ['--- a/'+path,'+++ b/'+path])
-        self.assertIn("waitForStartupPrune(enrollment, delivery, orphan)",patch)
-        self.assertIn("NtfSubscriberService.hasLiveReceiver(first)",patch)
-        self.assertIn("NtfSubscriberService.hasLiveReceiver(second)",patch)
-        self.assertIn("'native_foreground_startup.patch'",prepare)
-        self.assertIn("'apply','--reverse'",prepare)
-        self.assertIn("Foreground startup diagnostic 2/2 PASS; other 11 NOT RUN",runner)
-        self.assertNotIn("Native instrumentation 13/13 PASS",runner)
+    def test_full_native_gate_keeps_clipboard_preflight_and_recipient(self):
+        runner=(Path(__file__).parent/'native_instrumentation.py').read_text()
+        self.assertIn("from clipboard_probe import PACKAGE, probe_action",runner)
+        self.assertIn("probe=run/'clipboard-probe.apk'",runner)
+        self.assertIn("probe_action(adb,'self-test')",runner)
+        self.assertIn("adb('uninstall',PACKAGE)",runner)
+        self.assertIn("for name in (PACKAGE,APP+'.test',APP)",runner)
+        self.assertIn("Native instrumentation 13/13 PASS",runner)
+        self.assertLess(runner.index("probe_action(adb,'self-test')"),runner.index("adb('install',debug)"))
+        self.assertIn("for cls,methods in CLASSES.items():",runner)
+        self.assertIn("adb('install',args.run/'clipboard-probe.apk')",(Path(__file__).parent/'sequential_qa.py').read_text())
 
     def test_exact_existing_test_count(self):
         self.assertEqual(len(CLASSES),5)

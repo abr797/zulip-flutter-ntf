@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native-only diagnostic on separate disposable test variant; never signed acceptance."""
+"""Existing exact-source native instrumentation and isolated clipboard preflight."""
 import argparse
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 
+from clipboard_probe import PACKAGE, probe_action
 
 APP='io.github.abr797.pulse'
 CLASSES={
@@ -82,6 +83,7 @@ def main():
         raise RuntimeError('Not disposable native instrumentation API33 emulator')
     sdk=Path(os.environ['ANDROID_HOME'])
     bt=sdk/'build-tools/36.0.0'
+    aj=sdk/'platforms/android-36/android.jar'
     debug=run/'zulip/build/app/outputs/apk/debug/app-debug.apk'
     test=run/'zulip/build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk'
     def command(*argv):
@@ -90,6 +92,25 @@ def main():
         data=subprocess.check_output([bt/'aapt','dump','badging',apk],text=True)
         return re.search(r"(?m)^package: name='([^']+)'",data)[1]
     if package(debug)!=APP or package(test)!=APP+'.test': raise RuntimeError('Unexpected native APK identity')
+    probe=run/'clipboard-probe.apk'
+    build=run/'clipboard-probe-build'
+    source=qa/'clipboard-probe'
+    if not (build/'io/github/abr797/pulse/qa/clipboard/ProbeActivity.class').is_file():
+        raise RuntimeError('Early exact SDK recipient compilation missing')
+    command(bt/'d8','--lib',aj,'--min-api','33','--output',build,
+            *build.rglob('*.class'))
+    unsigned=build/'unsigned.apk'
+    aligned=build/'aligned.apk'
+    command(bt/'aapt2','link','-I',aj,'--manifest',source/'AndroidManifest.xml','-o',unsigned)
+    command('zip','-q','-j',unsigned,build/'classes.dex')
+    command(bt/'zipalign','-f','4',unsigned,aligned)
+    command(bt/'apksigner','sign','--ks',Path(os.environ['HOME'])/'.android/debug.keystore',
+            '--ks-key-alias','androiddebugkey','--ks-pass','pass:android','--key-pass','pass:android',
+            '--out',probe,aligned)
+    command(bt/'apksigner','verify',probe)
+    if package(probe)!=PACKAGE: raise RuntimeError('Unexpected clipboard recipient package')
+    if 'uses-permission:' in subprocess.check_output([bt/'aapt','dump','badging',probe],text=True):
+        raise RuntimeError('Clipboard recipient unexpectedly requests permissions')
     tls=run/'synthetic-tls'
     log=run/'native-instrumentation-fixture.log'
     with log.open('w') as stream:
@@ -100,6 +121,10 @@ def main():
                 if 'Synthetic TLS endpoint ready' in log.read_text(): break
                 time.sleep(1)
             else: raise RuntimeError('Native TLS fixture not ready')
+            adb('install',probe)
+            probe_action(adb,'self-test')
+            adb('uninstall',PACKAGE)
+            print('Native standard Copy/Paste multiline literal and cleanup PASS',flush=True)
             adb('install',debug)
             adb('install','-t',test)
             entries=adb('shell','pm','list','instrumentation').splitlines()
@@ -107,11 +132,7 @@ def main():
                      if x.endswith('(target='+APP+')') and x.startswith('instrumentation:'+APP+'.test/')]
             if len(runners)!=1: raise RuntimeError('Unique exact-source native test runner unavailable')
             failed=[]
-            print('Foreground startup hypothesis only; other 11 methods NOT RUN',flush=True)
-            # #36 established the other 11 methods. Do not repeat them in this
-            # one-hypothesis diagnostic, and never describe them as current PASS.
-            selected='com.zulip.flutter.ntf.NtfForegroundTest'
-            for cls,methods in [(selected,CLASSES[selected])]:
+            for cls,methods in CLASSES.items():
                 if adb('shell','pm','clear',APP).strip()!='Success': raise RuntimeError('Native test app reset failed')
                 adb('shell','pm','grant',APP,'android.permission.POST_NOTIFICATIONS')
                 print('Native diagnostic BEGIN '+cls,flush=True)
@@ -154,10 +175,10 @@ def main():
                 finally:
                     output=''
             if failed: raise RuntimeError('Native diagnostic confirmed non-PASS classes: '+', '.join(failed))
-            print('Foreground startup diagnostic 2/2 PASS; other 11 NOT RUN',flush=True)
+            print('Native instrumentation 13/13 PASS',flush=True)
         finally:
             try:
-                for name in (APP+'.test',APP):
+                for name in (PACKAGE,APP+'.test',APP):
                     if 'package:'+name in adb('shell','pm','list','packages',name).splitlines():
                         adb('uninstall',name)
                     if 'package:'+name in adb('shell','pm','list','packages',name).splitlines():

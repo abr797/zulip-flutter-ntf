@@ -25,8 +25,8 @@ class ParkUxPreflightTest(unittest.TestCase):
                         WORKFLOW.index('git clone'))
 
     def test_source_pinned_and_evidence_fresh(self):
-        self.assertIn('QA_EXPECTED_MAIN: 59b080325ed2b6c6cdfe2df72185d91e0bfd57ae', WORKFLOW)
-        self.assertIn('QA_EXPECTED_TREE: 7588542a7f4f4ed732801381e23a394ad17db2ed', WORKFLOW)
+        self.assertIn('QA_EXPECTED_MAIN: f1f6bfb425656cae8d06e8a98d59d949c942dd70', WORKFLOW)
+        self.assertIn('QA_EXPECTED_TREE: 9cef6a2c6cca503c12055df651cac5f5b707cc22', WORKFLOW)
         self.assertIn("execute([flutter,'analyze','--no-pub'])", PREPARE)
         self.assertIn("execute([flutter,'test','--no-pub'])", PREPARE)
         self.assertIn("execute([gradle,':app:testDebugUnitTest'])", PREPARE)
