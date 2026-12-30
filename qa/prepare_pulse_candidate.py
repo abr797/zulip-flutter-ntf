@@ -102,10 +102,18 @@ def main():
         fork.require(re.search(r'^Daemon JVM:\s+'+re.escape(str(jdk))+r'(?:\s|$)',version,re.M),'Gradle daemon JDK mismatch')
     execute([flutter,'build','apk','--debug','--config-only'])
     check_gradle()
+    # This one exact test-only diagnostic patch is applied after fork verification.
+    # Never use this directory to assemble or sign a release candidate.
+    patch=QA/'native_foreground_startup.patch'
+    execute(['git','apply','--check',patch])
+    execute(['git','apply',patch])
     try:
         execute([gradle,':app:assembleDebug',':app:assembleDebugAndroidTest','-Ptarget-platform=android-x64'])
         execute(['bash',QA/'native_device.sh',run,QA,os.environ['QA_BRIDGE_PYTHON'],'33',sdk,'native-preflight'])
     finally:
+        execute(['git','apply','--reverse',patch])
+        fork.require(not fork.git(workspace,'status','--porcelain','--untracked-files=all'),
+                     'Diagnostic changed tracked or unknown source files')
         for directory in (workspace/'build/app/outputs/apk/debug',workspace/'build/app/outputs/apk/androidTest'):
             if directory.exists(): shutil.rmtree(directory)
         (workspace/'build/app/outputs/flutter-apk/app-debug.apk').unlink(missing_ok=True)

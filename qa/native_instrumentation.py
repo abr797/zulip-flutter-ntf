@@ -107,7 +107,11 @@ def main():
                      if x.endswith('(target='+APP+')') and x.startswith('instrumentation:'+APP+'.test/')]
             if len(runners)!=1: raise RuntimeError('Unique exact-source native test runner unavailable')
             failed=[]
-            for cls,methods in CLASSES.items():
+            print('Foreground startup hypothesis only; other 11 methods NOT RUN',flush=True)
+            # #36 established the other 11 methods. Do not repeat them in this
+            # one-hypothesis diagnostic, and never describe them as current PASS.
+            selected='com.zulip.flutter.ntf.NtfForegroundTest'
+            for cls,methods in [(selected,CLASSES[selected])]:
                 if adb('shell','pm','clear',APP).strip()!='Success': raise RuntimeError('Native test app reset failed')
                 adb('shell','pm','grant',APP,'android.permission.POST_NOTIFICATIONS')
                 print('Native diagnostic BEGIN '+cls,flush=True)
@@ -150,7 +154,7 @@ def main():
                 finally:
                     output=''
             if failed: raise RuntimeError('Native diagnostic confirmed non-PASS classes: '+', '.join(failed))
-            print('Native instrumentation 13/13 PASS',flush=True)
+            print('Foreground startup diagnostic 2/2 PASS; other 11 NOT RUN',flush=True)
         finally:
             try:
                 for name in (APP+'.test',APP):

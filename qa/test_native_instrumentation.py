@@ -37,6 +37,22 @@ class NativeInstrumentationTest(unittest.TestCase):
             self.assertNotIn(forbidden,prepare)
         self.assertIn("':app:assembleDebugAndroidTest'",prepare)
 
+    def test_foreground_startup_hypothesis_only(self):
+        qa=Path(__file__).parent
+        prepare=(qa/'prepare_pulse_candidate.py').read_text()
+        runner=(qa/'native_instrumentation.py').read_text()
+        patch=(qa/'native_foreground_startup.patch').read_text()
+        path='android/app/src/androidTest/java/com/zulip/flutter/ntf/NtfForegroundTest.java'
+        self.assertEqual([x for x in patch.splitlines() if x.startswith(('--- ','+++ '))],
+                         ['--- a/'+path,'+++ b/'+path])
+        self.assertIn("waitForStartupPrune(enrollment, delivery, orphan)",patch)
+        self.assertIn("NtfSubscriberService.hasLiveReceiver(first)",patch)
+        self.assertIn("NtfSubscriberService.hasLiveReceiver(second)",patch)
+        self.assertIn("'native_foreground_startup.patch'",prepare)
+        self.assertIn("'apply','--reverse'",prepare)
+        self.assertIn("Foreground startup diagnostic 2/2 PASS; other 11 NOT RUN",runner)
+        self.assertNotIn("Native instrumentation 13/13 PASS",runner)
+
     def test_exact_existing_test_count(self):
         self.assertEqual(len(CLASSES),5)
         self.assertEqual(sum(map(len,CLASSES.values())),13)

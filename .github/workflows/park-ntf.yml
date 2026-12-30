@@ -1,4 +1,4 @@
-name: pulse PARK-UX-02 native diagnostic only
+name: pulse PARK-UX-02 foreground startup diagnostic only
 on:
   push:
     branches: ['qa/park-ntf-20261227']
@@ -165,7 +165,7 @@ jobs:
           test -z "$(git -C "$RUNNER_TEMP/bridge" status --porcelain --untracked-files=all)"
           python3 -m venv "$RUNNER_TEMP/bridge-venv"
           "$RUNNER_TEMP/bridge-venv/bin/python" -m pip install "$RUNNER_TEMP/bridge"
-      - name: Scoped native diagnostic only (no signing or matrix)
+      - name: Scoped foreground startup diagnostic only (no signing or matrix)
         id: preflight
         shell: bash
         timeout-minutes: 45

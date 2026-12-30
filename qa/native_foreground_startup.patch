@@ -1,0 +1,73 @@
+--- a/android/app/src/androidTest/java/com/zulip/flutter/ntf/NtfForegroundTest.java
++++ b/android/app/src/androidTest/java/com/zulip/flutter/ntf/NtfForegroundTest.java
+@@ -43,16 +43,30 @@
+         assertTrue("Requires clean disposable installation", NtfSubscriberService.accountKeys().isEmpty());
+         String first = (UUID.randomUUID().toString() + UUID.randomUUID().toString()).replace("-", "");
+         String second = (UUID.randomUUID().toString() + UUID.randomUUID().toString()).replace("-", "");
++        // The real Flutter startup asynchronously prunes orphaned native keys.
++        // waitForIdleSync only drains the Android main queue, not the Dart startup.
++        // An encrypted synthetic orphan provides an observable, fail-closed barrier.
++        String orphan = (UUID.randomUUID().toString() + UUID.randomUUID().toString()).replace("-", "");
+         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+         assertNotNull(launch);
+         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+-        Activity activity = instrumentation.startActivitySync(launch);
+-        instrumentation.waitForIdleSync();
+         NtfSecureStore enrollment = new NtfSecureStore(context);
+         NtfSecureStore delivery = new NtfSecureStore(context, true);
++        Activity activity = null;
+         try {
++            assertTrue(enrollment.accountKeys().isEmpty());
++            assertTrue(delivery.accountKeys().isEmpty());
++            enrollment.write(orphan, "{");
++            delivery.write(orphan, "{}");
++            assertTrue(enrollment.accountKeys().contains(orphan));
++            assertTrue(delivery.accountKeys().contains(orphan));
++            activity = instrumentation.startActivitySync(launch);
++            instrumentation.waitForIdleSync();
++            waitForStartupPrune(enrollment, delivery, orphan);
+             NtfSubscriberService.activate(context, first, base, "synthetic_ntf_03_first");
+             NtfSubscriberService.activate(context, second, base, "synthetic_ntf_03_second");
++            assertTrue("First live receiver missing after activation", NtfSubscriberService.hasLiveReceiver(first));
++            assertTrue("Second live receiver missing after activation", NtfSubscriberService.hasLiveReceiver(second));
+             waitForNotice(context, notifications, true);
+             assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, first));
+             assertNotEquals("notConfigured", NtfSubscriberService.connectionStatus(context, second));
+@@ -79,13 +93,33 @@
+             NtfSubscriberService.remove(second);
+             NtfNotifications.removeAccount(context, first);
+             NtfNotifications.removeAccount(context, second);
+-            enrollment.remove(first);
+-            delivery.remove(first);
+-            delivery.remove(second);
+-            instrumentation.runOnMainSync(activity::finish);
++            try {
++                enrollment.remove(first);
++                delivery.remove(first);
++                delivery.remove(second);
++                enrollment.remove(orphan);
++                delivery.remove(orphan);
++            } finally {
++                if (activity != null) instrumentation.runOnMainSync(activity::finish);
++            }
+         }
+     }
+ 
++    private void waitForStartupPrune(NtfSecureStore enrollment, NtfSecureStore delivery,
++                                     String orphan) throws Exception {
++        long deadline = SystemClock.elapsedRealtime() + 30_000;
++        do {
++            if (!enrollment.accountKeys().contains(orphan)
++                    && !delivery.accountKeys().contains(orphan)) {
++                assertTrue("Unexpected enrollment keys after startup prune", enrollment.accountKeys().isEmpty());
++                assertTrue("Unexpected delivery keys after startup prune", delivery.accountKeys().isEmpty());
++                return;
++            }
++            SystemClock.sleep(100);
++        } while (SystemClock.elapsedRealtime() < deadline);
++        fail("Startup prune did not remove the synthetic orphan");
++    }
++
+     private void waitForNotice(Context context, NotificationManager manager, boolean expected) {
+         long deadline = SystemClock.elapsedRealtime() + (expected ? 30_000 : 10_000);
+         do {
