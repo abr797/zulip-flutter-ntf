@@ -70,7 +70,7 @@ with zipfile.ZipFile(apk) as archive:
     for info in archive.infolist():
         if info.is_dir(): continue
         if pathlib.PurePosixPath(info.filename).name in {
-            'pulse.p12','release-keystore.properties','keystore.pass','managed-fixture.json',
+            'pulse.p12','release-keystore.properties','keystore.pass','managed-fixture.json','managed-personal-fixture.json',
             'server.key','ca.key'}:
             raise SystemExit('Forbidden file in release APK')
         data = archive.read(info)

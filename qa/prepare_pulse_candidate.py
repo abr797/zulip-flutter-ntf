@@ -115,14 +115,19 @@ def main():
     try:
         shutil.copyfile(QA/'managed_fixture_export_test.dart',fixture)
         execute([flutter,'test','--no-pub','test/qa_managed_fixture_export_test.dart'],
-                extra={'QA_MANAGED_FIXTURE_PATH':str(fixture_path)})
+                extra={'QA_MANAGED_FIXTURE_PATH':str(fixture_path),'QA_PERSONAL_SOUND_FIXTURE':'0'})
         fork.require(fixture_path.is_file(),'Actual Flutter fixture export missing')
+        personal_fixture_path=run/'managed-personal-fixture.json'
+        execute([flutter,'test','--no-pub','test/qa_managed_fixture_export_test.dart'],
+                extra={'QA_MANAGED_FIXTURE_PATH':str(personal_fixture_path),'QA_PERSONAL_SOUND_FIXTURE':'1'})
+        fork.require(personal_fixture_path.is_file(),'Actual Flutter personal fixture export missing')
     finally:
         fixture.unlink(missing_ok=True)
     tls=run/'synthetic-tls'
     execute(['bash',QA/'make_tls.sh',tls])
     for args in ([],['--negative-enrollment']):
         execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',fixture_path,tls,*args])
+    execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',personal_fixture_path,tls,'--personal-sounds'])
     # Always execute JVM and release lint against this new source tree.
     gradle=workspace/'tools/gradle'
     def check_gradle():

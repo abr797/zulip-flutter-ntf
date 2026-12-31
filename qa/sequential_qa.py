@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 from clipboard_probe import PACKAGE as PROBE, probe_action
+from personal_sound_routing import SUITE as PERSONAL_ROUTING
 import re
 import shutil
 import signal
@@ -18,7 +19,7 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
 UX_SUITES = ('ux-notifications','ux-navigation','ux-dm-pins','ux-message-actions')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
               'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
-              'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES)
+              'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES, PERSONAL_ROUTING)
 # #24 passed all 29 old cases. Re-run changed routes, lifetime, service and
 # Android boundary on the new exact signed candidate; unaffected bot-catalog
 # validation remains historical evidence and individually selectable.
@@ -120,14 +121,21 @@ def main():
     parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
     parser.add_argument('--budget-seconds',type=int,default=4800)
     args=parser.parse_args()
-    selected=args.suites or DEFAULT_SUITES
+    if args.suites is None:
+        parser.error('Stage B draft requires explicit selected suites; not full acceptance')
+    selected=args.suites
     execution=expand_suites(selected)
     if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
     apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
     expected=(args.run/'configured-apk.sha256').read_text().strip()
     predecessor_digest='d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d'
-    fixture=args.run/'managed-fixture.json'
+    legacy_fixture=args.run/'managed-fixture.json'
+    personal_fixture=args.run/'managed-personal-fixture.json'
+    def fixture_for(name):
+        return personal_fixture if name==PERSONAL_ROUTING else legacy_fixture
+    if PERSONAL_ROUTING in execution and not personal_fixture.is_file():
+        parser.error('actual pinned personal fixture export required')
     tls=args.run/'synthetic-tls'
     server=None
     log=None
@@ -182,7 +190,7 @@ def main():
         if present() or probe_present(): raise RuntimeError('Previous app or probe state not removed')
         path=args.run/f'managed-server-{name}.log'
         log=path.open('w')
-        server=subprocess.Popen([str(args.bridge_python),str(args.qa/'managed_server.py'),str(fixture),
+        server=subprocess.Popen([str(args.bridge_python),str(args.qa/'managed_server.py'),str(fixture_for(name)),
                                  *(str(tls/x) for x in ('ca.pem','server.pem','server.key'))],
                                 stdout=log,stderr=subprocess.STDOUT)
         deadline=time.monotonic()+30
@@ -208,9 +216,9 @@ def main():
         print(f'QA {name}: fresh case-specific APK install and synthetic server ready',flush=True)
 
     def execute(name):
-        result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
+        result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture_for(name)),
                                str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
-                              timeout=1200 if name in UX_SUITES or name=='ux-notifications-category' else 600)
+                              timeout=1200 if name in UX_SUITES or name in ('ux-notifications-category', PERSONAL_ROUTING) else 600)
         if result.returncode==0: installed_digest(expected)
         return result.returncode
 
@@ -248,7 +256,7 @@ def main():
 
     def can_start(name):
         # Leave time for the maximum per-suite run, ADB setup, checks and cleanup.
-        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES or name=='ux-notifications-category' else 900):
+        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES or name in ('ux-notifications-category', PERSONAL_ROUTING) else 900):
             print('QA remaining scope not run: controlled device budget/interruption',flush=True)
             return False
         return True
