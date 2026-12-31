@@ -99,7 +99,9 @@ void main() {
     expect(find.text('Operations'), findsOneWidget);
     expect(find.text('Projects'), findsNothing);
     expect(find.text('Archived ops'), findsNothing);
-    await tester.tap(find.text('Operations'));
+    final operations = find.widgetWithText(ListTile, 'Operations');
+    expect(operations.hitTestable(), findsOneWidget);
+    await tester.tap(operations);
     await tester.pumpAndSettle();
     expect(actions, isEmpty);
     await tester.tap(find.widgetWithText(TextButton, 'Configure in Android').last);
@@ -122,7 +124,11 @@ void main() {
 
     limit = true;
     await select('Projects');
-    await tester.tap(find.text('Projects'));
+    // The exact query is also rendered by EditableText. Tap only the
+    // matching channel result, never the editable search input.
+    final projects = find.widgetWithText(ListTile, 'Projects');
+    expect(projects.hitTestable(), findsOneWidget);
+    await tester.tap(projects);
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, 'Configure in Android').last);
     await tester.pumpAndSettle();
