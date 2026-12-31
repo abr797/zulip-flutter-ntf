@@ -11,6 +11,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+from personal_sound_fixture import personal_candidate
 
 # Never emit the ephemeral topic or URL in a traceback.
 sys.excepthook = lambda typ, value, tb: print(
@@ -19,8 +20,11 @@ sys.excepthook = lambda typ, value, tb: print(
 
 fixture, certdir = map(Path, sys.argv[1:3])
 negative_enrollment = len(sys.argv)==4 and sys.argv[3]=='--negative-enrollment'
-assert len(sys.argv)==3 or negative_enrollment
+personal_sounds = len(sys.argv)==4 and sys.argv[3]=='--personal-sounds'
+assert len(sys.argv)==3 or negative_enrollment or personal_sounds
 raw = json.loads(fixture.read_text())
+assert len(raw['accounts'])==2 and {a['login']['user_id'] for a in raw['accounts']}=={101,102}
+assert all((a.get('personal_sounds') is True) == personal_sounds for a in raw['accounts'])
 realms={101:'https://127.0.0.1:18765',102:'https://127.0.0.1:18768'}
 endpoints={101:'https://127.0.0.1:18766',102:'https://127.0.0.1:18766/other'}
 bots={101:77,102:88}
@@ -82,7 +86,85 @@ def check_negative_enrollment():
     print('Synthetic invalid enrollment history and held exact bridge reply wire PASS (not device rejection evidence)',flush=True)
 
 
-with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollment else 'managed-preflight.log')).open('w') as log:
+def check_personal_sounds():
+    # Literal expected output, independently of the options used by the real
+    # bridge poller. Verify registration and every actual authenticated anchor.
+    expected = {
+        'first-low': (21,42,'qa-channel',2),
+        'second-low': (22,43,'qa-projects',2),
+        'fallback-low': (23,44,'qa-unconfigured',2),
+        'first-high': (24,42,'qa-channel',4),
+        'second-max': (25,43,'qa-projects',5),
+        'fallback-min': (26,44,'qa-unconfigured',1),
+        'fallback-default': (27,44,'qa-unconfigured',3),
+        'fallback-high': (28,44,'qa-unconfigured',4),
+        'fallback-max': (29,44,'qa-unconfigured',5),
+    }
+    names={42:'qa-channel',43:'qa-projects',44:'qa-unconfigured'}
+    for account in raw['accounts']:
+        login=account['login']; uid=login['user_id']; other=101 if uid==102 else 102
+        realm,ntfy=realms[uid],endpoints[uid]
+        auth='Basic '+base64.b64encode((login['email']+':'+login['api_key']).encode()).decode()
+        returned=request(realm+'/api/v1/fetch_api_key',form={'username':login['email'],'password':'qa-login-only'})
+        assert returned['user_id']==uid and returned['api_key']==login['api_key']
+        register=request(realm+'/api/v1/register',auth=auth,form={})
+        for field in ('streams','subscriptions'):
+            rows=register[field]
+            assert len(rows)==3 and {row['stream_id']:row['name'] for row in rows}==names
+        request(realms[other]+'/api/v1/register',auth=auth,form={},status=401)
+        rows=history(auth,uid)
+        if uid==102:
+            assert not rows
+            request(realm+'/api/v1/messages',auth=auth,form={'type':'direct','to':json.dumps([bots[uid],uid]),'content':'Подключить уведомления pulse'})
+            rows=history(auth,uid)
+            assert len(rows)==4 and rows[0]['sender_id']==uid
+        else:
+            assert len(rows)==3
+        triple=rows[-3:]
+        assert all(m['sender_id']==bots[uid] and {u['id'] for u in m['display_recipient']}=={bots[uid],uid} for m in triple)
+        assert triple[1]['content']==ntfy
+        topic=triple[2]['content']
+        request(endpoints[other]+'/'+topic+'/json?since=none',status=404)
+        before=request(control+'/stats')['publishes']
+        for invalid in ({'user':uid,'case':'wrong'}, {'user':str(uid),'case':'first-low'},
+                        {'user':999,'case':'first-low'}, {'user':uid,'case':[]},
+                        {'user':uid,'case':'first-low','extra':True}):
+            request(control+'/personal-sound-publish',body=invalid,status=400)
+        assert request(control+'/stats')['publishes']==before
+        seen=set()
+        with opener.open(ntfy+'/'+topic+'/json?since=none',timeout=10) as stream:
+            assert json.loads(stream.readline())['event']=='open'
+            for case,(offset,channel,name,priority) in expected.items():
+                target=uid*100+offset
+                resolved=personal_candidate(account,uid,case)
+                assert resolved is not None and resolved[0]['id']==target
+                response=request(control+'/personal-sound-publish',body={'user':uid,'case':case})
+                assert response['sent']==1 and response['failed']==0 and response['message_id']==target
+                event=json.loads(stream.readline())
+                assert event['event']=='message' and event['topic']==topic and event['id']==response['event_id']
+                assert event['id'] not in seen; seen.add(event['id'])
+                assert event['title']==f'Zulip · #{name} · qa-sounds'
+                assert event['message']==f'**QA Sender:** QA personal {uid} {case}'
+                assert event['priority']==priority
+                assert event['click']==f'{realm}/#narrow/channel/{channel}-{name}/topic/qa-sounds/near/{target}'
+                query=urllib.parse.urlencode({'narrow':json.dumps([{'operator':'channel','operand':channel},
+                    {'operator':'topic','operand':'qa-sounds'}]),'anchor':target,'num_before':20,'num_after':20})
+                read=request(realm+'/api/v1/messages?'+query,auth=auth)
+                anchors=[m for m in read['messages'] if m['id']==target]
+                assert read['found_anchor'] and len(anchors)==1
+                assert anchors[0]['stream_id']==channel and anchors[0]['subject']=='qa-sounds'
+                request(realms[other]+'/api/v1/messages?'+query,auth=auth,status=401)
+        after=request(control+'/stats')['publishes']
+        assert after[str(uid)]==before[str(uid)]+len(expected) and after[str(other)]==before[str(other)]
+        print('Personal sound fixture: nine exact bridge priorities and authenticated anchors PASS for account',uid,flush=True)
+    state=request(control+'/stats')
+    assert state['posts']=={'101':0,'102':1} and state['forward_posts']=={'101':[],'102':[]}
+    print('Stage B synthetic personal-sound wire PASS (not Android/device evidence)',flush=True)
+
+
+log_name = ('negative-enrollment-preflight.log' if negative_enrollment else
+            'personal-sound-preflight.log' if personal_sounds else 'managed-preflight.log')
+with (fixture.parent / log_name).open('w') as log:
     server = subprocess.Popen([sys.executable, str(Path(__file__).with_name('managed_server.py')),
         str(fixture), str(certdir/'ca.pem'), str(certdir/'server.pem'), str(certdir/'server.key')],
         stdout=log, stderr=subprocess.STDOUT)
@@ -101,6 +183,9 @@ with (fixture.parent / ('negative-enrollment-preflight.log' if negative_enrollme
             raise RuntimeError('Synthetic managed server startup or bridge history not confirmed')
         if negative_enrollment:
             check_negative_enrollment()
+            sys.exit(0)
+        if personal_sounds:
+            check_personal_sounds()
             sys.exit(0)
         assert request(realm+'/api/v1/server_settings')['result'] == 'success'
         request(realm+'/api/v1/register', auth='Basic invalid', form={},status=401)

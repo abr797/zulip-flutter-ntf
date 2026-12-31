@@ -9,11 +9,21 @@ import 'example_data.dart' as eg;
 
 void main() {
   test('export two managed synthetic accounts', () {
+    final personalSounds = Platform.environment['QA_PERSONAL_SOUND_FIXTURE'] == '1';
     final first = eg.user(userId: 101, deliveryEmail: 'qa-first@example.invalid', fullName: 'QA First');
     final second = eg.user(userId: 102, deliveryEmail: 'qa-second@example.invalid', fullName: 'QA Second');
     final other = eg.user(userId: 103, deliveryEmail: 'qa-other@example.invalid', fullName: 'QA Sender');
     final channel = eg.stream(streamId: 42, name: 'qa-channel', firstMessageId: 201,
       canSendMessageGroup: eg.groupSetting(members: [first.userId, second.userId]));
+    final channels = [
+      channel,
+      if (personalSounds)
+        eg.stream(streamId: 43, name: 'qa-projects', firstMessageId: 201,
+          canSendMessageGroup: eg.groupSetting(members: [first.userId, second.userId])),
+      if (personalSounds)
+        eg.stream(streamId: 44, name: 'qa-unconfigured', firstMessageId: 201,
+          canSendMessageGroup: eg.groupSetting(members: [first.userId, second.userId])),
+    ];
     final accounts = [first, second].map((self) {
       final realm = Uri.parse(self.userId == 101 ? 'https://127.0.0.1:18765' : 'https://127.0.0.1:18768');
       final bot = eg.user(userId: self.userId == 101 ? 77 : 88,
@@ -38,7 +48,7 @@ void main() {
         realmIconUrl: realm.resolve('/static/icon.png'),
         serverEmojiDataUrl: realm.resolve('/static/emoji.json'),
         realmPresenceDisabled: true, realmUsers: [first, second, bot, other],
-        streams: [channel], subscriptions: [eg.subscription(channel)],
+        streams: channels, subscriptions: [for (final item in channels) eg.subscription(item)],
         recentPrivateConversations: [RecentDmConversation(
           userIds: [other.userId], maxMessageId: dm.id),
           RecentDmConversation(userIds: [if (self.userId == 101) second.userId else first.userId, other.userId],
@@ -54,13 +64,19 @@ void main() {
         sub['color'] = '#${(color & 0xffffff).toRadixString(16).padLeft(6, '0')}';
       }
       final parsed = InitialSnapshot.fromJson(register);
-      expect(parsed.subscriptions.single.color, snapshot.subscriptions.single.color);
-      // Explicitly assert both synthetic identities are allowed to post.
+      expect(parsed.subscriptions.map((s) => s.streamId), unorderedEquals(channels.map((s) => s.streamId)));
+      expect(parsed.streams.map((s) => s.streamId), unorderedEquals(channels.map((s) => s.streamId)));
+      // Explicitly assert both synthetic identities may post in each channel.
       // eg.stream otherwise defaults to the unrelated eg.selfUser fixture.
-      final posting = parsed.subscriptions.single.canSendMessageGroup as GroupSettingValueNameless;
-      expect(posting.directMembers, unorderedEquals([first.userId, second.userId]));
-      expect(posting.directSubgroups, isEmpty);
-      expect(parsed.streams.single.canSendMessageGroup!.toJson(), posting.toJson());
+      for (final sub in parsed.subscriptions) {
+        final expected = snapshot.subscriptions.singleWhere((s) => s.streamId == sub.streamId);
+        final stream = parsed.streams.singleWhere((s) => s.streamId == sub.streamId);
+        expect(sub.color, expected.color);
+        final posting = sub.canSendMessageGroup as GroupSettingValueNameless;
+        expect(posting.directMembers, unorderedEquals([first.userId, second.userId]));
+        expect(posting.directSubgroups, isEmpty);
+        expect(stream.canSendMessageGroup!.toJson(), posting.toJson());
+      }
       expect(parsed.recentPrivateConversations.first.userIds, [other.userId]);
       expect(parsed.recentPrivateConversations.first.maxMessageId, dm.id);
       expect(parsed.recentPrivateConversations.last.maxMessageId, group.id);
@@ -72,11 +88,28 @@ void main() {
         eg.dmMessage(id: id + 13, from: other, to: [first, second], content: '<p>QA neighbor group</p>'),
         eg.streamMessage(id: id + 14, sender: other, stream: channel, topic: 'Темa QA', content: '<p>QA neighbor Unicode</p>'),
         eg.streamMessage(id: id + 15, sender: other, stream: channel, topic: '', content: '<p>QA neighbor empty</p>')];
+      if (personalSounds) {
+        // All nine exact numeric anchors are independent of legacy message IDs.
+        final cases = [(21, 0), (22, 1), (23, 2), (24, 0), (25, 1),
+          (26, 2), (27, 2), (28, 2), (29, 2)];
+        for (final (offset, index) in cases) {
+          final message = eg.streamMessage(id: id + offset, sender: other,
+            stream: channels[index], topic: 'qa-sounds', content: '<p>QA personal fixture ${self.userId} $offset</p>');
+          final wire = jsonDecode(jsonEncode(message.toJson())) as Map<String, dynamic>;
+          expect(wire['stream_id'], channels[index].streamId);
+          expect(wire['display_recipient'], channels[index].name);
+          expect(wire['subject'], 'qa-sounds');
+          expect(Message.fromJson(wire).id, id + offset);
+          messages.add(message);
+        }
+        expect(messages.map((m) => m.id).toSet().length, messages.length);
+      }
       for (final m in <Message>[...messages, botReply, botRequest]) {
         final wire = jsonDecode(jsonEncode(m.toJson())) as Map<String, dynamic>;
         expect(Message.fromJson(wire).id, m.id);
       }
-      return {'realm': realm.toString(), 'bot_id': bot.userId, 'settings': settings.toJson(), 'login': FetchApiKeyResult(apiKey: account.apiKey, email: account.email,
+      return {if (personalSounds) 'personal_sounds': true,
+        'realm': realm.toString(), 'bot_id': bot.userId, 'settings': settings.toJson(), 'login': FetchApiKeyResult(apiKey: account.apiKey, email: account.email,
           userId: account.userId).toJson(), 'register': register,
         'messages': messages.map((m) => m.toJson()).toList(),
         'bot_reply': botReply.toJson(), 'bot_request': botRequest.toJson()};

@@ -25,6 +25,7 @@ from ntfy4zulip.ntfy import NtfyClient
 from ntfy4zulip.poller import NotificationPoller
 from ntfy4zulip.topics import topic_for_user
 from ux_fixture import channel_topics, requested_message, forward_destination
+from personal_sound_fixture import personal_candidate
 
 ZULIP = {101:'https://127.0.0.1:18765',102:'https://127.0.0.1:18768'}
 NTFY = {101:'https://127.0.0.1:18766',102:'https://127.0.0.1:18766/other'}
@@ -423,7 +424,7 @@ class Fixture:
         events=[event for history in self.ntf_history.values() for event in history]
         return web.json_response({'topics':list(self.topic_ids), 'endpoint':NTFY[101], 'endpoints':list(NTFY.values()),
             'clicks':sorted({e['click'] for e in events if e.get('click')}),
-            'previews':sorted({e['message'] for e in events if e.get('message','').startswith(('**QA Sender:** QA bridge ','QA negative '))}),
+            'previews':sorted({e['message'] for e in events if e.get('message','').startswith(('**QA Sender:** QA bridge ','**QA Sender:** QA personal ','QA negative '))}),
             'credentials':[PASSWORD,*[a['login']['api_key'] for a in self.accounts.values()]]})
 
     async def control_publish(self, request):
@@ -449,6 +450,42 @@ class Fixture:
             self.ntf_history[uid].pop()
         return web.json_response({'sent':sent,'failed':failed,'message_id':message['id'],
             'event_id':event_id})
+
+    async def control_personal_sound_publish(self, request):
+        # Host-only and opt-in. Never infer a channel from title or arbitrary
+        # input; use the actual pinned Dart fixture and authenticated realm.
+        params = await request.json()
+        if not isinstance(params, dict) or set(params) != {'user', 'case'}:
+            return error(400)
+        uid, case = params['user'], params['case']
+        if type(uid) is not int or uid not in self.accounts:
+            return error(400)
+        resolved = personal_candidate(self.accounts[uid], uid, case)
+        if resolved is None:
+            return error(400)
+        message, options = resolved
+        candidate = NotificationCandidate(message_id=message['id'],
+            date_sent=datetime.now(timezone.utc), sender_id=103, sender_full_name='QA Sender',
+            target_user_id=uid, target_full_name='QA', content=f'QA personal {uid} {case}',
+            topic_name=message['subject'], is_channel_message=True,
+            stream_id=message['stream_id'], stream_name=message['display_recipient'],
+            dm_user_ids=(), folder_name=options['folder_name'],
+            user_message_flags=options['user_message_flags'])
+        class DB:
+            def fetch_candidates(self): return [candidate]
+            def recheck_unread(self, keys): return set(keys)
+        poller = NotificationPoller(database=DB(), ntfy=self.ntfy[uid], zulip_site=ZULIP[uid],
+            topic_secret=self.secret, topic_prefix='qa',
+            default_priority=options['default_priority'], folder_priorities={'qa-max':5})
+        before = self.publishes[uid]
+        sent, failed = await poller.scan_once()
+        if sent != 1 or failed != 0 or self.publishes[uid] != before+1:
+            return error(409)
+        event = self.ntf_history[uid][-1]
+        if event.get('priority') != options['expected_priority']:
+            return error(409)
+        return web.json_response({'sent':sent,'failed':failed,'message_id':message['id'],
+            'event_id':event['id']})
 
     async def control_negative(self, request):
         # Deliberately malformed synthetic messages, not valid poller output.
@@ -490,6 +527,7 @@ async def main():
         control.router.add_post('/ux-raw',state.control_ux_raw); control.router.add_post('/stream-control',state.control_stream); control.router.add_post('/replay',state.control_replay)
         control.router.add_get('/audit',state.control_audit)
         control.router.add_post('/negative',state.control_negative)
+        control.router.add_post('/personal-sound-publish',state.control_personal_sound_publish)
         control.router.add_post('/seed-invalid-enrollment',state.control_seed_invalid_enrollment)
         control.router.add_post('/release-enrollment',state.control_release_enrollment)
         control.router.add_post('/catalog',state.control_catalog)
