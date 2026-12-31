@@ -1,7 +1,7 @@
 import unittest
 
 from personal_sound_routing import (category_added, event_key, expected_route,
-    local_test_key, local_effects_unchanged, LOCAL_EFFECT_COUNTERS, personal_dnd_case)
+    local_test_key, local_effects_unchanged, LOCAL_EFFECT_COUNTERS, personal_dnd_case, _scroll_action, SETTINGS)
 from test_personal_sound_evidence import APP, OWNER, KEY, TEST_KEY, pref, DEFAULT
 
 class RoutingEvidenceTest(unittest.TestCase):
@@ -84,5 +84,43 @@ class RoutingEvidenceTest(unittest.TestCase):
             self.assertEqual(expected_route(case,OWNER,rules),expected)
         self.assertEqual(expected_route('first-low','b'*64,rules),('ntf-message-2',2))
         self.assertEqual(expected_route('second-max','b'*64,rules),('ntf-message-5',4))
+
+class SoundSelectorTest(unittest.TestCase):
+    def test_native_sound_label_and_fail_closed(self):
+        class FakeUx:
+            def __init__(self, *, visible=True, enabled=True, duplicate=False,
+                         focus=SETTINGS, title=True, package=SETTINGS):
+                self.visible=visible; self.focus=focus; self.title=title
+                self.package=package; self.swipes=0
+                self.sound={'package':package,'enabled':str(enabled).lower(),
+                            'clickable':'false','text':'Sound'}
+                self.duplicate=duplicate
+            def focused_component(self): return self.focus+'/Screen'
+            def candidates(self,text,*,package,clickable=False):
+                if package != self.package: return []
+                if text == 'Individual sound test': return [{'enabled':'true'}] if self.title else []
+                if text != 'Sound' or not self.visible or clickable: return []
+                return [self.sound]*(2 if self.duplicate else 1)
+            def nodes(self):
+                return [{'package':self.package,'scrollable':'true',
+                         'resource-id':self.package+':id/recycler_view'}]
+            def bounds(self,node): return (0,0,100,100)
+            def adb(self,*args):
+                if args[:3] != ('shell','input','swipe'): raise AssertionError(args)
+                self.swipes+=1; self.visible=True
+        def poll(read,description,seconds):
+            value=read()
+            if not value: raise RuntimeError(description)
+            return value
+        def select(ux,package=SETTINGS):
+            return _scroll_action(ux,'Sound',package,'Individual sound test',poll)
+        for visible in (True,False):
+            ux=FakeUx(visible=visible)
+            self.assertIs(select(ux),ux.sound)
+            self.assertEqual(ux.swipes,0 if visible else 1)
+        for ux in (FakeUx(enabled=False),FakeUx(duplicate=True),FakeUx(focus=APP),FakeUx(title=False)):
+            with self.assertRaises(RuntimeError): select(ux)
+            self.assertEqual(ux.swipes,0)
+        with self.assertRaises(RuntimeError): select(FakeUx(focus=APP,package=APP),APP)
 
 if __name__=='__main__': unittest.main()

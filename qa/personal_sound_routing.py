@@ -138,10 +138,21 @@ def _scroll_action(ux, text, package, page, wait_until):
     for attempt in range(4):
         if not _focus(ux, package) or not ux.candidates(page, package=package):
             raise RuntimeError('Expected settings page not focused')
-        node = _exact_action(ux, text, package)
+        if package == SETTINGS and text == 'Sound':
+            # Native Preference labels need not themselves be clickable.
+            # Use the same exact enabled label contract as default_sound_node.
+            matches = ux.candidates(text, package=package)
+            print('Native Sound selector:', {'attempt': attempt,
+                'exact': len(matches),
+                'enabled': sum(n.get('enabled') == 'true' for n in matches),
+                'clickable': sum(n.get('clickable') == 'true' for n in matches)}, flush=True)
+            node = matches[0] if len(matches) == 1 and matches[0].get('enabled') == 'true' else None
+        else:
+            node = _exact_action(ux, text, package)
+            matches = ux.candidates(text, package=package) if node is None else []
         if node is not None:
             return node
-        if ux.candidates(text, package=package) or attempt == 3:
+        if matches or attempt == 3:
             break
         views = [ux.bounds(n) for n in ux.nodes() if n.get('package') == package
                  and n.get('scrollable') == 'true' and ux.bounds(n)
@@ -188,7 +199,9 @@ def select_tone(ux, category, before, excluded, wait_until):
     if ux.preferences() != before or not ux.granted() or ux.zen() != '0':
         raise RuntimeError('Category preconditions changed')
     sound = _scroll_action(ux,'Sound',SETTINGS,title,wait_until)
-    if ux.preferences() != before or not _focus(ux,SETTINGS):
+    if (ux.preferences() != before or not _focus(ux,SETTINGS)
+            or not ux.candidates(title,package=SETTINGS)
+            or not ux.granted() or ux.zen() != '0'):
         raise RuntimeError('Unexpected OS preference transition before tone choice')
     ux.tap(sound)
     def choices():
