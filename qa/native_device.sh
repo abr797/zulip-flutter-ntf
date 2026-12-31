@@ -14,12 +14,27 @@ export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mode="${6:-signed}"
-[[ "$mode" == signed || "$mode" == native-preflight ]]
+[[ "$mode" == signed || "$mode" == native-preflight || "$mode" == routing-diagnostic ]]
 port=5560
 if [[ "$mode" == native-preflight ]]; then port=5558; fi
 serial="emulator-$port"
 app=io.github.abr797.pulse
 apk="$run/zulip/build/app/outputs/flutter-apk/app-release.apk"
+if [[ "$mode" == routing-diagnostic ]]; then
+  [[ "${QA_ROUTING_DIAGNOSTIC:-}" == true && "${QA_SELECTED_SUITES:-}" == ux-personal-sounds-routing ]]
+  apk="$run/zulip/build/app/outputs/flutter-apk/app-debug.apk"
+  test -s "$apk"
+  test ! -e "$run/configured-apk.sha256"
+  test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$(cat "$run/routing-debug.sha256")"
+  "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$run/routing-debug-apksigner.txt"
+  test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/routing-debug-apksigner.txt")" = 1
+  grep -Eq '^Signer #1 certificate DN: .*CN=Android Debug(,|$)' "$run/routing-debug-apksigner.txt"
+  "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$run/routing-debug-badging.txt"
+  grep -q "^package: name='io.github.abr797.pulse'" "$run/routing-debug-badging.txt"
+  grep -q '^application-debuggable' "$run/routing-debug-badging.txt"
+  grep -q "^native-code:.*'x86_64'" "$run/routing-debug-badging.txt"
+  echo 'Verified debug-only APK for routing diagnosis; not signed acceptance'
+fi
 if [[ "$mode" == signed ]]; then
 [[ -s "$apk" ]]
 # The exact candidate is verified before any installation. This repeats
@@ -141,7 +156,7 @@ grep -q "^native-code:.*'x86_64'" "$run/official-badging.txt"
 sha256sum "$official"
 adbq install "$official"
 adbq shell pm path com.zulipmobile | grep -q '^package:'
-echo 'Official upstream APK installed without launching it; coexistence checked during signed pulse cases'
+echo 'Official upstream APK installed without launching it'
 
 # Exactly one verified app APK is reused. Each QA package gets a fresh
 # install and independent synthetic server state on this isolated emulator.
@@ -156,4 +171,6 @@ if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
   read -r -a selected <<< "$QA_SELECTED_SUITES"
   suite_args=(--suites "${selected[@]}")
 fi
-python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${suite_args[@]}"
+mode_args=()
+if [[ "$mode" == routing-diagnostic ]]; then mode_args=(--routing-diagnostic); fi
+python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${mode_args[@]}" "${suite_args[@]}"

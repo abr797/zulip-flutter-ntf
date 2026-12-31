@@ -120,6 +120,7 @@ def main():
     parser.add_argument('serial')
     parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
     parser.add_argument('--budget-seconds',type=int,default=4800)
+    parser.add_argument('--routing-diagnostic',action='store_true',help='debug-only routing observation, never acceptance')
     args=parser.parse_args()
     if args.suites is None:
         parser.error('Stage B draft requires explicit selected suites; not full acceptance')
@@ -127,8 +128,17 @@ def main():
     execution=expand_suites(selected)
     if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
-    apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
-    expected=(args.run/'configured-apk.sha256').read_text().strip()
+    if args.routing_diagnostic:
+        if selected != [PERSONAL_ROUTING] or (args.run/'configured-apk.sha256').exists():
+            parser.error('Debug routing diagnosis only; signed-candidate state forbidden')
+        apk=args.run/'zulip/build/app/outputs/flutter-apk/app-debug.apk'
+        expected=(args.run/'routing-debug.sha256').read_text().strip()
+        print('DEBUG ROUTING DIAGNOSTIC ONLY — signed candidate QA NOT RUN',flush=True)
+    else:
+        apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
+        expected=(args.run/'configured-apk.sha256').read_text().strip()
+    if not re.fullmatch(r'[0-9a-f]{64}',expected):
+        parser.error('Expected exact SHA-256')
     predecessor_digest='d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d'
     legacy_fixture=args.run/'managed-fixture.json'
     personal_fixture=args.run/'managed-personal-fixture.json'
@@ -266,6 +276,8 @@ def main():
     if 'ux-notifications' in selected:
         results['ux-notifications']=notification_result(cases)
         print('QA RESULT ux-notifications: '+results['ux-notifications'],flush=True)
+    if args.routing_diagnostic:
+        print('Diagnostic result only; all mandatory signed-candidate suites NOT RUN',flush=True)
     print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
     if args.suites is not None:

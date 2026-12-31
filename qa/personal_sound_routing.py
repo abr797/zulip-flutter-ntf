@@ -43,6 +43,63 @@ def event_key(lines, event, owner=None):
     return matches[0] if matches else None
 
 
+LOCAL_EFFECT_COUNTERS = ('posts', 'post_attempts', 'forward_posts', 'publishes',
+                         'history_count', 'navigation_reads', 'navigation_serial',
+                         'numeric_reads', 'numeric_serial')
+
+
+def local_test_key(before, after, owner):
+    """Exactly one fresh reserved test identity from the chosen lifetime."""
+    if not re.fullmatch(r'[0-9a-f]{64}', owner):
+        raise RuntimeError('Invalid selected account lifetime')
+    candidates = []
+    for key in after:
+        fields = key.split('|')
+        if key in before or len(fields) < 2 or fields[1] != APP or ':test:' not in key:
+            continue
+        tag = TAG.fullmatch(fields[3]) if len(fields) == 5 else None
+        if (not tag or tag[1] != owner or not tag[2].startswith('test:')
+                or fields[0] != '0' or fields[2] != '5133382' or not fields[4].isdigit()):
+            raise RuntimeError('Wrong or malformed fresh local-test identity')
+        candidates.append(key)
+    if len(candidates) > 1:
+        raise RuntimeError('Multiple fresh local-test notifications')
+    return candidates[0] if candidates else None
+
+
+def local_effects_unchanged(before, after):
+    """No synthetic publish, message write, enrollment or navigation side effect.
+
+    Routine background event polling is not a local-test network claim.
+    """
+    return all(k in before and k in after and before[k] == after[k]
+               for k in LOCAL_EFFECT_COUNTERS)
+
+
+def selected_local_test(ux, wait_until, owner, category, prefs):
+    # Execute while only the first configured rule exists: the actual Test
+    # action must be unique, not a guessed index of two identical buttons.
+    if not _focus(ux, APP) or ux.preferences() != prefs or not ux.granted() or ux.zen() != '0':
+        raise RuntimeError('Personal local test prerequisites changed')
+    if not PERSONAL.fullmatch(category) or PERSONAL.fullmatch(category)[1] != owner:
+        raise RuntimeError('Local test category does not belong to selected account')
+    before = ux.control('/stats')
+    keys = set(ux.adb('shell','cmd','notification','list').splitlines())
+    ux.tap(_scroll_action(ux,'Test',APP,'Individual sounds',wait_until))
+    ux.contains('Request sent to Android. Check notification and sound; this is not a delivery test.')
+    key = wait_until(lambda: local_test_key(keys,
+        ux.adb('shell','cmd','notification','list').splitlines(),owner),
+        'one fresh selected-category local test')
+    wait_until(lambda: active_interception(
+        ux.adb('shell','dumpsys','notification','--noredact'),key,category,3,
+        local_test=True) is False, 'selected local test exact category and null contentIntent')
+    if (local_test_key(keys,ux.adb('shell','cmd','notification','list').splitlines(),owner) != key
+            or not local_effects_unchanged(before,ux.control('/stats'))
+            or ux.preferences() != prefs or not ux.granted() or ux.zen() != '0'):
+        raise RuntimeError('Unexpected local-test side effect or changed OS preferences')
+    print('Actual selected-category local test: unique native record, null contentIntent, unchanged relevant synthetic counters',flush=True)
+
+
 def category_added(before, after, owner, channel):
     """Exactly one newly created target category; preserve every peer."""
     if not re.fullmatch(r'[0-9a-f]{64}', owner) or type(channel) is not int or channel <= 0:
@@ -176,7 +233,7 @@ def routing_case(ux, wait_until, observe_notice):
     owners = {}
     seen = set()
 
-    def deliver(uid, case, rules):
+    def deliver(uid, case, rules, *, intercepted=False):
         offset, _, name, _, *_ = CASES[case]
         old = ux.adb('shell','cmd','notification','list').splitlines()
         count = ux.control('/stats')['publishes']
@@ -195,8 +252,8 @@ def routing_case(ux, wait_until, observe_notice):
         owners.setdefault(uid,owner)
         category,importance = expected_route(case,owner,rules)
         wait_until(lambda: active_interception(
-            ux.adb('shell','dumpsys','notification','--noredact'),key,category,importance) is False,
-            'exact native channel/importance and non-interception')
+            ux.adb('shell','dumpsys','notification','--noredact'),key,category,importance) is intercepted,
+            'exact native channel/importance and expected DND interception')
         print(f'Observed real Android routing: account={uid}, case={case}',flush=True)
         return name,event
 
@@ -242,6 +299,8 @@ def routing_case(ux, wait_until, observe_notice):
         ux.contains('Category available · '+category[-12:])
         if ux.preferences() != after:
             raise RuntimeError('Personal tone choice changed after return')
+        if channel == 42:
+            selected_local_test(ux,wait_until,owners[102],category,after)
     first,second = (rules[(owners[102],c)] for c in (42,43))
     final = ux.preferences()
     if not distinct_personal_tones(first,final[first],second,final[second]):
@@ -258,4 +317,24 @@ def routing_case(ux, wait_until, observe_notice):
             raise RuntimeError('Delivery changed OS preferences')
     if not ux.granted() or ux.zen()!='0':
         raise RuntimeError('Permission or DND changed during routing')
-    print('Stage B routing case: actual two system tone choices and routing PASS; physical audibility NOT RUN',flush=True)
+    # Same actual selected category, three independent fresh events with
+    # normal -> total-silence -> restored normal OS state. Never equate
+    # notification presence with audible playback.
+    deliver(102,'first-low',rules)
+    try:
+        ux.adb('shell','cmd','notification','set_dnd','none')
+        wait_until(lambda: ux.zen() == '2','actual total-silence DND enabled')
+        if ux.preferences() != final or not ux.granted():
+            raise RuntimeError('DND unexpectedly changed channel or permission preferences')
+        deliver(102,'first-low',rules,intercepted=True)
+        if ux.zen() != '2' or ux.preferences() != final or not ux.granted():
+            raise RuntimeError('DND interception prerequisites changed')
+    finally:
+        ux.adb('shell','cmd','notification','set_dnd','off')
+        wait_until(lambda: ux.zen() == '0','original DND restored')
+        if ux.preferences() != final or not ux.granted():
+            raise RuntimeError('DND restoration changed other preferences')
+    deliver(102,'first-low',rules)
+    if ux.zen() != '0' or ux.preferences() != final or not ux.granted():
+        raise RuntimeError('Restored DND control changed preferences')
+    print('Stage B routing case: actual tone choices, routing, selected local test and OS DND PASS; physical audibility NOT RUN',flush=True)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exact pinned source/toolchain/test gates; no release APK or signing secrets."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from personal_sound_jvm import REQUIRED_PERSONAL_SOUND_TESTS, exact_personal_sou
 
 def main():
     fork=baseline.fork
+    diagnostic=os.environ.get('QA_ROUTING_DIAGNOSTIC')=='true'
     lock=fork.read_lock(ROOT)
     pin=lock['toolchain']
     fork.require_clean_pin_and_delta(ROOT)
@@ -100,15 +102,18 @@ def main():
     execute([flutter,'config','--jdk-dir',jdk,'--android-sdk',android])
     execute([flutter,'pub','get','--enforce-lockfile'])
     # New product tree: cache is dependency-only, not test evidence.
-    execute([flutter,'analyze','--no-pub'])
-    execute([flutter,'test','--no-pub'])
-    policy=workspace/'test/qa_universal_policy_test.dart'
-    fork.require(not policy.exists(),'QA policy test path collision')
-    try:
-        shutil.copyfile(QA/'universal_policy_test.dart',policy)
-        execute([flutter,'test','--no-pub','test/qa_universal_policy_test.dart'])
-    finally:
-        policy.unlink(missing_ok=True)
+    if not diagnostic:
+        execute([flutter,'analyze','--no-pub'])
+        execute([flutter,'test','--no-pub'])
+        policy=workspace/'test/qa_universal_policy_test.dart'
+        fork.require(not policy.exists(),'QA policy test path collision')
+        try:
+            shutil.copyfile(QA/'universal_policy_test.dart',policy)
+            execute([flutter,'test','--no-pub','test/qa_universal_policy_test.dart'])
+        finally:
+            policy.unlink(missing_ok=True)
+    else:
+        print('Routing debug diagnostic only: full Flutter/JVM/lint/native gates NOT RUN in this invocation; Stage A exact source evidence retained separately',flush=True)
     fixture=workspace/'test/qa_managed_fixture_export_test.dart'
     fork.require(not fixture.exists(),'QA test path collision')
     fixture_path=run/'managed-fixture.json'
@@ -135,6 +140,23 @@ def main():
         fork.require(re.search(r'^Gradle '+re.escape(pin['gradle'])+r'\s*$',version,re.M),'Gradle pin mismatch')
         fork.require(re.search(r'^Launcher JVM:\s+'+str(pin['jdk_major'])+r'(?:\.|\s|$)',version,re.M),'Gradle launcher JDK mismatch')
         fork.require(re.search(r'^Daemon JVM:\s+'+re.escape(str(jdk))+r'(?:\s|$)',version,re.M),'Gradle daemon JDK mismatch')
+    if diagnostic:
+        # A separate debug-only tracer bullet before any use of the permanent
+        # signer. Never create a configured release candidate digest here.
+        execute([flutter,'build','apk','--debug','--no-pub','--target-platform=android-x64'])
+        check_gradle()
+        fork.require(not fork.git(workspace,'status','--porcelain','--untracked-files=all'),
+                     'Debug diagnostic changed tracked or unknown source files')
+        apk=workspace/'build/app/outputs/flutter-apk/app-debug.apk'
+        fork.require(apk.is_file() and apk.stat().st_size>0,'Missing debug diagnostic APK')
+        fork.require(not (workspace/'build/app/outputs/flutter-apk/app-release.apk').exists(),
+                     'Unexpected release APK in diagnostic')
+        fork.require(not (run/'configured-apk.sha256').exists(),'Unexpected signed-candidate digest')
+        with apk.open('rb') as f:
+            digest=hashlib.file_digest(f,'sha256').hexdigest()
+        (run/'routing-debug.sha256').write_text(digest+'\n')
+        print('Debug routing diagnostic APK SHA-256 '+digest,flush=True)
+        return
     execute([flutter,'build','apk','--debug','--config-only'])
     check_gradle()
     execute([gradle,':app:testDebugUnitTest'])

@@ -1,7 +1,8 @@
 import unittest
 
-from personal_sound_routing import category_added, event_key, expected_route
-from test_personal_sound_evidence import APP, OWNER, KEY, pref, DEFAULT
+from personal_sound_routing import (category_added, event_key, expected_route,
+    local_test_key, local_effects_unchanged, LOCAL_EFFECT_COUNTERS)
+from test_personal_sound_evidence import APP, OWNER, KEY, TEST_KEY, pref, DEFAULT
 
 class RoutingEvidenceTest(unittest.TestCase):
     def test_exact_key_only_and_wrong_owner(self):
@@ -14,6 +15,23 @@ class RoutingEvidenceTest(unittest.TestCase):
             with self.subTest(rows=len(rows),owner=owner is not None):
                 with self.assertRaises(RuntimeError):
                     event_key(rows,'QA0000000001',owner)
+
+    def test_local_test_requires_single_fresh_correct_owner(self):
+        old = TEST_KEY.replace('12345678','87654321')
+        self.assertEqual(local_test_key({old},[old,KEY,TEST_KEY],OWNER),TEST_KEY)
+        self.assertIsNone(local_test_key({TEST_KEY},[TEST_KEY,KEY],OWNER))
+        for keys in ([TEST_KEY,TEST_KEY], [TEST_KEY,old],
+                     [TEST_KEY.replace(OWNER,'d'*64)], [TEST_KEY.replace('|5133382|','|0|')],
+                     [TEST_KEY+'|extra'], [TEST_KEY.replace('12345678','invalid')]):
+            with self.assertRaises(RuntimeError):
+                local_test_key(set(),keys,OWNER)
+
+    def test_local_effects_fail_closed_on_missing_or_changed_counter(self):
+        before = {key:0 for key in LOCAL_EFFECT_COUNTERS}
+        self.assertTrue(local_effects_unchanged(before,{**before,'subscriptions':99}))
+        for key in LOCAL_EFFECT_COUNTERS:
+            self.assertFalse(local_effects_unchanged(before,{**before,key:1}))
+            self.assertFalse(local_effects_unchanged(before,{k:v for k,v in before.items() if k!=key}))
 
     def test_exact_new_category_preserves_every_peer(self):
         # Literal SHA256 of 64 a's followed by :42.

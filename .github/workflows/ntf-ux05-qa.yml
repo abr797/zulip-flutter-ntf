@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 Stage B routing host checks only
+name: pulse NTF-UX-05 debug routing diagnostic only
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -12,32 +12,211 @@ jobs:
   qa:
     if: github.repository == 'abr797/zulip-flutter-ntf' && github.ref == 'refs/heads/qa/ntf-ux05-20261230'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 210
     env:
       QA_EXPECTED_MAIN: 09ab2a6356d0cef5d48240e3a3634e6a2439d522
       QA_EXPECTED_TREE: 5f1e8a1081077539741e1603c66b27fc77743f4b
+      QA_SCOPE_READY: 'true' # Owner admitted NTF-UX-05 QA; debug routing diagnostic only.
+      CI: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      DART_SUPPRESS_ANALYTICS: 'true'
     steps:
-      - name: Current main gate and routing host checks (no APK or device)
+      - name: Exact accepted source and reviewed QA harness
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$QA_SCOPE_READY" = true || { echo "NTF-UX-05 preflight is not admitted"; exit 1; }
+          git --version
+          python3 --version
+          df -h
+          git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
+          git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor e7b7ebfd678961d4538a9d7d108ae8a588f2f520 "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor ba20c01e3e3cd8002b7d3f4d5de9d845f598c07e "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor d762d0c9b217b80851d6cd2a6d180312206f367f "$GITHUB_SHA"
+          # Current origin/main KISS and NTF-UX-05 source completion, not only historical source.
+          bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
+          for test in test_native_instrumentation.py test_synthetic_smoke.py test_baseline_retry.py test_adb_root.py test_foreground_probe.py test_managed_selector.py test_sequential_qa.py test_warm_dependency.py test_foreground_timing_diagnostic.py test_park_ux_preflight.py test_ux_device.py test_personal_sound_evidence.py test_personal_sound_fixture.py test_personal_sound_routing.py; do
+            python3 "$RUNNER_TEMP/ntf/qa/$test" -v
+          done
+          python3 -m py_compile "$RUNNER_TEMP/ntf/qa/personal_sound_routing.py" "$RUNNER_TEMP/ntf/qa/managed_smoke.py" "$RUNNER_TEMP/ntf/qa/sequential_qa.py" "$RUNNER_TEMP/ntf/qa/prepare_pulse_candidate.py"
+          bash -n "$RUNNER_TEMP/ntf/qa/native_device.sh"
+          if python3 "$RUNNER_TEMP/ntf/qa/sequential_qa.py" /nonexistent /nonexistent /nonexistent emulator-5560 --routing-diagnostic --suites reinstall; then
+            echo 'Debug diagnostic accepted forbidden upgrade scope'; exit 1
+          fi
+          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" "$QA_EXPECTED_MAIN"
+          cd "$RUNNER_TEMP/main-exact"
+          test "$(git rev-parse HEAD)" = "$QA_EXPECTED_MAIN"
+          python3 scripts/roadmap_gate.py --kiss-cycle
+          python3 -m unittest discover -s tests -v
+          python3 -c 'import json,os; d=json.load(open("delta/manifest.json")); assert d["tree"] == os.environ["QA_EXPECTED_TREE"]'
+          git init "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" remote add origin https://github.com/zulip/zulip-flutter.git
+          git -C "$RUNNER_TEMP/upstream" fetch --no-tags --depth=1 origin 92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1
+          git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD^{tree})" = 19fe80ac5611bce5d62cf4cf499c81128d1a0e3a
+          python3 scripts/fork.py verify --source "$RUNNER_TEMP/upstream"
+          python3 scripts/fork.py load --source "$RUNNER_TEMP/upstream" --workspace "$RUNNER_TEMP/roundtrip"
+          test "$(git -C "$RUNNER_TEMP/roundtrip" rev-parse HEAD^{tree})" = "$QA_EXPECTED_TREE"
+          python3 scripts/fork.py save --workspace "$RUNNER_TEMP/roundtrip"
+          python3 scripts/fork.py verify --source "$RUNNER_TEMP/upstream"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'Exact pinned FORK load/save/verify PASS (unchanged delta)'
+          echo 'Historical public module cache reused: pinned Gradle/JDK/Flutter and dependency graph unchanged; no signing or application data cached.'
+      - name: Restore only public Gradle dependency cache
+        id: gradle-cache
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-modules
+          key: ntf-public-modules-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-flutter-a29b620b741a1f1a5a0e371c87a59d06f4984865
+      - name: Restore independent exact public dependency seed on full-cache miss
+        id: seed-cache
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-seed
+          key: ntf-public-seed-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-gradle9.5.0-robolectric-nativeruntime-dist-compat-1.0.16
+      - name: Actually resolve exact repeatedly throttled JAR before Android SDK or build
+        id: seed
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        shell: bash
+        timeout-minutes: 22
+        env:
+          QA_SEED_CACHE_HIT: ${{ steps.seed-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          # Never import a partial-prefix full or seed cache.
+          rm -rf -- "$RUNNER_TEMP/qa-public-gradle-modules"
+          rm -f -- "$RUNNER_TEMP/qa-public-gradle-cache-ready"
+          options=()
+          if [[ "$QA_SEED_CACHE_HIT" == true ]]; then
+            options+=(--restore)
+          else
+            rm -rf -- "$RUNNER_TEMP/qa-public-gradle-seed"
+          fi
+          # Clean upstream tracks the wrapper properties, but Flutter generates
+          # gradlew and its JAR later. Use the same exact official distribution.
+          grep -Fxq 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.0-all.zip' "$RUNNER_TEMP/upstream/android/gradle/wrapper/gradle-wrapper.properties"
+          distro="$RUNNER_TEMP/qa-gradle-9.5.0"
+          mkdir "$distro"
+          archive="$distro/gradle-9.5.0-all.zip"
+          if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --output "$archive" 'https://services.gradle.org/distributions/gradle-9.5.0-all.zip'; then
+            echo 'INFRA BLOCKED: pinned Gradle distribution unavailable; no Android build'
+            exit 2
+          fi
+          # Official release checksum: https://gradle.org/release-checksums/
+          printf '%s  %s\n' 'a3c4ba4aca8f0075688b9c5b18939fd28e8cb4357c227da5c1d9f38343791439' "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$distro"
+          test -x "$distro/gradle-9.5.0/bin/gradle"
+          python3 "$RUNNER_TEMP/ntf/qa/warm_dependency.py" "$distro/gradle-9.5.0/bin/gradle" "$JAVA_HOME_17_X64" "$RUNNER_TEMP/qa-dependency-warm" "$RUNNER_TEMP/qa-public-gradle-seed" "${options[@]}"
+      - name: Save independent exact dependency seed before Android setup
+        if: steps.seed.outcome == 'success' && steps.seed-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/qa-public-gradle-seed
+          key: ntf-public-seed-v1-${{ runner.os }}-${{ runner.arch }}-cadf186def6f42270bfbe043830bea28b6c55d05-jdk17-gradle9.5.0-robolectric-nativeruntime-dist-compat-1.0.16
+      - name: Provision exact locked SDKs
+        id: setup
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -euxo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$JAVA_HOME/bin/java" -version
+          git clone --filter=blob:none --single-branch -b main https://github.com/flutter/flutter "$RUNNER_TEMP/flutter"
+          git -C "$RUNNER_TEMP/flutter" fetch --filter=blob:none --tags origin
+          git -C "$RUNNER_TEMP/flutter" update-ref refs/remotes/origin/master refs/remotes/origin/main
+          git -C "$RUNNER_TEMP/flutter" checkout --detach a29b620b741a1f1a5a0e371c87a59d06f4984865
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = a29b620b741a1f1a5a0e371c87a59d06f4984865
+          # Bootstrap the Flutter tool once before the runner parses --version --machine.
+          # SDK tool snapshot/cache are ignored; app pub cache remains isolated by the runner.
+          mkdir -p "$RUNNER_TEMP/flutter-bootstrap-home"
+          export HOME="$RUNNER_TEMP/flutter-bootstrap-home"
+          export PUB_CACHE="$HOME/pub-cache"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+          "$RUNNER_TEMP/flutter/bin/flutter" --version --machine > "$RUNNER_TEMP/flutter-version.json"
+          python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["frameworkRevision"]=="a29b620b741a1f1a5a0e371c87a59d06f4984865"; print(v)' "$RUNNER_TEMP/flutter-version.json"
+          test -z "$(git -C "$RUNNER_TEMP/flutter" status --porcelain --untracked-files=all)"
+          # GitHub's image may not put the installed command-line tools on PATH.
+          sdkbin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if ! test -x "$sdkbin/sdkmanager"; then
+            sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+            test -n "$sdkmanager_path"
+            sdkbin="$(dirname "$sdkmanager_path")"
+          fi
+          test -x "$sdkbin/sdkmanager" && test -x "$sdkbin/avdmanager"
+          echo "$sdkbin" >> "$GITHUB_PATH"
+          export PATH="$sdkbin:$PATH"
+          # The Owner previously authorized Android SDK licences. Runner is disposable.
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1' 'emulator' 'system-images;android-33;default;x86_64'
+          df -h
+      - name: Exact bridge test checkout and isolated dependency environment
+        id: bridge
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
+          git init "$RUNNER_TEMP/bridge"
+          git -C "$RUNNER_TEMP/bridge" remote add origin https://github.com/abr797/ntfy4zulip.git
+          git -C "$RUNNER_TEMP/bridge" fetch --no-tags --depth=1 origin 25fe40cf515d351ab1a03bdba50843450e91238d
+          git -C "$RUNNER_TEMP/bridge" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = 25fe40cf515d351ab1a03bdba50843450e91238d
+          git -C "$RUNNER_TEMP/bridge" rev-parse HEAD^{tree}
+          test -z "$(git -C "$RUNNER_TEMP/bridge" status --porcelain --untracked-files=all)"
+          python3 -m venv "$RUNNER_TEMP/bridge-venv"
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m pip install "$RUNNER_TEMP/bridge"
+          cd "$RUNNER_TEMP/bridge"
+          "$RUNNER_TEMP/bridge-venv/bin/python" -m unittest discover -s tests -v
+      - name: Exact debug routing diagnostic build and fresh synthetic wire
+        id: preflight
+        shell: bash
+        timeout-minutes: 125
+        env:
+          QA_PUBLIC_GRADLE_CACHE_HIT: ${{ steps.gradle-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          export QA_EXACT_ROOT="$RUNNER_TEMP/main-exact" QA_UPSTREAM="$RUNNER_TEMP/upstream" QA_FLUTTER_SDK="$RUNNER_TEMP/flutter"
+          export QA_RUN_DIR="$QA_EXACT_ROOT/.workspace/runner-qa" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python"
+          export QA_PUBLIC_GRADLE_CACHE_DIR="$RUNNER_TEMP/qa-public-gradle-modules" QA_PUBLIC_GRADLE_SEED_DIR="$RUNNER_TEMP/qa-public-gradle-seed"
+          export QA_ROUTING_DIAGNOSTIC=true
+          python3 "$RUNNER_TEMP/ntf/qa/prepare_pulse_candidate.py"
+      - name: Fetch and verify exact official upstream co-install APK
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          run="$RUNNER_TEMP/main-exact/.workspace/runner-qa"
+          test ! -e "$run/official-zulip-v30.0.275.apk"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 --retry 2 -o "$run/official-zulip-v30.0.275.apk" https://github.com/zulip/zulip-flutter/releases/download/v30.0.275/app-release.apk
+          printf '%s  %s\n' 7690bf1bfdb11cb31a7680c23e3bc2fae971ac9606dd149ed0d40ecc49b2b8af "$run/official-zulip-v30.0.275.apk" | sha256sum -c -
+      - name: Real isolated API33 debug routing diagnostic (not signed acceptance)
+        id: routing
+        shell: bash
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
+          export QA_ROUTING_DIAGNOSTIC=true QA_SELECTED_SUITES=ux-personal-sounds-routing
+          bash "$RUNNER_TEMP/ntf/qa/native_device.sh" "$RUNNER_TEMP/main-exact/.workspace/runner-qa" "$RUNNER_TEMP/ntf/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter" routing-diagnostic
+      - name: Record actual debug diagnostic scope
+        if: ${{ !cancelled() }}
+        env:
+          QA_ROUTING_OUTCOME: ${{ steps.routing.outcome }}
         shell: bash
         run: |
           set -euo pipefail
-          git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
-          cd "$RUNNER_TEMP/ntf"
-          git checkout --detach "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor 4eb28475533f23c9bc000db09c2817f56ee820b3 HEAD
-          bash qa/check_ntf_ux05_main.sh "$PWD" "$QA_EXPECTED_MAIN"
-          git show "$QA_EXPECTED_MAIN:delta/manifest.json" | python3 -c 'import json,sys,os; assert json.load(sys.stdin)["tree"]==os.environ["QA_EXPECTED_TREE"]'
-          for test in test_personal_sound_evidence.py test_personal_sound_fixture.py test_personal_sound_routing.py test_sequential_qa.py test_managed_selector.py test_ux_device.py; do
-            python3 "qa/$test" -v
-          done
-          python3 -m py_compile qa/personal_sound_routing.py qa/managed_smoke.py qa/sequential_qa.py qa/prepare_pulse_candidate.py
-          bash -n qa/sign_pulse_candidate.sh
-          help=$(python3 qa/managed_smoke.py --help)
-          grep -q 'ux-personal-sounds-routing' <<< "$help"
-          help=$(python3 qa/sequential_qa.py --help)
-          grep -q 'ux-personal-sounds-routing' <<< "$help"
-          if python3 qa/sequential_qa.py /nonexistent /nonexistent /nonexistent emulator-5560; then
-            echo 'Unselected Stage B unexpectedly accepted'; exit 1
-          fi
-          echo 'Host checks only. Android routing, actual sound selection, signing and full acceptance NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+          echo "NTF-UX-05 debug-only source $QA_EXPECTED_MAIN; derived tree $QA_EXPECTED_TREE; QA harness $GITHUB_SHA; routing $QA_ROUTING_OUTCOME." >> "$GITHUB_STEP_SUMMARY"
+          echo "Permanent signed candidate, mandatory same-signed-candidate matrix, physical audibility, upgrade, retention and delivery: NOT RUN. No permanent signing, upload or publication." >> "$GITHUB_STEP_SUMMARY"
+          test "$QA_ROUTING_OUTCOME" = success
