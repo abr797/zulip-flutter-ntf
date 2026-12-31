@@ -80,7 +80,9 @@ class _NtfPersonalSoundsPageState extends State<NtfPersonalSoundsPage>
     if (!mounted || store == null || ModalRoute.isCurrentOf(context) != true
         || (lifecycle != null && lifecycle != AppLifecycleState.resumed)
         || store.accountId != widget.account.id
-        || !identical(GlobalStoreWidget.of(context).perAccountSync(store.accountId), store)) return false;
+        || !identical(GlobalStoreWidget.of(context).perAccountSync(store.accountId), store)) {
+      return false;
+    }
     if (channelId == null) return true;
     final channel = store.streams[channelId];
     return channel != null && store.selfHasContentAccess(channel);
