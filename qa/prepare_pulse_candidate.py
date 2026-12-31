@@ -21,6 +21,8 @@ from personal_sound_jvm import REQUIRED_PERSONAL_SOUND_TESTS, exact_personal_sou
 def main():
     fork=baseline.fork
     diagnostic=os.environ.get('QA_ROUTING_DIAGNOSTIC')=='true'
+    fork.require(not diagnostic or os.environ.get('QA_SELECTED_SUITES')=='ux-personal-sounds-routing',
+                 'Explicit routing diagnostic scope required')
     lock=fork.read_lock(ROOT)
     pin=lock['toolchain']
     fork.require_clean_pin_and_delta(ROOT)

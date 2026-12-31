@@ -43,9 +43,15 @@ jobs:
           done
           python3 -m py_compile "$RUNNER_TEMP/ntf/qa/personal_sound_routing.py" "$RUNNER_TEMP/ntf/qa/managed_smoke.py" "$RUNNER_TEMP/ntf/qa/sequential_qa.py" "$RUNNER_TEMP/ntf/qa/prepare_pulse_candidate.py"
           bash -n "$RUNNER_TEMP/ntf/qa/native_device.sh"
-          if python3 "$RUNNER_TEMP/ntf/qa/sequential_qa.py" /nonexistent /nonexistent /nonexistent emulator-5560 --routing-diagnostic --suites reinstall; then
+          if output=$(python3 "$RUNNER_TEMP/ntf/qa/sequential_qa.py" /nonexistent /nonexistent /nonexistent emulator-5560 --routing-diagnostic --suites reinstall 2>&1); then
             echo 'Debug diagnostic accepted forbidden upgrade scope'; exit 1
           fi
+          grep -Fq 'Debug routing diagnosis only; signed-candidate state forbidden' <<< "$output"
+          if output=$(python3 "$RUNNER_TEMP/ntf/qa/sequential_qa.py" /nonexistent /nonexistent /nonexistent emulator-5560 2>&1); then
+            echo 'Unselected Stage B unexpectedly accepted'; exit 1
+          fi
+          grep -Fq 'Stage B draft requires explicit selected suites' <<< "$output"
+          bash -n "$RUNNER_TEMP/ntf/qa/sign_pulse_candidate.sh"
           git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" "$QA_EXPECTED_MAIN"
           cd "$RUNNER_TEMP/main-exact"
           test "$(git rev-parse HEAD)" = "$QA_EXPECTED_MAIN"
@@ -190,7 +196,7 @@ jobs:
           export QA_EXACT_ROOT="$RUNNER_TEMP/main-exact" QA_UPSTREAM="$RUNNER_TEMP/upstream" QA_FLUTTER_SDK="$RUNNER_TEMP/flutter"
           export QA_RUN_DIR="$QA_EXACT_ROOT/.workspace/runner-qa" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python"
           export QA_PUBLIC_GRADLE_CACHE_DIR="$RUNNER_TEMP/qa-public-gradle-modules" QA_PUBLIC_GRADLE_SEED_DIR="$RUNNER_TEMP/qa-public-gradle-seed"
-          export QA_ROUTING_DIAGNOSTIC=true
+          export QA_ROUTING_DIAGNOSTIC=true QA_SELECTED_SUITES=ux-personal-sounds-routing
           python3 "$RUNNER_TEMP/ntf/qa/prepare_pulse_candidate.py"
       - name: Fetch and verify exact official upstream co-install APK
         shell: bash

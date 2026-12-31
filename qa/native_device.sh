@@ -36,6 +36,7 @@ if [[ "$mode" == routing-diagnostic ]]; then
   echo 'Verified debug-only APK for routing diagnosis; not signed acceptance'
 fi
 if [[ "$mode" == signed ]]; then
+[[ "${QA_ROUTING_DIAGNOSTIC:-}" != true && ! -e "$run/routing-debug.sha256" ]]
 [[ -s "$apk" ]]
 # The exact candidate is verified before any installation. This repeats
 # only integrity, not assembly, and refuses a debug or substitute APK.

@@ -1,7 +1,7 @@
 import unittest
 
 from personal_sound_routing import (category_added, event_key, expected_route,
-    local_test_key, local_effects_unchanged, LOCAL_EFFECT_COUNTERS)
+    local_test_key, local_effects_unchanged, LOCAL_EFFECT_COUNTERS, personal_dnd_case)
 from test_personal_sound_evidence import APP, OWNER, KEY, TEST_KEY, pref, DEFAULT
 
 class RoutingEvidenceTest(unittest.TestCase):
@@ -32,6 +32,33 @@ class RoutingEvidenceTest(unittest.TestCase):
         for key in LOCAL_EFFECT_COUNTERS:
             self.assertFalse(local_effects_unchanged(before,{**before,key:1}))
             self.assertFalse(local_effects_unchanged(before,{k:v for k,v in before.items() if k!=key}))
+
+    def test_dnd_fresh_controls_and_restoration_on_failure(self):
+        class FakeUx:
+            def __init__(self):
+                self.mode='0'
+            def zen(self): return self.mode
+            def granted(self): return True
+            def preferences(self): return {'same':'prefs'}
+            def adb(self,*args):
+                if args == ('shell','cmd','notification','set_dnd','none'): self.mode='2'
+                elif args == ('shell','cmd','notification','set_dnd','off'): self.mode='0'
+                else: raise AssertionError('Unexpected command')
+        def poll(read,description):
+            if not read(): raise RuntimeError(description)
+        for failed in (False,True):
+            ux=FakeUx(); observed=[]
+            def deliver(intercepted):
+                observed.append((ux.zen(),intercepted))
+                if failed and intercepted: raise RuntimeError('No real intercept proof')
+            if failed:
+                with self.assertRaises(RuntimeError):
+                    personal_dnd_case(ux,poll,deliver,ux.preferences())
+                self.assertEqual(observed,[('0',False),('2',True)])
+            else:
+                personal_dnd_case(ux,poll,deliver,ux.preferences())
+                self.assertEqual(observed,[('0',False),('2',True),('0',False)])
+            self.assertEqual(ux.zen(),'0')
 
     def test_exact_new_category_preserves_every_peer(self):
         # Literal SHA256 of 64 a's followed by :42.

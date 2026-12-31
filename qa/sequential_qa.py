@@ -135,6 +135,8 @@ def main():
         expected=(args.run/'routing-debug.sha256').read_text().strip()
         print('DEBUG ROUTING DIAGNOSTIC ONLY — signed candidate QA NOT RUN',flush=True)
     else:
+        if (args.run/'routing-debug.sha256').exists():
+            parser.error('Debug diagnostic state forbidden in signed QA')
         apk=args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk'
         expected=(args.run/'configured-apk.sha256').read_text().strip()
     if not re.fullmatch(r'[0-9a-f]{64}',expected):

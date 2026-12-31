@@ -226,6 +226,30 @@ def select_tone(ux, category, before, excluded, wait_until):
     return after,label
 
 
+def personal_dnd_case(ux, wait_until, deliver, final):
+    if ux.zen() != '0' or ux.preferences() != final or not ux.granted():
+        raise RuntimeError('Normal DND control prerequisites changed')
+    # Same actual selected category, three independent fresh events with
+    # normal -> total-silence -> restored normal OS state. Never equate
+    # notification presence with audible playback.
+    deliver(False)
+    try:
+        ux.adb('shell','cmd','notification','set_dnd','none')
+        wait_until(lambda: ux.zen() == '2','actual total-silence DND enabled')
+        if ux.preferences() != final or not ux.granted():
+            raise RuntimeError('DND unexpectedly changed channel or permission preferences')
+        deliver(True)
+        if ux.zen() != '2' or ux.preferences() != final or not ux.granted():
+            raise RuntimeError('DND interception prerequisites changed')
+    finally:
+        ux.adb('shell','cmd','notification','set_dnd','off')
+        wait_until(lambda: ux.zen() == '0','original DND restored')
+        if ux.preferences() != final or not ux.granted():
+            raise RuntimeError('DND restoration changed other preferences')
+    deliver(False)
+    if ux.zen() != '0' or ux.preferences() != final or not ux.granted():
+        raise RuntimeError('Restored DND control changed preferences')
+
 def routing_case(ux, wait_until, observe_notice):
     """Real Android route; runner must install verified exact candidate first."""
     if not ux.granted() or ux.zen() != '0':
@@ -317,24 +341,5 @@ def routing_case(ux, wait_until, observe_notice):
             raise RuntimeError('Delivery changed OS preferences')
     if not ux.granted() or ux.zen()!='0':
         raise RuntimeError('Permission or DND changed during routing')
-    # Same actual selected category, three independent fresh events with
-    # normal -> total-silence -> restored normal OS state. Never equate
-    # notification presence with audible playback.
-    deliver(102,'first-low',rules)
-    try:
-        ux.adb('shell','cmd','notification','set_dnd','none')
-        wait_until(lambda: ux.zen() == '2','actual total-silence DND enabled')
-        if ux.preferences() != final or not ux.granted():
-            raise RuntimeError('DND unexpectedly changed channel or permission preferences')
-        deliver(102,'first-low',rules,intercepted=True)
-        if ux.zen() != '2' or ux.preferences() != final or not ux.granted():
-            raise RuntimeError('DND interception prerequisites changed')
-    finally:
-        ux.adb('shell','cmd','notification','set_dnd','off')
-        wait_until(lambda: ux.zen() == '0','original DND restored')
-        if ux.preferences() != final or not ux.granted():
-            raise RuntimeError('DND restoration changed other preferences')
-    deliver(102,'first-low',rules)
-    if ux.zen() != '0' or ux.preferences() != final or not ux.granted():
-        raise RuntimeError('Restored DND control changed preferences')
+    personal_dnd_case(ux,wait_until,lambda intercepted: deliver(102,'first-low',rules,intercepted=intercepted),final)
     print('Stage B routing case: actual tone choices, routing, selected local test and OS DND PASS; physical audibility NOT RUN',flush=True)

@@ -13,6 +13,10 @@ props="$workspace/android/release-keystore.properties"
 fingerprint=edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6
 test -x "$flutter"
 test -d "$run/home"
+# A debug-only diagnostic cannot satisfy the signed-candidate preconditions.
+[[ "${QA_ROUTING_DIAGNOSTIC:-}" != true ]]
+test ! -e "$run/routing-debug.sha256"
+test ! -e "$workspace/build/app/outputs/flutter-apk/app-debug.apk"
 test "$(git -C "$workspace" rev-parse HEAD^{tree})" = "${QA_EXPECTED_TREE:?Missing reviewed tree}"
 test -z "$(git -C "$workspace" status --porcelain --untracked-files=all)"
 test ! -e "$props"
