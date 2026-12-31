@@ -90,6 +90,7 @@ def selected_local_test(ux, wait_until, owner, category, prefs):
     key = wait_until(lambda: local_test_key(keys,
         ux.adb('shell','cmd','notification','list').splitlines(),owner),
         'one fresh selected-category local test')
+    print('Observed unique fresh reserved local-test key and app confirmation',flush=True)
     wait_until(lambda: active_interception(
         ux.adb('shell','dumpsys','notification','--noredact'),key,category,3,
         local_test=True) is False, 'selected local test exact category and null contentIntent')
@@ -336,6 +337,7 @@ def routing_case(ux, wait_until, observe_notice):
         ux.contains('Category available · '+category[-12:])
         if ux.preferences() != after:
             raise RuntimeError('Personal tone choice changed after return')
+        print('Observed actual personal tone transition and retained preference after return',flush=True)
         if channel == 42:
             selected_local_test(ux,wait_until,owners[102],category,after)
     first,second = (rules[(owners[102],c)] for c in (42,43))

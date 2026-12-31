@@ -52,8 +52,16 @@ def active_interception(report, key, channel, importance, *, local_test=False):
                 or re.findall(r"\bmId=([^,}]+)", channels[0]) != ["'"+channel+"'"]
                 or re.findall(r"\bmImportance=([^,}]+)", channels[0]) != [str(importance)]):
             return None
-        if local_test and re.findall(r'(?m)^      contentIntent=([^\r\n]*)$', body) != ['null']:
-            return None
+        if local_test:
+            # API33 NotificationRecord.dump prints record fields at six
+            # spaces and dumpNotification at prefix+prefix (twelve).
+            blocks = list(re.finditer(r'(?m)^      (notification|publicNotification)=$', body))
+            if [b[1] for b in blocks] != ['notification', 'publicNotification']:
+                return None
+            primary = body[blocks[0].end():blocks[1].start()]
+            if (re.findall(r'(?m)^            contentIntent=([^\r\n]*)$', primary) != ['null']
+                    or re.findall(r'(?m)^ +contentIntent=([^\r\n]*)$', body) != ['null']):
+                return None
         matches.append(flags[0] == 'true')
     return matches[0] if len(matches) == 1 else None
 
