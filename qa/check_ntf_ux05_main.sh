@@ -3,7 +3,7 @@
 set -euo pipefail
 repo="$1"
 source="$2"
-review=535992cf4ee930fd0c95815703eeb65921994cf6 # KISS REVIEW COMPLETE: PARK-UX-02
+review=668307d4f477f9b13ef5b0ffd8f74de291e4c775 # KISS REVIEW COMPLETE: NTF-UX-05
 git -C "$repo" fetch --no-tags origin main:refs/remotes/origin/main
 git -C "$repo" merge-base --is-ancestor "$review" origin/main
 git -C "$repo" merge-base --is-ancestor "$source" origin/main

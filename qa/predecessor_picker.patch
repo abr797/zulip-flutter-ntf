@@ -1,0 +1,51 @@
+--- a/qa/sequential_qa.py
++++ b/qa/sequential_qa.py
+@@ -16,7 +16,7 @@
+           'cold-activity', 'negative-wrong', 'negative-wrong-account',
+           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
+ UX_SUITES = ('ux-notifications','ux-navigation','ux-dm-pins','ux-message-actions')
+-DIAGNOSTICS = ('ux-os-dnd-diagnostic','ux-os-sound-diagnostic')
++DIAGNOSTICS = ('ux-os-picker-diagnostic',)
+ ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
+               'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
+               'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES)
+@@ -193,7 +193,7 @@
+             if 'Managed synthetic fixture ready' in path.read_text(): break
+             time.sleep(1)
+         else: raise RuntimeError('Synthetic server not ready')
+-        # This temporary lane installs the exact public predecessor for both diagnostics.
++        # This temporary lane installs the exact public predecessor for the picker diagnostic.
+         predecessor=args.run/'pulse-v30.0.275-1.apk'
+         if name=='reinstall':
+             with predecessor.open('rb') as f:
+--- a/qa/native_device.sh
++++ b/qa/native_device.sh
+@@ -144,4 +144,4 @@
+ test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
+ adbq reverse tcp:18765 tcp:18765
+ adbq reverse tcp:18768 tcp:18768
+-python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((2200-SECONDS))" --suites ux-os-dnd-diagnostic ux-os-sound-diagnostic
++python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((2200-SECONDS))" --suites ux-os-picker-diagnostic
+--- a/qa/managed_smoke.py
++++ b/qa/managed_smoke.py
+@@ -17,8 +17,8 @@
+ import urllib.request
+ from foreground_probe import probe
+ from sequential_qa import DIAGNOSTICS, INITIAL_CHOOSER_BLOCKED
+-from ux_device import DeviceUx, exact_notice_row
+-from os_diagnostic import dnd_diagnostic, sound_diagnostic
++from ux_device import DeviceUx, exact_notice_row, wait_until
++from predecessor_picker import picker_diagnostic
+ 
+ CONTROL = 'http://127.0.0.1:18767'
+ 
+@@ -1394,8 +1394,7 @@
+         return 3
+ 
+     ux=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state) if args.suite.startswith('ux-') else None
+-    checks={'ux-os-dnd-diagnostic':lambda:dnd_diagnostic(ux),
+-            'ux-os-sound-diagnostic':lambda:sound_diagnostic(ux),
++    checks={'ux-os-picker-diagnostic':lambda:picker_diagnostic(ux, wait_until),
+             'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
+             'ux-message-actions':lambda:ux.message_actions(),
+             'ux-notifications-status':lambda:ux.notification_status(),
