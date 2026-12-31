@@ -14,8 +14,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 210
     env:
-      QA_EXPECTED_MAIN: 593fcb18c18e7764ecb340b293223740aa77658e
-      QA_EXPECTED_TREE: 00097bda6fa7e67707b388c8de49218477d4afab
+      QA_EXPECTED_MAIN: 737999a0792e5a0f5f7ca4922b87ecd1640adfea
+      QA_EXPECTED_TREE: 88f690fcb1b4ecbc3a1eccea9d07bd8178f77ce8
       QA_SCOPE_READY: 'true' # Owner admitted NTF-UX-05 QA; preflight only.
       CI: 'true'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
