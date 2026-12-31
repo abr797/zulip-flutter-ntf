@@ -15,8 +15,8 @@ class NtfUx05PreflightTest(unittest.TestCase):
         self.assertIn("branches: ['qa/ntf-ux05-20261230']", WORKFLOW)
         self.assertIn("github.ref == 'refs/heads/qa/ntf-ux05-20261230'", WORKFLOW)
         self.assertIn('contents: read', WORKFLOW)
-        self.assertIn('QA_EXPECTED_MAIN: 737999a0792e5a0f5f7ca4922b87ecd1640adfea', WORKFLOW)
-        self.assertIn('QA_EXPECTED_TREE: 88f690fcb1b4ecbc3a1eccea9d07bd8178f77ce8', WORKFLOW)
+        self.assertIn('QA_EXPECTED_MAIN: d276706636d006b29b7e92d4825bfc6b9629baa7', WORKFLOW)
+        self.assertIn('QA_EXPECTED_TREE: 90a583d277d31fc099a80a7f004eb50449c0bc33', WORKFLOW)
         self.assertIn("row[0]!='DONE'", GATE)
         self.assertIn("rows['NTF-UX-05']", GATE)
         for forbidden in ('secrets.', 'upload-artifact', 'gh release', 'contents: write', 'sign_pulse_candidate.sh'):
