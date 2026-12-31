@@ -75,17 +75,23 @@ void main() {
     await tester.pumpWidget(TestZulipApp(accountId: eg.selfAccount.id,
       child: NtfSoundSettingsPage(account: eg.selfAccount)));
     await tester.pumpAndSettle();
-    final personal = find.text('Individual sounds');
-    await tester.scrollUntilVisible(personal, 100);
-    await tester.tap(personal);
-    await tester.pumpAndSettle();
+    // A built ListView child may still be outside the viewport. Settle the
+    // scroll before tapping so the test exercises the real hit target.
+    Future<void> tapInList(Finder target) async {
+      await tester.scrollUntilVisible(target, 100);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tapInList(find.text('Individual sounds'));
     expect(find.text('No individual rules configured'), findsOneWidget);
     expect(actions, isEmpty);
 
     Future<void> select(String name) async {
-      await tester.scrollUntilVisible(find.text('Add'), 100);
-      await tester.tap(find.text('Add'));
-      await tester.pumpAndSettle();
+      await tapInList(find.text('Add'));
       await tester.enterText(find.byType(TextField), name);
       await tester.pumpAndSettle();
     }
@@ -102,15 +108,11 @@ void main() {
     expect(find.text('Operations'), findsOneWidget);
     expect(find.textContaining('abcdef123456'), findsOneWidget);
     expect(find.text('Projects'), findsNothing);
-    await tester.scrollUntilVisible(find.text('Test'), 100);
-    await tester.tap(find.text('Test'));
-    await tester.pumpAndSettle();
+    await tapInList(find.text('Test'));
     expect(actions, ['open:42', 'test:42']);
     expect(find.textContaining('not a delivery test'), findsOneWidget);
 
-    await tester.scrollUntilVisible(find.text('Use ordinary sound'), 100);
-    await tester.tap(find.text('Use ordinary sound'));
-    await tester.pumpAndSettle();
+    await tapInList(find.text('Use ordinary sound'));
     expect(actions, ['open:42', 'test:42']);
     await tester.tap(find.text('Remove rule'));
     await tester.pumpAndSettle();

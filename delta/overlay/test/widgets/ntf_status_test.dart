@@ -124,6 +124,7 @@ void main() {
       'Администратор сервера может изменить приоритеты типов сообщений'),
   ]) {
     testWidgets('notification priority examples and server caveat in ${locale.languageCode}', (tester) async {
+      addTearDown(testBinding.reset);
       tester.binding.platformDispatcher.localesTestValue = [locale];
       addTearDown(tester.binding.platformDispatcher.clearLocalesTestValue);
       await tester.pumpWidget(TestZulipApp(child: NtfSoundSettingsPage(account: eg.selfAccount)));
