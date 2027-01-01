@@ -1,8 +1,11 @@
 import unittest
+import contextlib
+import io
 
 from personal_sound_routing import (category_added, event_key, expected_route,
-    local_test_key, local_effects_unchanged, LOCAL_EFFECT_COUNTERS, personal_dnd_case, _scroll_action, SETTINGS)
-from test_personal_sound_evidence import APP, OWNER, KEY, TEST_KEY, pref, DEFAULT
+    local_test_key, local_effects_unchanged, LOCAL_EFFECT_COUNTERS, personal_dnd_case, _scroll_action, select_tone, SETTINGS)
+from test_personal_sound_evidence import APP, OWNER, KEY, TEST_KEY, pref, DEFAULT, A, B, TONE, OTHER
+from test_predecessor_picker import ObservedShapeUx, SYSTEM_COMPONENT
 
 class RoutingEvidenceTest(unittest.TestCase):
     def test_exact_key_only_and_wrong_owner(self):
@@ -122,5 +125,111 @@ class SoundSelectorTest(unittest.TestCase):
             with self.assertRaises(RuntimeError): select(ux)
             self.assertEqual(ux.swipes,0)
         with self.assertRaises(RuntimeError): select(FakeUx(focus=APP,package=APP),APP)
+
+class PersonalPickerTest(unittest.TestCase):
+    class Picker(ObservedShapeUx):
+        def __init__(self, *, category=A, excluded=(), mutation=None):
+            super().__init__()
+            self.category=category
+            self.focus=SETTINGS+'/Category'
+            self.title='Individual sound '+category[-12:]
+            self.sound={'enabled':'true','clickable':'false'}
+            self.before={A:pref(A, DEFAULT), B:pref(B, DEFAULT)}
+            self.prefs=self.before.copy()
+            self.taps=[]
+            self.mutation=mutation
+            self.expected=set(excluded)
+            self.chosen=None
+            self.reads=0
+        def candidates(self,text,*,package,clickable=False):
+            if self.focus.startswith(SETTINGS+'/') and package==SETTINGS:
+                return [self.sound] if text=='Sound' else [{'enabled':'true'}] if text==self.title else []
+            if text=='OK' and package==SYSTEM_COMPONENT.split('/')[0]:
+                return [self.ok]
+            return []
+        def ui_dump_status(self):
+            self.reads+=1
+            if self.mutation=='choice-changed' and self.reads==2:
+                self.rows[2].set('text','Default tone')
+            return super().ui_dump_status()
+        def preferences(self):
+            return self.prefs.copy()
+        def granted(self): return True
+        def zen(self): return '0'
+        def tap(self,n):
+            if n is self.sound:
+                self.taps.append('Sound')
+                self.focus=SYSTEM_COMPONENT
+                if self.mutation=='wrong-picker':
+                    self.focus=SYSTEM_COMPONENT.split('/')[0]+'/OtherActivity'
+                elif self.mutation=='wrong-list':
+                    self.view.set('resource-id','android:id/other')
+                return
+            if n is self.ok:
+                self.taps.append('OK')
+                self.focus=SETTINGS+'/Category'
+                tone=TONE if self.chosen=='private-tone-0' else OTHER
+                self.prefs[self.category]=pref(self.category,tone,lock='20')
+                if self.mutation=='peer-changed':
+                    peer=B if self.category==A else A
+                    self.prefs[peer]=pref(peer,OTHER,lock='20')
+                return
+            if n not in self.rows:
+                raise AssertionError('not an observed radio')
+            self.chosen=n.get('text')
+            if self.chosen in self.expected:
+                raise AssertionError('excluded label chosen')
+            self.taps.append('radio')
+            if self.mutation=='not-selected': return
+            for row in self.rows:
+                row.set('checked',str(row is n).lower())
+            if self.mutation=='focus-lost':
+                self.focus='other.app/Activity'
+            if self.mutation=='missing-confirm':
+                self.root.remove(self.ok)
+            if self.mutation=='pre-confirm-peer-change':
+                peer=B if self.category==A else A
+                self.prefs[peer]=pref(peer,OTHER,lock='20')
+        def bounds(self,node):
+            if node is self.sound: return (1,1,10,10)
+            return super().bounds(node)
+
+    @staticmethod
+    def poll(read,description,seconds=45):
+        value=read()
+        if not value: raise RuntimeError(description)
+        return value
+
+    def choose(self,ux,excluded=()):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            result=select_tone(ux,ux.category,ux.before,set(excluded),self.poll)
+        self.assertNotIn('private-tone',out.getvalue())
+        return result
+
+    def test_actual_personal_selector_reuses_observed_direct_rows(self):
+        ux=self.Picker()
+        after,label=self.choose(ux)
+        self.assertEqual(label,'private-tone-0')
+        self.assertEqual(ux.taps,['Sound','radio','OK'])
+        self.assertEqual(after[A],pref(A,TONE,lock='20'))
+        ux2=self.Picker(category=B,excluded={label})
+        ux2.before=after
+        ux2.prefs=after.copy()
+        final,second=self.choose(ux2,{label})
+        self.assertNotEqual(second,label)
+        self.assertEqual(final[A],after[A])
+        self.assertEqual(final[B],pref(B,OTHER,lock='20'))
+
+    def test_personal_picker_rejects_bad_state_or_changed_peers(self):
+        for mutation,expected_taps in (
+            ('wrong-picker',['Sound']),('wrong-list',['Sound']),('choice-changed',['Sound']),
+            ('not-selected',['Sound','radio']),('focus-lost',['Sound','radio']),
+            ('missing-confirm',['Sound','radio']),('pre-confirm-peer-change',['Sound','radio']),
+            ('peer-changed',['Sound','radio','OK'])):
+            with self.subTest(mutation=mutation):
+                ux=self.Picker(mutation=mutation)
+                with self.assertRaises(RuntimeError): self.choose(ux)
+                self.assertEqual(ux.taps,expected_taps)
+
 
 if __name__=='__main__': unittest.main()

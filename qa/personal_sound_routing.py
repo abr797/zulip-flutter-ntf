@@ -10,12 +10,9 @@ import re
 from personal_sound_evidence import (APP, PERSONAL, TAG, active_interception,
     concrete_tone, distinct_personal_tones, sound_only_transition)
 from personal_sound_fixture import CASES
+from native_tone_picker import SETTINGS, choose_tone
 
 SUITE = 'ux-personal-sounds-routing'
-SETTINGS = 'com.android.settings'
-PICKERS = {SETTINGS, 'com.android.providers.media',
-           'com.android.providers.media.module', 'com.android.soundpicker',
-           'com.google.android.soundpicker'}
 
 
 def event_key(lines, event, owner=None):
@@ -169,68 +166,25 @@ def _scroll_action(ux, text, package, page, wait_until):
     raise RuntimeError('Unique enabled settings action not observed')
 
 
-def _radio_options(ux, package):
-    nodes = [n for n in ux.nodes() if n.get('package') == package and ux.bounds(n)]
-    parents = {child:parent for parent in nodes for child in list(parent)}
-    options = []
-    for radio in nodes:
-        if (radio.get('checkable') != 'true' or radio.get('enabled') != 'true'
-                or radio.get('class') not in ('android.widget.RadioButton',
-                                              'android.widget.CheckedTextView')):
-            continue
-        row = radio
-        while row is not None and row.get('clickable') != 'true':
-            row = parents.get(row)
-        if row is None or row.get('scrollable') == 'true' or row.get('enabled') != 'true':
-            continue
-        if sum(n.get('checkable') == 'true' for n in row.iter('node')) != 1:
-            continue
-        labels = {n.get('text','').strip() for n in row.iter('node') if n.get('text','').strip()}
-        if len(labels) != 1:
-            continue
-        label = next(iter(labels))
-        options.append((label, radio.get('checked'), row))
-    return options
-
-
 def select_tone(ux, category, before, excluded, wait_until):
     title = 'Individual sound '+category[-12:]
     wait_until(lambda: _focus(ux, SETTINGS) and ux.candidates(title,package=SETTINGS),
                'exact personal Android category')
     if ux.preferences() != before or not ux.granted() or ux.zen() != '0':
         raise RuntimeError('Category preconditions changed')
-    sound = _scroll_action(ux,'Sound',SETTINGS,title,wait_until)
+    _scroll_action(ux,'Sound',SETTINGS,title,wait_until)
     if (ux.preferences() != before or not _focus(ux,SETTINGS)
             or not ux.candidates(title,package=SETTINGS)
             or not ux.granted() or ux.zen() != '0'):
         raise RuntimeError('Unexpected OS preference transition before tone choice')
-    ux.tap(sound)
-    def choices():
-        focused = ux.focused_component()
-        package = focused.split('/',1)[0] if focused else None
-        if package not in PICKERS:
-            return None
-        opts = _radio_options(ux, package)
-        if len([o for o in opts if o[1]=='true']) != 1:
-            return None
-        for label, checked, row in opts:
-            if (checked == 'false' and label not in excluded
-                    and not re.search(r'default|none|silent|add notification',label,re.I)
-                    and sum(o[0]==label for o in opts)==1):
-                return package,label,row
-        return None
-    picker,label,row = wait_until(choices,'unique enabled unselected native tone',20)
-    if not _focus(ux,picker):
-        raise RuntimeError('Tone picker focus changed')
-    ux.tap(row)
-    def selected():
-        if not _focus(ux,picker):
-            return False
-        options = _radio_options(ux,picker)
-        return [o[0] for o in options if o[1]=='true'] == [label]
-    wait_until(selected,'actual selected native tone radio',15)
-    ux.tap(wait_until(lambda: _exact_action(ux,'OK',picker) if selected() else None,
-                      'native tone confirmation',15))
+    # Refresh the exact native target after the preference/page checks.
+    sounds = ux.candidates('Sound', package=SETTINGS)
+    if (len(sounds) != 1 or sounds[0].get('enabled') != 'true'
+            or not _focus(ux, SETTINGS) or ux.preferences() != before
+            or not ux.granted() or ux.zen() != '0'):
+        raise RuntimeError('Unique enabled native Sound no longer observed')
+    ux.tap(sounds[0])
+    label, _ = choose_tone(ux, wait_until, excluded, before)
     def changed():
         current = ux.preferences()
         return current if sound_only_transition(before,current,category) else None
