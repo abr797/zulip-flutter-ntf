@@ -14,6 +14,10 @@ CASES = {
     'fallback-default': (27, 44, 'qa-unconfigured', 3, 16, None, 2),
     'fallback-high': (28, 44, 'qa-unconfigured', 4, 8, None, 2),
     'fallback-max': (29, 44, 'qa-unconfigured', 5, 0, 'qa-max', 2),
+    # Nine additional real synthetic channel anchors for the installation
+    # cap case only. The first three ordinary routing fixtures remain intact.
+    **{f'cap-{channel}': (channel-15, channel, f'qa-zz-{channel}', 2, 0, None, 2)
+       for channel in range(45,54)},
 }
 REALMS = {101: 'https://127.0.0.1:18765', 102: 'https://127.0.0.1:18768'}
 

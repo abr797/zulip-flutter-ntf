@@ -1,6 +1,6 @@
 import copy
 import unittest
-from personal_sound_fixture import personal_candidate, personal_test_payload
+from personal_sound_fixture import CASES, personal_candidate, personal_test_payload
 
 # Hand-built wire shape, not an actual Flutter export or bridge execution.
 EXPECTED = {
@@ -13,11 +13,21 @@ EXPECTED = {
     'fallback-default': (27,44,'qa-unconfigured',3,16,None,2),
     'fallback-high': (28,44,'qa-unconfigured',4,8,None,2),
     'fallback-max': (29,44,'qa-unconfigured',5,0,'qa-max',2),
+    'cap-45': (30,45,'qa-zz-45',2,0,None,2),
+    'cap-46': (31,46,'qa-zz-46',2,0,None,2),
+    'cap-47': (32,47,'qa-zz-47',2,0,None,2),
+    'cap-48': (33,48,'qa-zz-48',2,0,None,2),
+    'cap-49': (34,49,'qa-zz-49',2,0,None,2),
+    'cap-50': (35,50,'qa-zz-50',2,0,None,2),
+    'cap-51': (36,51,'qa-zz-51',2,0,None,2),
+    'cap-52': (37,52,'qa-zz-52',2,0,None,2),
+    'cap-53': (38,53,'qa-zz-53',2,0,None,2),
 }
 
 
 def account(uid):
-    streams=[{'stream_id':i,'name':n} for i,n in ((42,'qa-channel'),(43,'qa-projects'),(44,'qa-unconfigured'))]
+    streams=[{'stream_id':i,'name':n} for i,n in ((42,'qa-channel'),(43,'qa-projects'),(44,'qa-unconfigured'),
+        *((i,f'qa-zz-{i}') for i in range(45,54)))]
     return {'personal_sounds':True,'realm':'https://127.0.0.1:'+('18765' if uid==101 else '18768'),
             'login':{'user_id':uid}, 'register':{'streams':copy.deepcopy(streams),'subscriptions':copy.deepcopy(streams)},
             'messages':[{'id':uid*100+d,'stream_id':ch,'display_recipient':name,'subject':'qa-sounds','type':'stream','sender_id':103}
@@ -26,6 +36,7 @@ def account(uid):
 
 class PersonalFixtureTest(unittest.TestCase):
     def test_every_case_is_an_exact_registered_channel_and_unique_anchor(self):
+        self.assertEqual(CASES,EXPECTED)
         for uid in (101,102):
             a=account(uid)
             ids=[]
@@ -38,7 +49,7 @@ class PersonalFixtureTest(unittest.TestCase):
                 self.assertEqual(options,{'expected_priority':priority,'user_message_flags':flags,
                                           'folder_name':folder,'default_priority':default})
                 ids.append(msg['id'])
-            self.assertEqual(len(set(ids)),9)
+            self.assertEqual(len(set(ids)),18)
 
     def test_fail_closed_on_unadmitted_variant_wrong_account_and_bad_case(self):
         a=account(101)

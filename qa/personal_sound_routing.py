@@ -25,9 +25,10 @@ ORDINARY_RU_SUITE = 'ux-personal-sounds-ordinary-ru'
 RECOVERY_SUITE = 'ux-personal-sounds-recovery'
 COLD_FALLBACK_SUITE = 'ux-personal-sounds-cold-fallback'
 LIFETIME_SUITE = 'ux-personal-sounds-lifetime'
+CAP_SUITE = 'ux-personal-sounds-cap'
 PERSONAL_SUITES = (SUITE, FALLBACK_SUITE, LIFECYCLE_SUITE, DND_SUITE, LOCAL_TEST_SUITE,
                    ORIGINAL_BLOCK_SUITE, PERSONAL_BLOCK_SUITE, PERMISSION_SUITE,
-                   ORDINARY_EN_SUITE, ORDINARY_RU_SUITE, RECOVERY_SUITE, COLD_FALLBACK_SUITE, LIFETIME_SUITE)
+                   ORDINARY_EN_SUITE, ORDINARY_RU_SUITE, RECOVERY_SUITE, COLD_FALLBACK_SUITE, LIFETIME_SUITE, CAP_SUITE)
 
 
 def event_key(lines, event, owner=None):
@@ -146,9 +147,9 @@ def _exact_action(ux, text, package):
     return nodes[0] if len(nodes) == 1 and nodes[0].get('enabled') == 'true' else None
 
 
-def _scroll_action(ux, text, package, page, wait_until):
+def _scroll_action(ux, text, package, page, wait_until, *, max_swipes=3):
     """Bounded viewport gestures only on the confirmed page and unique list."""
-    for attempt in range(4):
+    for attempt in range(max_swipes+1):
         if not _focus(ux, package) or not ux.candidates(page, package=package):
             raise RuntimeError('Expected settings page not focused')
         if package == SETTINGS and text == 'Sound':
@@ -165,7 +166,11 @@ def _scroll_action(ux, text, package, page, wait_until):
             matches = ux.candidates(text, package=package) if node is None else []
         if node is not None:
             return node
-        if matches or attempt == 3:
+        if len(matches)==1 and package==APP and text=='Add':
+            return wait_until(lambda: _exact_action(ux,text,package)
+                              if _focus(ux,package) and ux.candidates(page,package=package) else None,
+                              'settled unique Add action')
+        if matches or attempt == max_swipes:
             break
         views = [ux.bounds(n) for n in ux.nodes() if n.get('package') == package
                  and n.get('scrollable') == 'true' and ux.bounds(n)
@@ -302,10 +307,10 @@ def fallback_case(ux, wait_until):
     print('Actual empty rules and all five ordinary routes, distinct account lifetimes PASS',flush=True)
 
 
-def add_rule(ux, wait_until, owner, channel, name):
+def add_rule(ux, wait_until, owner, channel, name, *, max_swipes=3):
     """Explicit UI confirmation; prove exact new target and unchanged peer categories."""
     old = ux.preferences()
-    ux.tap(_scroll_action(ux,'Add',APP,'Individual sounds',wait_until))
+    ux.tap(_scroll_action(ux,'Add',APP,'Individual sounds',wait_until,max_swipes=max_swipes))
     ux.node('Choose channel')
     ux.click(name,clickable=True)
     ux.contains('Create a separate Android category with its own sound and importance')
@@ -453,6 +458,7 @@ def personal_case_checks(ux, wait_until, observe_notice, *, tap_selected=None, l
     from personal_sound_ordinary import ordinary_case
     from personal_sound_recovery import recovery_case, cold_fallback_case
     from personal_sound_lifetime import lifetime_case
+    from personal_sound_cap import cap_case
     return {SUITE:lambda:routing_case(ux,wait_until,observe_notice),
             FALLBACK_SUITE:lambda:fallback_case(ux,wait_until),
             LIFECYCLE_SUITE:lambda:lifecycle_case(ux,wait_until),
@@ -465,7 +471,8 @@ def personal_case_checks(ux, wait_until, observe_notice, *, tap_selected=None, l
             ORDINARY_RU_SUITE:lambda:ordinary_case(ux,wait_until,'ru'),
             RECOVERY_SUITE:lambda:recovery_case(ux,wait_until),
             COLD_FALLBACK_SUITE:lambda:cold_fallback_case(ux,wait_until,tap_selected),
-            LIFETIME_SUITE:lambda:lifetime_case(ux,wait_until,logout)}
+            LIFETIME_SUITE:lambda:lifetime_case(ux,wait_until,logout),
+            CAP_SUITE:lambda:cap_case(ux,wait_until)}
 
 
 def personal_fixture_matches(accounts, suite):

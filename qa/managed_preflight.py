@@ -99,8 +99,14 @@ def check_personal_sounds():
         'fallback-default': (27,44,'qa-unconfigured',3),
         'fallback-high': (28,44,'qa-unconfigured',4),
         'fallback-max': (29,44,'qa-unconfigured',5),
+        'cap-45': (30,45,'qa-zz-45',2), 'cap-46': (31,46,'qa-zz-46',2),
+        'cap-47': (32,47,'qa-zz-47',2), 'cap-48': (33,48,'qa-zz-48',2),
+        'cap-49': (34,49,'qa-zz-49',2), 'cap-50': (35,50,'qa-zz-50',2),
+        'cap-51': (36,51,'qa-zz-51',2), 'cap-52': (37,52,'qa-zz-52',2),
+        'cap-53': (38,53,'qa-zz-53',2),
     }
-    names={42:'qa-channel',43:'qa-projects',44:'qa-unconfigured'}
+    names={42:'qa-channel',43:'qa-projects',44:'qa-unconfigured',
+           **{channel:name for _,channel,name,_ in expected.values() if channel>=45}}
     for account in raw['accounts']:
         login=account['login']; uid=login['user_id']; other=101 if uid==102 else 102
         realm,ntfy=realms[uid],endpoints[uid]
@@ -110,7 +116,7 @@ def check_personal_sounds():
         register=request(realm+'/api/v1/register',auth=auth,form={})
         for field in ('streams','subscriptions'):
             rows=register[field]
-            assert len(rows)==3 and {row['stream_id']:row['name'] for row in rows}==names
+            assert len(rows)==12 and {row['stream_id']:row['name'] for row in rows}==names
         request(realms[other]+'/api/v1/register',auth=auth,form={},status=401)
         rows=history(auth,uid)
         if uid==102:
@@ -156,7 +162,7 @@ def check_personal_sounds():
                 request(realms[other]+'/api/v1/messages?'+query,auth=auth,status=401)
         after=request(control+'/stats')['publishes']
         assert after[str(uid)]==before[str(uid)]+len(expected) and after[str(other)]==before[str(other)]
-        print('Personal sound fixture: nine exact bridge priorities and authenticated anchors PASS for account',uid,flush=True)
+        print('Personal sound fixture: eighteen exact bridge priorities and authenticated anchors PASS for account',uid,flush=True)
     state=request(control+'/stats')
     assert state['posts']=={'101':0,'102':1} and state['forward_posts']=={'101':[],'102':[]}
     print('Stage B synthetic personal-sound wire PASS (not Android/device evidence)',flush=True)

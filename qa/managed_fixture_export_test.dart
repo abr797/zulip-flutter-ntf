@@ -23,6 +23,10 @@ void main() {
       if (personalSounds)
         eg.stream(streamId: 44, name: 'qa-unconfigured', firstMessageId: 201,
           canSendMessageGroup: eg.groupSetting(members: [first.userId, second.userId])),
+      if (personalSounds)
+        for (var channelId = 45; channelId <= 53; channelId++)
+          eg.stream(streamId: channelId, name: 'qa-zz-$channelId', firstMessageId: 201,
+            canSendMessageGroup: eg.groupSetting(members: [first.userId, second.userId])),
     ];
     final accounts = [first, second].map((self) {
       final realm = Uri.parse(self.userId == 101 ? 'https://127.0.0.1:18765' : 'https://127.0.0.1:18768');
@@ -89,9 +93,10 @@ void main() {
         eg.streamMessage(id: id + 14, sender: other, stream: channel, topic: 'Темa QA', content: '<p>QA neighbor Unicode</p>'),
         eg.streamMessage(id: id + 15, sender: other, stream: channel, topic: '', content: '<p>QA neighbor empty</p>')];
       if (personalSounds) {
-        // All nine exact numeric anchors are independent of legacy message IDs.
+        // All eighteen exact numeric anchors are independent of legacy message IDs.
         final cases = [(21, 0), (22, 1), (23, 2), (24, 0), (25, 1),
-          (26, 2), (27, 2), (28, 2), (29, 2)];
+          (26, 2), (27, 2), (28, 2), (29, 2),
+          for (var index = 3; index <= 11; index++) (index + 27, index)];
         for (final (offset, index) in cases) {
           final message = eg.streamMessage(id: id + offset, sender: other,
             stream: channels[index], topic: 'qa-sounds', content: '<p>QA personal fixture ${self.userId} $offset</p>');
