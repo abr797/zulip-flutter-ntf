@@ -26,13 +26,13 @@ jobs:
           cd "$RUNNER_TEMP/ntf"
           git checkout --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor 0f1139aee9d66f9aa1dd3f9fe547a9e0d46f5f14 "$GITHUB_SHA"
+          git merge-base --is-ancestor d4b40ec06192fd66f1cbe6482c066201e8b33a0f "$GITHUB_SHA"
           bash qa/check_ntf_ux05_main.sh "$PWD" "$QA_EXPECTED_MAIN"
           git show "$QA_EXPECTED_MAIN:delta/manifest.json" | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["tree"] == os.environ["QA_EXPECTED_TREE"]'
-          git diff --check 0f1139aee9d66f9aa1dd3f9fe547a9e0d46f5f14 HEAD
+          git diff --check d4b40ec06192fd66f1cbe6482c066201e8b33a0f HEAD
           cd qa
-          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py personal_sound_recovery.py personal_sound_lifetime.py personal_sound_cap.py managed_preflight.py managed_server.py ux_device.py
-          python3 -m unittest -v test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device test_personal_recovery test_personal_lifetime test_managed_selector test_personal_cap
+          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py personal_sound_recovery.py personal_sound_lifetime.py personal_sound_cap.py personal_sound_settings_failure.py managed_preflight.py managed_server.py ux_device.py
+          python3 -m unittest -v test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device test_personal_recovery test_personal_lifetime test_managed_selector test_personal_cap test_personal_settings_failure
       - name: Record actual scope (not signed acceptance)
         shell: bash
         run: |

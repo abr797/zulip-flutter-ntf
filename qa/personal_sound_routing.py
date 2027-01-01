@@ -26,9 +26,10 @@ RECOVERY_SUITE = 'ux-personal-sounds-recovery'
 COLD_FALLBACK_SUITE = 'ux-personal-sounds-cold-fallback'
 LIFETIME_SUITE = 'ux-personal-sounds-lifetime'
 CAP_SUITE = 'ux-personal-sounds-cap'
+SETTINGS_FAILURE_SUITE = 'ux-personal-sounds-settings-failure'
 PERSONAL_SUITES = (SUITE, FALLBACK_SUITE, LIFECYCLE_SUITE, DND_SUITE, LOCAL_TEST_SUITE,
                    ORIGINAL_BLOCK_SUITE, PERSONAL_BLOCK_SUITE, PERMISSION_SUITE,
-                   ORDINARY_EN_SUITE, ORDINARY_RU_SUITE, RECOVERY_SUITE, COLD_FALLBACK_SUITE, LIFETIME_SUITE, CAP_SUITE)
+                   ORDINARY_EN_SUITE, ORDINARY_RU_SUITE, RECOVERY_SUITE, COLD_FALLBACK_SUITE, LIFETIME_SUITE, CAP_SUITE, SETTINGS_FAILURE_SUITE)
 
 
 def event_key(lines, event, owner=None):
@@ -459,6 +460,7 @@ def personal_case_checks(ux, wait_until, observe_notice, *, tap_selected=None, l
     from personal_sound_recovery import recovery_case, cold_fallback_case
     from personal_sound_lifetime import lifetime_case
     from personal_sound_cap import cap_case
+    from personal_sound_settings_failure import settings_failure_case
     return {SUITE:lambda:routing_case(ux,wait_until,observe_notice),
             FALLBACK_SUITE:lambda:fallback_case(ux,wait_until),
             LIFECYCLE_SUITE:lambda:lifecycle_case(ux,wait_until),
@@ -472,7 +474,8 @@ def personal_case_checks(ux, wait_until, observe_notice, *, tap_selected=None, l
             RECOVERY_SUITE:lambda:recovery_case(ux,wait_until),
             COLD_FALLBACK_SUITE:lambda:cold_fallback_case(ux,wait_until,tap_selected),
             LIFETIME_SUITE:lambda:lifetime_case(ux,wait_until,logout),
-            CAP_SUITE:lambda:cap_case(ux,wait_until)}
+            CAP_SUITE:lambda:cap_case(ux,wait_until),
+            SETTINGS_FAILURE_SUITE:lambda:settings_failure_case(ux,wait_until)}
 
 
 def personal_fixture_matches(accounts, suite):

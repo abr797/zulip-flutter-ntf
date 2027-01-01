@@ -4,7 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 from clipboard_probe import PACKAGE as PROBE, probe_action
-from personal_sound_routing import SUITE as PERSONAL_ROUTING, PERSONAL_SUITES, COLD_FALLBACK_SUITE
+from personal_sound_routing import SUITE as PERSONAL_ROUTING, PERSONAL_SUITES, COLD_FALLBACK_SUITE, SETTINGS_FAILURE_SUITE
 from stage_b_manifest import HISTORICAL_UNAFFECTED, REQUIRED_CASES, fully_passed, summarize, validate_registry
 import re
 import shutil
@@ -168,6 +168,7 @@ def main():
     tls=args.run/'synthetic-tls'
     server=None
     log=None
+    settings_base=None
     deadline=time.monotonic()+max(0,args.budget_seconds)
     interrupted=False
 
@@ -213,7 +214,7 @@ def main():
     require_normal_dnd()
 
     def setup(name):
-        nonlocal server,log
+        nonlocal server,log,settings_base
         exact_digest()
         require_normal_dnd()
         if present() or probe_present(): raise RuntimeError('Previous app or probe state not removed')
@@ -221,6 +222,9 @@ def main():
             from personal_sound_recovery import reverse_ports, PORTS
             if reverse_ports(adb('reverse','--list',capture=True))!=PORTS:
                 raise RuntimeError('Exact cold-case loopback mappings not established')
+        if name==SETTINGS_FAILURE_SUITE:
+            from personal_sound_settings_failure import settings_baseline
+            settings_base=settings_baseline(lambda *argv:adb(*argv,capture=True))
         path=args.run/f'managed-server-{name}.log'
         log=path.open('w')
         server=subprocess.Popen([str(args.bridge_python),str(args.qa/'managed_server.py'),str(fixture_for(name)),
@@ -256,7 +260,7 @@ def main():
         return result.returncode
 
     def cleanup(name):
-        nonlocal server,log
+        nonlocal server,log,settings_base
         try:
             try:
                 if probe_present():
@@ -282,15 +286,23 @@ def main():
                     if not restore_zulip(lambda *argv:adb(*argv,capture=True)):
                         raise RuntimeError('Cold case did not restore mappings; restored but stop later cases')
         finally:
-            if server is not None:
-                if server.poll() is None:
-                    server.terminate()
-                    try: server.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        server.kill();server.wait(timeout=10)
-                server=None
-            if log is not None:
-                log.close();log=None
+            try:
+                if name==SETTINGS_FAILURE_SUITE and settings_base is not None:
+                    from personal_sound_settings_failure import restore_settings
+                    # Independent parent cleanup even after child timeout or uninstall failure.
+                    if not restore_settings(lambda *argv:adb(*argv,capture=True),settings_base):
+                        raise RuntimeError('Settings case did not restore original components; restored but stop later cases')
+            finally:
+                settings_base=None
+                if server is not None:
+                    if server.poll() is None:
+                        server.terminate()
+                        try: server.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            server.kill();server.wait(timeout=10)
+                    server=None
+                if log is not None:
+                    log.close();log=None
 
     def can_start(name):
         # Leave time for the maximum per-suite run, ADB setup, checks and cleanup.
