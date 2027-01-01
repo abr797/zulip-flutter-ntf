@@ -26,13 +26,13 @@ jobs:
           cd "$RUNNER_TEMP/ntf"
           git checkout --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor 9dc7c883528973be54466d38f125069ced85921c "$GITHUB_SHA"
+          git merge-base --is-ancestor 6336423e23a0a8c136c6595531a54e88b2dccc0f "$GITHUB_SHA"
           bash qa/check_ntf_ux05_main.sh "$PWD" "$QA_EXPECTED_MAIN"
           git show "$QA_EXPECTED_MAIN:delta/manifest.json" | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["tree"] == os.environ["QA_EXPECTED_TREE"]'
-          git diff --check 9dc7c883528973be54466d38f125069ced85921c HEAD
+          git diff --check 6336423e23a0a8c136c6595531a54e88b2dccc0f HEAD
           cd qa
-          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py
-          python3 -m unittest -v test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases
+          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py ux_device.py
+          python3 -m unittest -v test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device
       - name: Record actual scope (not signed acceptance)
         shell: bash
         run: |

@@ -357,6 +357,28 @@ class UxDeviceTest(unittest.TestCase):
                         with self.assertRaises(RuntimeError): device.default_category_switch()
                 self.assertEqual(taps,[])
 
+    def test_personal_switch_cannot_match_peer_or_ordinary_category(self):
+        title='Individual sound abcdef012345'
+        for defect in ('none','wrong-personal','app-wide','ordinary-peer'):
+            with self.subTest(defect=defect):
+                root=Element('hierarchy')
+                attrs={'package':'com.android.settings','bounds':'[0,0][1080,300]','enabled':'true'}
+                SubElement(root,'node',dict(attrs,text=title if defect!='wrong-personal' else 'Individual sound fedcba987654'))
+                if defect=='app-wide':
+                    SubElement(root,'node',dict(attrs,text='Individual sound fedcba987654'))
+                if defect=='ordinary-peer':
+                    SubElement(root,'node',dict(attrs,text='ntfy messages (high priority)'))
+                bar=SubElement(root,'node',dict(attrs,clickable='true'))
+                SubElement(bar,'node',dict(attrs,text='Allow notifications'))
+                switch=SubElement(bar,'node',dict(attrs,**{'class':'android.widget.Switch','checkable':'true','checked':'true','bounds':'[800,120][1050,250]'}))
+                device,taps=self.device(root)
+                device.adb=lambda *a:'mCurrentFocus=Window{test u0 com.android.settings/.SubSettings}'
+                with patch('ux_device.wait_until',side_effect=self.immediate_poll):
+                    if defect=='none': self.assertIs(device.category_switch(title),switch)
+                    else:
+                        with self.assertRaises(RuntimeError): device.category_switch(title)
+                self.assertEqual(taps,[])
+
     def test_default_category_action_requires_channel_only_transition_and_app_permission(self):
         for defect in ('none','unchanged','wrong-priority','multiple-priorities','permission-denied'):
             with self.subTest(defect=defect):

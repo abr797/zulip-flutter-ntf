@@ -621,12 +621,15 @@ class DeviceUx:
         return next(iter(components)) if len(components)==1 else None
 
     def default_category_switch(self):
-        # Verify the actual OS page and its control, not an implementation
-        # component name guessed from a separate Intent resolution. The
-        # user tap is accepted only with the exact channel-state transition
-        # (see disable_default_category).
-        default='ntfy messages (default priority)'
-        other={f'ntfy messages ({p} priority)' for p in ('minimum','low','high','maximum')}
+        return self.category_switch('ntfy messages (default priority)')
+
+    def category_switch(self, title):
+        # Actual focused category with unique master switch; never tap an
+        # arbitrary row. Caller must verify the exact target-only transition.
+        default=title.casefold()
+        if not re.fullmatch(r'ntfy messages \((?:minimum|low|default|high|maximum) priority\)|individual sound [0-9a-f]{12}',default):
+            raise RuntimeError('Unexpected notification category identity')
+        other={f'ntfy messages ({p} priority)' for p in ('minimum','low','default','high','maximum')}-{default}
         qualified_label='all '+default+' notifications'
         labels={'allow notifications','show notifications',qualified_label}
         diagnostic={}
@@ -639,7 +642,9 @@ class DeviceUx:
             focused_settings=bool(focused and focused.startswith('com.android.settings/'))
             visible=set().union(*(words(n) for n in nodes))
             category_visible=default in visible or qualified_label in visible
-            wrong=any(name in visible or 'all '+name+' notifications' in visible for name in other)
+            wrong=(any(name in visible or 'all '+name+' notifications' in visible for name in other)
+                   or any(re.fullmatch(r'(?:all )?individual sound [0-9a-f]{12}(?: notifications)?',word)
+                          and word not in (default,qualified_label) for word in visible))
             # Associate each exact master label with its nearest actionable
             # row. Never widen to a screen/list ancestor to find a switch.
             parents={child:parent for parent in nodes for child in list(parent)}

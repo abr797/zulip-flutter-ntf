@@ -17,7 +17,14 @@ FALLBACK_SUITE = 'ux-personal-sounds-fallback'
 LIFECYCLE_SUITE = 'ux-personal-sounds-lifecycle'
 DND_SUITE = 'ux-personal-sounds-dnd'
 LOCAL_TEST_SUITE = 'ux-personal-sounds-local-test'
-PERSONAL_SUITES = (SUITE, FALLBACK_SUITE, LIFECYCLE_SUITE, DND_SUITE, LOCAL_TEST_SUITE)
+ORIGINAL_BLOCK_SUITE = 'ux-personal-sounds-original-block'
+PERSONAL_BLOCK_SUITE = 'ux-personal-sounds-personal-block'
+PERMISSION_SUITE = 'ux-personal-sounds-permission'
+ORDINARY_EN_SUITE = 'ux-personal-sounds-ordinary-en'
+ORDINARY_RU_SUITE = 'ux-personal-sounds-ordinary-ru'
+PERSONAL_SUITES = (SUITE, FALLBACK_SUITE, LIFECYCLE_SUITE, DND_SUITE, LOCAL_TEST_SUITE,
+                   ORIGINAL_BLOCK_SUITE, PERSONAL_BLOCK_SUITE, PERMISSION_SUITE,
+                   ORDINARY_EN_SUITE, ORDINARY_RU_SUITE)
 
 
 def event_key(lines, event, owner=None):
@@ -223,6 +230,24 @@ def personal_dnd_case(ux, wait_until, deliver, final):
     if ux.zen() != '0' or ux.preferences() != final or not ux.granted():
         raise RuntimeError('Restored DND control changed preferences')
 
+def publish_personal(ux, uid, case, seen):
+    """Actual exact fresh bridge publication, not evidence of display."""
+    offset, _, name, _, *_ = CASES[case]
+    old = ux.adb('shell','cmd','notification','list').splitlines()
+    count = ux.control('/stats')['publishes']
+    result = ux.control('/personal-sound-publish',{'user':uid,'case':case})
+    event = result.get('event_id','')
+    if (result.get('sent') != 1 or result.get('failed') != 0
+            or result.get('message_id') != uid*100+offset
+            or not re.fullmatch(r'QA[0-9]{10}',event) or event in seen
+            or event_key(old,event) is not None):
+        raise RuntimeError('Expected new exact synthetic bridge publication')
+    seen.add(event)
+    if ux.control('/stats')['publishes'] != {**count,str(uid):count[str(uid)]+1}:
+        raise RuntimeError('Unexpected peer publication')
+    return name,event
+
+
 def start_personal_case(ux, wait_until):
     """Fresh enrolled accounts, exact ordinary routes and independent delivery observer."""
     if not ux.granted() or ux.zen() != '0':
@@ -231,18 +256,7 @@ def start_personal_case(ux, wait_until):
     seen = set()
 
     def deliver(uid, case, rules, *, intercepted=False):
-        offset, _, name, _, *_ = CASES[case]
-        old = ux.adb('shell','cmd','notification','list').splitlines()
-        count = ux.control('/stats')['publishes']
-        result = ux.control('/personal-sound-publish',{'user':uid,'case':case})
-        event = result.get('event_id','')
-        if (result.get('sent') != 1 or result.get('failed') != 0
-                or result.get('message_id') != uid*100+offset or event in seen
-                or event_key(old,event) is not None):
-            raise RuntimeError('Expected new exact synthetic bridge publication')
-        seen.add(event)
-        if ux.control('/stats')['publishes'] != {**count,str(uid):count[str(uid)]+1}:
-            raise RuntimeError('Unexpected peer publication')
+        name,event = publish_personal(ux,uid,case,seen)
         key,owner = wait_until(lambda: event_key(
             ux.adb('shell','cmd','notification','list').splitlines(),event,owners.get(uid)),
             'fresh exact active Android notification')
@@ -410,7 +424,9 @@ def routing_case(ux, wait_until, observe_notice):
         return_rule(ux,wait_until,category,after)
         print('Observed actual personal tone transition and retained preference after return',flush=True)
     first,second = (rules[(owners[102],c)] for c in (42,43))
-    final = ux.preferences()
+    final = after
+    if ux.preferences() != final:
+        raise RuntimeError('Final validated tone snapshot changed before routing')
     if not distinct_personal_tones(first,final[first],second,final[second]):
         raise RuntimeError('Two distinct concrete user-selected system sounds not proven')
     # Fresh actual same-priority messages and ordinary fallback, plus high/max
@@ -430,11 +446,18 @@ def routing_case(ux, wait_until, observe_notice):
 
 def personal_case_checks(ux, wait_until, observe_notice):
     """Same dispatch table exercised by host caller tests and managed_smoke."""
+    from personal_sound_blocks import category_block_case, permission_block_case
+    from personal_sound_ordinary import ordinary_case
     return {SUITE:lambda:routing_case(ux,wait_until,observe_notice),
             FALLBACK_SUITE:lambda:fallback_case(ux,wait_until),
             LIFECYCLE_SUITE:lambda:lifecycle_case(ux,wait_until),
             DND_SUITE:lambda:dnd_case(ux,wait_until),
-            LOCAL_TEST_SUITE:lambda:local_test_case(ux,wait_until)}
+            LOCAL_TEST_SUITE:lambda:local_test_case(ux,wait_until),
+            ORIGINAL_BLOCK_SUITE:lambda:category_block_case(ux,wait_until,original=True),
+            PERSONAL_BLOCK_SUITE:lambda:category_block_case(ux,wait_until,original=False),
+            PERMISSION_SUITE:lambda:permission_block_case(ux,wait_until),
+            ORDINARY_EN_SUITE:lambda:ordinary_case(ux,wait_until,'en'),
+            ORDINARY_RU_SUITE:lambda:ordinary_case(ux,wait_until,'ru')}
 
 
 def personal_fixture_matches(accounts, suite):

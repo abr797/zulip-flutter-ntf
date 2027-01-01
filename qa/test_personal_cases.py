@@ -159,14 +159,28 @@ class PersonalCaseTests(unittest.TestCase):
         ux=object(); observe=object()
         checks=personal_case_checks(ux,poll,observe)
         self.assertEqual(set(checks),set(PERSONAL_SUITES))
-        for suite,func in zip(PERSONAL_SUITES,('routing_case','fallback_case','lifecycle_case','dnd_case','local_test_case')):
+        for suite,func in zip(PERSONAL_SUITES[:5],('routing_case','fallback_case','lifecycle_case','dnd_case','local_test_case'),strict=True):
             with self.subTest(suite=suite),patch('personal_sound_routing.'+func) as handler:
                 checks[suite]()
                 handler.assert_called_once_with(ux,poll,*([observe] if func=='routing_case' else []))
-                self.assertEqual(fixture_name_for(suite),'managed-personal-fixture.json')
-                self.assertTrue(personal_fixture_matches([{'personal_sounds':True}]*2,suite))
-                self.assertFalse(personal_fixture_matches([{},{}],suite))
-                self.assertFalse(personal_fixture_matches([{}, {'personal_sounds':True}],suite))
+        from personal_sound_routing import ORIGINAL_BLOCK_SUITE, PERSONAL_BLOCK_SUITE, PERMISSION_SUITE, ORDINARY_EN_SUITE, ORDINARY_RU_SUITE
+        # The dispatch table imports these modules when it is built.
+        with patch('personal_sound_blocks.category_block_case') as block, \
+             patch('personal_sound_blocks.permission_block_case') as permission, \
+             patch('personal_sound_ordinary.ordinary_case') as ordinary:
+            checks=personal_case_checks(ux,poll,observe)
+            checks[ORIGINAL_BLOCK_SUITE](); block.assert_called_once_with(ux,poll,original=True)
+            block.reset_mock()
+            checks[PERSONAL_BLOCK_SUITE](); block.assert_called_once_with(ux,poll,original=False)
+            checks[PERMISSION_SUITE](); permission.assert_called_once_with(ux,poll)
+            checks[ORDINARY_EN_SUITE](); ordinary.assert_called_once_with(ux,poll,'en')
+            ordinary.reset_mock()
+            checks[ORDINARY_RU_SUITE](); ordinary.assert_called_once_with(ux,poll,'ru')
+        for suite in PERSONAL_SUITES:
+            self.assertEqual(fixture_name_for(suite),'managed-personal-fixture.json')
+            self.assertTrue(personal_fixture_matches([{'personal_sounds':True}]*2,suite))
+            self.assertFalse(personal_fixture_matches([{},{}],suite))
+            self.assertFalse(personal_fixture_matches([{}, {'personal_sounds':True}],suite))
         self.assertEqual(fixture_name_for('positive-channel'),'managed-fixture.json')
         self.assertTrue(personal_fixture_matches([{},{}],'positive-channel'))
         self.assertFalse(personal_fixture_matches([{'personal_sounds':True}]*2,'positive-channel'))
