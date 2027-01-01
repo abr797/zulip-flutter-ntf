@@ -1,6 +1,7 @@
 """One disposable API33 predecessor picker probe, not feature acceptance.
 
-Replays the current routing selector unchanged against two ordinary categories
+Compares the unchanged routing selector with a narrow row probe against
+two ordinary categories
 on the verified released APK. No shell writes to sound or app preferences.
 Only allowlisted structural counts are emitted, never text, URI or identities.
 """
@@ -15,6 +16,8 @@ CATEGORIES = (('ntfy messages (default priority)', 'ntf-message-3', 3),
               ('ntfy messages (high priority)', 'ntf-message-4', 4))
 LIST_CLASSES = {'android.widget.ListView', 'android.widget.RecyclerView',
                 'androidx.recyclerview.widget.RecyclerView', 'android.widget.ScrollView'}
+SYSTEM_COMPONENT = 'com.android.soundpicker/com.android.soundpicker.RingtonePickerActivity'
+SYSTEM_LIST = 'android:id/select_dialog_listview'
 RESERVED = re.compile(r'default|none|silent|add notification', re.I)
 
 
@@ -72,6 +75,7 @@ def observe(ux, excluded):
     relevant = [n for n in visible if n.get('checkable') == 'true']
     scrollables = [n for n in visible if n.get('scrollable') == 'true']
     views = []
+    view_nodes = []
     for node in scrollables:
         cls, rid, bounds = node.get('class'), node.get('resource-id',''), ux.bounds(node)
         descendants = set(node.iter('node'))
@@ -82,10 +86,48 @@ def observe(ux, excluded):
             if all(a<=ux.bounds(r)[0]<ux.bounds(r)[2]<=c and
                    b<=ux.bounds(r)[1]<ux.bounds(r)[3]<=d for r in relevant):
                 views.append((cls,rid,tuple(bounds)))
-    signature = tuple(sorted((n.get('class',''), n.get('checked',''), n.get('enabled',''),
-                               n.get('text',''), tuple(ux.bounds(n))) for n in relevant))
+                view_nodes.append(node)
     ok = [n for n in visible if 'OK' in ux.label(n).splitlines()
           and n.get('clickable') == 'true' and n.get('enabled') == 'true']
+    old_choice = eligible[0] if len(checked) == 1 and eligible else None
+    direct = []
+    # Only the exact system activity and radio list measured in #10. Do not
+    # broaden the product selector or accept arbitrary nonclickable labels.
+    if component == SYSTEM_COMPONENT and len(views) == 1 and len(ok) == 1:
+        cls, rid, _ = views[0]
+        if (cls == 'android.widget.ListView' and rid == SYSTEM_LIST
+                and ok[0] not in set(view_nodes[0].iter('node'))
+                and len(checkable) == len(relevant)
+                and all(r.get('class') == 'android.widget.CheckedTextView'
+                        and r.get('enabled') == 'true'
+                        and r.get('checked') in ('true','false')
+                        and r.get('text','').strip()
+                        and r.get('scrollable') != 'true'
+                        and sum(n.get('checkable') == 'true' for n in r.iter('node')) == 1
+                        and {n.get('text','').strip() for n in r.iter('node')
+                             if n.get('text','').strip()} == {r.get('text').strip()}
+                        and not any(n.get('clickable') == 'true' for n in r.iter('node') if n is not r)
+                        for r in relevant)):
+            # Disjoint in-list hit targets, not a clickable container or
+            # synthesized coordinates. The actual checked radio is required.
+            rectangles = [ux.bounds(r) for r in relevant]
+            def overlaps(a,b):
+                return a[0]<b[2] and b[0]<a[2] and a[1]<b[3] and b[1]<a[3]
+            if not any(overlaps(a,b) for i,a in enumerate(rectangles)
+                       for b in rectangles[i+1:]+[ux.bounds(ok[0])]):
+                direct = [(r.get('text').strip(),r.get('checked'),r) for r in relevant]
+    direct_eligible = [o for o in direct if o[1] == 'false' and o[0] not in excluded
+                       and not RESERVED.search(o[0]) and sum(x[0] == o[0] for x in direct) == 1]
+    direct_checked = [o for o in direct if o[1]=='true']
+    direct_choice = (direct_eligible[0] if len(direct_checked)==1 and direct_eligible
+                     and sum(x[0]==direct_checked[0][0] for x in direct)==1 else None)
+    # The old predicate stays intact for differential observations.
+    def no_clickable_ancestor(row):
+        while row is not None and row.get('clickable') != 'true':
+            row = parents.get(row)
+        return row is None
+    direct_resolves = bool(not old_choice and direct_choice
+                           and no_clickable_ancestor(direct_choice[2]))
     print('[PICKER]', {'focus_package': package,
           'focus_component': component if re.fullmatch(r'[A-Za-z0-9._$/]+',component) else 'unknown',
           'checkable_by_class_checked_enabled': sorted(class_counts.items()),
@@ -97,11 +139,13 @@ def observe(ux, excluded):
           'reserved': sum(bool(RESERVED.search(o[0])) for o in opts if o[1]=='false'),
           'duplicate_labels': len(opts)-len({o[0] for o in opts}),
           'eligible': len(eligible), 'scrollable': len(scrollables),
-          'verified_radio_viewports': views, 'ui_dump': status, 'confirm': len(ok)}, flush=True)
-    # Match the existing selector: one checked, one or more eligible rows,
-    # each label uniquely identifiable, first eligible in observed tree order.
-    choice = eligible[0] if len(checked) == 1 and eligible else None
-    return component, choice, opts, views, ok, signature
+          'verified_radio_viewports': views, 'ui_dump': status, 'confirm': len(ok),
+          'direct_rows': len(direct), 'direct_checked': len(direct_checked),
+          'direct_eligible': len(direct_eligible), 'direct_resolves_old_shape': direct_resolves}, flush=True)
+    if component == SYSTEM_COMPONENT:
+        return component, direct_choice, direct, views, ok, old_choice, direct_resolves
+    # Other picker identities are observed only; the probe never taps them.
+    return component, old_choice, opts, views, ok, old_choice, False
 
 
 def ordinary_transition(before, after, category, importance):
@@ -150,88 +194,42 @@ def select(ux, wait_until, title, category, importance, excluded, expected):
         raise RuntimeError('Unique enabled native Sound no longer observed')
     ux.tap(sounds[0])
 
-    # First attempt is the exact existing 20-second non-scrolling predicate.
-    samples, component = 0, None
-    def read_old():
-        nonlocal samples, component
+    # Bounded observation on the same actual snapshot; change only the row
+    # hit-target predicate. No blind swipe or fallback to another picker.
+    def choices():
         state = observe(ux, excluded)
-        if not state:
-            if samples:
-                raise RuntimeError('Previously observed picker became unavailable; inconclusive')
-            return None
-        if component and state[0] != component:
-            raise RuntimeError('Picker focus changed; inconclusive')
-        component = state[0]
-        if not state[1]:
-            samples += 1
-        return state if state[1] else None
-    reproduced = False
-    try:
-        state = wait_until(read_old, 'old visible picker predicate', 20)
-        print('[PICKER] original predicate observed', flush=True)
-    except RuntimeError as err:
-        if str(err) != 'Not observed: old visible picker predicate':
-            raise
-        if samples < 2:
-            raise RuntimeError('Insufficient actual false picker observations; inconclusive')
-        # Re-observe rather than using a snapshot from before the timeout.
-        state = observe(ux, excluded)
-        if not state or state[0] != component or state[1]:
-            raise RuntimeError('Steady original false picker predicate not established')
-        reproduced = True
-        print('[PICKER] original predicate timed out on actual focused observations:', samples, flush=True)
-        if not excluded:
-            raise RuntimeError('First picker failed too; second-specific diagnosis inconclusive')
-        if len(state[3]) != 1 or len(state[4]) != 1:
-            raise RuntimeError('Unique radio-containing picker viewport/confirmation unavailable')
-        view = state[3][0]
-        for direction in (1, -1, -1):
-            # Fresh verified geometry and exact page immediately before swipe.
-            state = observe(ux, excluded)
-            if (not state or state[0] != component or state[3] != [view] or len(state[4]) != 1
-                    or ux.preferences() != before or not ux.granted() or ux.zen() != '0'
-                    or ux.focused_component() != component):
-                raise RuntimeError('Picker page or preconditions changed; inconclusive')
-            if state[1]:
-                raise RuntimeError('Old predicate became true without verified swipe; inconclusive')
-            signature = state[5]
-            a,b,c,d = view[2]
-            x,top,bottom = (a+c)//2, b+(d-b)//4, b+3*(d-b)//4
-            start,end = (bottom,top) if direction == 1 else (top,bottom)
-            ux.adb('shell','input','swipe',str(x),str(start),str(x),str(end),'400')
-            def changed_layout():
-                candidate = observe(ux, excluded)
-                if (not candidate or candidate[0] != component or candidate[3] != [view]
-                        or len(candidate[4]) != 1):
-                    raise RuntimeError('Picker identity changed after scroll; inconclusive')
-                return candidate if candidate[1] and candidate[5] != signature else None
-            try:
-                state = wait_until(changed_layout, 'changed eligible picker viewport', 8)
-            except RuntimeError as err:
-                if str(err) != 'Not observed: changed eligible picker viewport':
-                    raise
-                continue
-            print('[PICKER] old predicate became true after confirmed viewport scroll', flush=True)
-            break
-        else:
-            raise RuntimeError('Old predicate remains false after bounded observation; inconclusive')
-    # Re-observe exact row and selected state before tapping (no stale nodes).
-    previous_label = state[1][0]
-    state = observe(ux, excluded)
-    if not state or state[0] != component or not state[1] or state[1][0] != previous_label:
-        raise RuntimeError('Previously observed unique tone selection changed')
-    _, choice, _, _, ok, _ = state
-    if (len(ok) != 1 or ux.preferences() != before or not ux.granted() or ux.zen() != '0'
-            or ux.focused_component() != component):
-        raise RuntimeError('Unique actual tone action not established')
-    label, _, row = choice
-    ux.tap(row)
+        if state and state[0] != SYSTEM_COMPONENT:
+            raise RuntimeError('Unexpected picker activity; inconclusive')
+        return state if state and state[1] else None
+    state = wait_until(choices, 'unique enabled direct checked-text tone', 20)
+    label = state[1][0]
+    # Require fresh identity, geometry, choice, confirm and unchanged prefs.
+    if ux.preferences() != before or not ux.granted() or ux.zen() != '0':
+        raise RuntimeError('Picker preconditions changed')
+    fresh = choices()
+    if (not fresh or fresh[1][0] != label or fresh[3] != state[3]
+            or ux.bounds(fresh[1][2]) != ux.bounds(state[1][2])
+            or ux.focused_component() != SYSTEM_COMPONENT):
+        raise RuntimeError('Previously observed direct tone choice changed')
+    reproduced = fresh[6]
+    print('[PICKER] old choice available:', bool(fresh[5]),
+          'direct row resolves old shape:', reproduced, flush=True)
+    view = fresh[3]
+    ux.tap(fresh[1][2])
     def selected():
         state = observe(ux, excluded)
-        if not state or state[0] != component or len(state[4]) != 1:
+        if (not state or state[0] != SYSTEM_COMPONENT or state[3] != view
+                or len(state[4]) != 1):
             return None
-        return state[4][0] if [o[0] for o in state[2] if o[1]=='true'] == [label] else None
-    ux.tap(wait_until(selected, 'actual selected radio and unique confirmation', 15))
+        return state if [o[0] for o in state[2] if o[1]=='true'] == [label] and sum(
+            o[0]==label for o in state[2])==1 else None
+    wait_until(selected, 'actual selected direct radio and unique confirmation', 15)
+    if ux.preferences() != before or not ux.granted() or ux.zen() != '0':
+        raise RuntimeError('Preferences changed before picker confirmation')
+    confirmed = selected()
+    if not confirmed or ux.focused_component() != SYSTEM_COMPONENT:
+        raise RuntimeError('Selected radio/confirmation changed')
+    ux.tap(confirmed[4][0])
     after = wait_until(lambda: (p if ordinary_transition(before, p := ux.preferences(),
                                                          category, importance) else None),
                        'actual target-only concrete tone change')
@@ -285,7 +283,7 @@ def picker_diagnostic(ux, wait_until):
             before[k]!=final[k] for k in before if k not in peers):
         raise RuntimeError('Two distinct retained tones with unchanged peers not established')
     print('[PICKER] distinct real predecessor tone URIs retained; not physical audibility', flush=True)
-    print('[PICKER] original false first/second:', outcomes, flush=True)
-    if outcomes != [False, True]:
-        raise RuntimeError('Second-picker original failure was not reproduced; diagnosis inconclusive')
-    print('[PICKER] second old predicate reproduced and resolved through bounded scroll; predecessor diagnosis only', flush=True)
+    print('[PICKER] direct row resolves old shape first/second:', outcomes, flush=True)
+    if not any(outcomes):
+        raise RuntimeError('Observed selector shape failure was not resolved; diagnosis inconclusive')
+    print('[PICKER] actual predecessor direct-row selection demonstrated; original #9 personal-picker cause not established', flush=True)
