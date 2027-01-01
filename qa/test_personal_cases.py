@@ -176,6 +176,13 @@ class PersonalCaseTests(unittest.TestCase):
             checks[ORDINARY_EN_SUITE](); ordinary.assert_called_once_with(ux,poll,'en')
             ordinary.reset_mock()
             checks[ORDINARY_RU_SUITE](); ordinary.assert_called_once_with(ux,poll,'ru')
+        from personal_sound_routing import RECOVERY_SUITE, COLD_FALLBACK_SUITE, LIFETIME_SUITE
+        with patch('personal_sound_recovery.recovery_case') as recovery, patch('personal_sound_recovery.cold_fallback_case') as cold, patch('personal_sound_lifetime.lifetime_case') as lifetime:
+            tap=object(); logout=object()
+            checks=personal_case_checks(ux,poll,observe,tap_selected=tap,logout=logout)
+            checks[RECOVERY_SUITE](); recovery.assert_called_once_with(ux,poll)
+            checks[COLD_FALLBACK_SUITE](); cold.assert_called_once_with(ux,poll,tap)
+            checks[LIFETIME_SUITE](); lifetime.assert_called_once_with(ux,poll,logout)
         for suite in PERSONAL_SUITES:
             self.assertEqual(fixture_name_for(suite),'managed-personal-fixture.json')
             self.assertTrue(personal_fixture_matches([{'personal_sounds':True}]*2,suite))

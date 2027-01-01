@@ -4,7 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 from clipboard_probe import PACKAGE as PROBE, probe_action
-from personal_sound_routing import SUITE as PERSONAL_ROUTING, PERSONAL_SUITES
+from personal_sound_routing import SUITE as PERSONAL_ROUTING, PERSONAL_SUITES, COLD_FALLBACK_SUITE
 from stage_b_manifest import HISTORICAL_UNAFFECTED, REQUIRED_CASES, fully_passed, summarize, validate_registry
 import re
 import shutil
@@ -217,6 +217,10 @@ def main():
         exact_digest()
         require_normal_dnd()
         if present() or probe_present(): raise RuntimeError('Previous app or probe state not removed')
+        if name==COLD_FALLBACK_SUITE:
+            from personal_sound_recovery import reverse_ports, PORTS
+            if reverse_ports(adb('reverse','--list',capture=True))!=PORTS:
+                raise RuntimeError('Exact cold-case loopback mappings not established')
         path=args.run/f'managed-server-{name}.log'
         log=path.open('w')
         server=subprocess.Popen([str(args.bridge_python),str(args.qa/'managed_server.py'),str(fixture_for(name)),
@@ -272,6 +276,11 @@ def main():
                     finally: adb('uninstall',APP)
                 if present(): raise RuntimeError('Application removal not observed')
                 exact_digest()
+                if name==COLD_FALLBACK_SUITE:
+                    from personal_sound_recovery import restore_zulip
+                    # Even a timed-out child cannot leave a later case offline.
+                    if not restore_zulip(lambda *argv:adb(*argv,capture=True)):
+                        raise RuntimeError('Cold case did not restore mappings; restored but stop later cases')
         finally:
             if server is not None:
                 if server.poll() is None:

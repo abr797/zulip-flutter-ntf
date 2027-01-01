@@ -1,6 +1,6 @@
 import copy
 import unittest
-from personal_sound_fixture import personal_candidate
+from personal_sound_fixture import personal_candidate, personal_test_payload
 
 # Hand-built wire shape, not an actual Flutter export or bridge execution.
 EXPECTED = {
@@ -49,6 +49,18 @@ class PersonalFixtureTest(unittest.TestCase):
         for marker in (False,None,1,'true'):
             self.assertIsNone(personal_candidate({**a,'personal_sounds':marker},101,'first-low'))
         self.assertIsNone(personal_candidate({**a,'realm':account(102)['realm']},101,'first-low'))
+
+    def test_opt_in_test_wire_matches_pinned_enrollment_shape(self):
+        for uid in (101,102):
+            a=account(uid)
+            payload=personal_test_payload(a,uid)
+            self.assertEqual(payload,dict(title='Zulip push · test',
+                message='Тестовое уведомление ntfy4zulip. Если вы его видите, подписка работает.',
+                priority=3,tags=('white_check_mark','bell'),source='enrollment',user_id=uid))
+            self.assertIsNone(personal_test_payload(a,103))
+            self.assertIsNone(personal_test_payload(a,101 if uid==102 else 102))
+            self.assertIsNone(personal_test_payload({**a,'personal_sounds':False},uid))
+            self.assertIsNone(personal_test_payload({**a,'realm':'https://wrong.invalid'},uid))
 
     def test_invalid_or_ambiguous_channel_and_message_are_not_publishable(self):
         for defect in ('missing-stream','duplicate-stream','wrong-name','missing-subscription','duplicate-subscription',

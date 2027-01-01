@@ -174,6 +174,23 @@ class TapDiagnosticTest(unittest.TestCase):
         button.set('resource-id','other:id/dismiss_text')
         self.assertIsNone(managed_smoke.clear_all_geometry([button],(1080,1920)))
 
+    def test_selected_personal_notice_uses_exact_leaf_not_neighbor(self):
+        marker='QA personal 102 first-high'
+        row=self.node('', '[30,100][600,200]')
+        row.set('resource-id',managed_smoke.ROW_ID); row.set('clickable','true')
+        row.append(self.node('**QA Sender:** '+marker,'[60,130][580,170]'))
+        peer=self.node('', '[30,210][600,320]')
+        peer.set('resource-id',managed_smoke.ROW_ID);peer.set('clickable','true')
+        peer.append(self.node('**QA Sender:** QA personal 101 first-high','[60,240][580,280]'))
+        nodes=list(row.iter('node'))+list(peer.iter('node'))
+        geom=managed_smoke.notice_geometry(nodes,marker,label,(1080,1920))
+        self.assertIsNotNone(geom)
+        self.assertEqual(geom[0],(30,100,600,200))
+        duplicate=self.node('', '[30,330][600,420]')
+        duplicate.set('resource-id',managed_smoke.ROW_ID);duplicate.set('clickable','true')
+        duplicate.append(self.node('**QA Sender:** '+marker,'[60,350][580,380]'))
+        self.assertIsNone(managed_smoke.notice_geometry(nodes+list(duplicate.iter('node')),marker,label,(1080,1920)))
+
     def test_exact_package_process_ownership(self):
         self.assertEqual(managed_smoke.exact_package_uid('package:io.github.abr797.pulse uid:10123\n'),10123)
         self.assertIsNone(managed_smoke.exact_package_uid('package:io.github.abr797.pulse.fake uid:10123\n'))

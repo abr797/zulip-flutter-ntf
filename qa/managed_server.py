@@ -25,7 +25,7 @@ from ntfy4zulip.ntfy import NtfyClient
 from ntfy4zulip.poller import NotificationPoller
 from ntfy4zulip.topics import topic_for_user
 from ux_fixture import channel_topics, requested_message, forward_destination
-from personal_sound_fixture import personal_candidate
+from personal_sound_fixture import personal_candidate, personal_test_payload
 
 ZULIP = {101:'https://127.0.0.1:18765',102:'https://127.0.0.1:18768'}
 NTFY = {101:'https://127.0.0.1:18766',102:'https://127.0.0.1:18766/other'}
@@ -487,6 +487,22 @@ class Fixture:
         return web.json_response({'sent':sent,'failed':failed,'message_id':message['id'],
             'event_id':event['id']})
 
+    async def control_personal_test_publish(self, request):
+        # Synthetic wire form of pinned EnrollmentBot test (no new enrollment
+        # DM or bot-history mutation). Only for the opt-in personal fixture.
+        params=await request.json()
+        if not isinstance(params,dict) or set(params)!={'user'}: return error(400)
+        uid=params['user']
+        if type(uid) is not int or uid not in self.accounts: return error(400)
+        payload=personal_test_payload(self.accounts[uid],uid)
+        if payload is None: return error(400)
+        before=self.publishes.copy()
+        sent=await self.ntfy[uid].send(topic=topic_for_user(uid,self.secret,'qa'),**payload)
+        if not sent or self.publishes!={**before,uid:before[uid]+1}: return error(409)
+        event=self.ntf_history[uid][-1]
+        if event.get('priority')!=3 or event.get('click') is not None: return error(409)
+        return web.json_response({'sent':True,'failed':0,'message_id':None,'event_id':event['id']})
+
     async def control_negative(self, request):
         # Deliberately malformed synthetic messages, not valid poller output.
         params = await request.json()
@@ -528,6 +544,7 @@ async def main():
         control.router.add_get('/audit',state.control_audit)
         control.router.add_post('/negative',state.control_negative)
         control.router.add_post('/personal-sound-publish',state.control_personal_sound_publish)
+        control.router.add_post('/personal-test-publish',state.control_personal_test_publish)
         control.router.add_post('/seed-invalid-enrollment',state.control_seed_invalid_enrollment)
         control.router.add_post('/release-enrollment',state.control_release_enrollment)
         control.router.add_post('/catalog',state.control_catalog)

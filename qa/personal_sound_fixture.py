@@ -41,3 +41,13 @@ def personal_candidate(account, uid, case):
         return None
     return message, {'expected_priority': priority, 'user_message_flags': flags,
                      'folder_name': folder, 'default_priority': default}
+
+
+def personal_test_payload(account,uid):
+    """Pinned bridge enrollment wire shape, not an actual enrollment request."""
+    if (type(uid) is not int or uid not in REALMS or account.get('personal_sounds') is not True
+            or account.get('login',{}).get('user_id')!=uid or account.get('realm')!=REALMS[uid]):
+        return None
+    return dict(title='Zulip push · test',
+                message='Тестовое уведомление ntfy4zulip. Если вы его видите, подписка работает.',
+                priority=3,tags=('white_check_mark','bell'),source='enrollment',user_id=uid)

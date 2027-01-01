@@ -780,10 +780,10 @@ def main():
     def account_file(account_key,directory,suffix=''):
         return '/data/user/0/io.github.abr797.pulse/no_backup/'+directory+'/'+account_key+suffix
 
-    def encrypted_files(account_key):
+    def encrypted_files(account_key,directories=('ntf','ntf-delivery')):
         require_device_root(account_key)
         records={}
-        for directory in ('ntf','ntf-delivery'):
+        for directory in directories:
             path=account_file(account_key,directory)
             if not device_file_present(path): continue
             # exec-out can report transport success despite remote cat failure
@@ -800,7 +800,7 @@ def main():
         return all(not device_file_present(account_file(account_key,directory,suffix))
                    for directory in directories for suffix in suffixes)
 
-    def logout_isolation(with_tap=True):
+    def logout_isolation(with_tap=True, *, personal=None):
         adb('shell','am','start','-W','-n',g['APP'])
         visible('Inbox',30)
         # Capture actual account-specific notification tag keys and encrypted
@@ -819,6 +819,32 @@ def main():
             if set(records)!={'ntf','ntf-delivery'}: raise RuntimeError('Encrypted enrollment/checkpoint files not observed')
             if any(v.encode() in raw for raw in records.values() for v in [*audit['topics'],*audit['endpoints']]):
                 raise RuntimeError('Plaintext synthetic capability in native account files')
+        if personal is not None:
+            from personal_sound_lifetime import removed_categories, lifetime_files_clean, scoped_active_keys, exit_home
+            from personal_sound_blocks import absent, guard_state
+            from personal_sound_routing import event_key, publish_personal, open_rules
+            from personal_sound_recovery import observe_route
+            if keys!=personal['owners']: raise RuntimeError('Personal lifetime scope changed before logout')
+            before_prefs=personal['prefs']
+            targets={personal['active'],personal['disabled']}
+            guard_state(ux,before_prefs)
+            for uid,category in ((101,personal['active']),(102,personal['peer'])):
+                observe_route(ux,wait_until,personal['events'][uid],keys[uid],category,3)
+            rule_files={uid:encrypted_files(key,('ntf-sounds',)).get('ntf-sounds') for uid,key in keys.items()}
+            if not lifetime_files_clean(rule_files,[*audit['topics'],*audit['endpoints'],
+                                                  *[a['realm'] for a in accounts],'qa-channel','qa-projects']):
+                raise RuntimeError('Separate encrypted personal records not established')
+            old_events={personal['events'][101],*personal['disabled_events']}
+            seen=set(personal['events'].values())|personal['disabled_events']
+            def check_personal_cleanup():
+                guard_state(ux,deleted_prefs)
+                if (not files_absent(keys[101],('ntf-sounds',))
+                        or encrypted_files(keys[102],('ntf-sounds',))!={'ntf-sounds':rule_files[102]}):
+                    raise RuntimeError('Old or peer personal rule storage changed after logout')
+                for stale in old_events: absent(ux,stale,keys[101])
+                if scoped_active_keys(adb('shell','cmd','notification','list').splitlines(),keys[101]):
+                    raise RuntimeError('An old lifetime notification remains active')
+                observe_route(ux,wait_until,personal['events'][102],keys[102],personal['peer'],3)
         chooser()
         row=wait_for(lambda n:accounts[0]['login']['email'] in label(n),'first synthetic account row')
         def center_y(n):
@@ -828,7 +854,14 @@ def main():
         if not menus: raise RuntimeError('Account menu not observed')
         menu=min(menus,key=lambda n:abs(center_y(n)-center_y(row)))
         if abs(center_y(menu)-center_y(row))>80: raise RuntimeError('Account menu not aligned to target row')
-        tap(menu); tap(button('Log out')); visible('Log out?'); tap(button('Log out'))
+        tap(menu); tap(button('Log out')); visible('Log out?')
+        if personal is not None:
+            if control('/stats')['active']['101']<1:raise RuntimeError('No live old receiver during logout confirmation')
+            # Fresh bridge publish on the still-active old stream while the
+            # confirmation is visible; do not wait for display before logout.
+            _,racing=publish_personal(ux,101,'first-low',seen)
+            old_events.add(racing)
+        tap(button('Log out'))
         wait_state(lambda s:s['active']['101']==0 and s['active']['102']>=1,'first account unsubscribed, second unaffected',90)
         wait_foreground('one managed account after logout')
         wait_notice(outstanding[101]['event_id'],False)
@@ -839,10 +872,18 @@ def main():
             time.sleep(1)
         else: raise RuntimeError('Logged-out account record/AtomicFile files not removed')
         if encrypted_files(keys[102])!=initial[102]: raise RuntimeError('Other account ciphertext/checkpoint changed during logout')
+        if personal is not None:
+            deleted_prefs=wait_until(lambda:current if removed_categories(before_prefs,current:=ux.preferences(),keys[101],targets) else None,
+                                     'exact old active and disabled category cleanup, all peers unchanged',60)
+            check_personal_cleanup()
+            _,offline_personal=publish_personal(ux,101,'first-low',seen)
+            old_events.add(offline_personal)
+            check_personal_cleanup()
         offline=publish(101,2)
         other=publish(102,1)
         wait_notice(other['event_id'],True)
         if notice_keys(offline['event_id']): raise RuntimeError('Logged-out account received new event')
+        if personal is not None: check_personal_cleanup()
         visible('Choose account'); before=control('/stats')['subscriptions']['101']; login(accounts[0])
         wait_state(lambda s:s['logins']['101']>=2 and s['active']['101']>=1 and s['posts']==s['post_attempts']=={'101':0,'102':1} and len(s['since_history']['101'])>before and s['since_history']['101'][before]=='none',
                    're-login uses history, new first subscription, no repeated enrollment DM',120)
@@ -852,11 +893,30 @@ def main():
         if len(match)!=1 or match[0] in keys.values() or set(encrypted_files(match[0]))!={'ntf','ntf-delivery'}:
             raise RuntimeError('Re-login did not create an isolated account lifetime')
         if notice_keys(outstanding[101]['event_id']) or notice_keys(offline['event_id']): raise RuntimeError('Logged-out notification reappeared')
+        if personal is not None:
+            new_owner=match[0]
+            check_personal_cleanup()
+            if not files_absent(new_owner,('ntf-sounds',)):
+                raise RuntimeError('New lifetime unexpectedly has old personal rules')
+            observe_route(ux,wait_until,fresh['event_id'],new_owner,'ntf-message-2',2)
+            for uid,owner,case,category,importance in ((101,new_owner,'first-low','ntf-message-2',2),
+                    (101,new_owner,'second-low','ntf-message-2',2),(102,keys[102],'first-low',personal['peer'],3)):
+                _,new_event=publish_personal(ux,uid,case,seen)
+                observe_route(ux,wait_until,new_event,owner,category,importance)
+                check_personal_cleanup()
+            if not files_absent(new_owner,('ntf-sounds',)):
+                raise RuntimeError('Fresh delivery recreated personal rules')
         print('Real logout/re-login, account lifetime/ciphertext/checkpoint and other account isolation PASS',flush=True)
         if with_tap:
             tap_notification(101,1,'QA channel 101',fresh['message_id'],fresh_read=True,current_event_id=fresh['event_id'])
             wait_notice(fresh['event_id'],False)
             print('Actual notification tap after re-login PASS',flush=True)
+        if personal is not None:
+            exit_home(ux,wait_until)
+            open_rules(ux,wait_until,uid=101)
+            ux.node('No individual rules configured')
+            check_personal_cleanup()
+            print('Actual active/disabled old categories and storage removed; old/racing/offline notices absent, peer retained and new lifetime ordinary',flush=True)
 
     def enroll(*, first_only=False):
         adb('shell','am','start','-W','-n',g['APP'])
@@ -969,6 +1029,14 @@ def main():
         print('Real notification reopened app from background; launcher observed='+str(launcher)+'; cold Activity observed='+str(cold_activity),flush=True)
 
     def cold_process():
+        if args.serial!='emulator-5560' or adb('shell','getprop','ro.build.version.sdk').strip()!='33':
+            raise RuntimeError('Cold process probe requires the isolated API33 QA device')
+        home()
+        cold=publish(102,2)
+        cold_tap_existing(cold['event_id'],lambda:tap_notification(102,2,'QA DM 102',cold['message_id'],
+                          fresh_read=True,current_event_id=cold['event_id'],require_cold=True))
+
+    def cold_tap_existing(event_id,tap_cold):
         # A real cold process tap requires a posted OS notice and no live app
         # process before tapping. Never force-stop: Android then removes notices
         # and disallows delivery until explicit launch. Only the disposable API33
@@ -986,8 +1054,7 @@ def main():
         def cold_step(name, *argv):
             return cold_observe(name,lambda:adb(*argv))
         cold_step('home','shell','input','keyevent','KEYCODE_HOME')
-        cold=publish(102,2)
-        cold_observe('observe-posted-notice',lambda:wait_notice(cold['event_id'],True))
+        cold_observe('observe-posted-notice',lambda:wait_notice(event_id,True))
         print('Cold process prerequisite: active target notice observed',flush=True)
         def app_pids():
             return exact_app_pids(cold_step('list-app-pid','shell','ps','-A','-o','PID,NAME'))
@@ -1024,11 +1091,11 @@ def main():
         print('Cold process prerequisite: app PID absent after signal',flush=True)
         if re.search(r'\bstopped=true\b',cold_step('verify-not-force-stopped','shell','dumpsys','package','io.github.abr797.pulse')):
             raise RuntimeError('Cold process test unexpectedly force-stopped the package')
-        cold_observe('observe-retained-notice',lambda:wait_notice(cold['event_id'],True))
+        cold_observe('observe-retained-notice',lambda:wait_notice(event_id,True))
         print('Cold process prerequisite: target notice retained without force-stop',flush=True)
         if app_pids(): raise RuntimeError('QA app process restarted before genuine notification tap')
-        cold_observe('real-cold-tap',lambda:tap_notification(102,2,'QA DM 102',cold['message_id'],fresh_read=True,current_event_id=cold['event_id'],require_cold=True))
-        cold_observe('observe-dismissed-notice',lambda:wait_notice(cold['event_id'],False))
+        cold_observe('real-cold-tap',tap_cold)
+        cold_observe('observe-dismissed-notice',lambda:wait_notice(event_id,False))
         if not app_pids() or pids[0] in app_pids(): raise RuntimeError('New process not observed after real tap')
         wait_state(lambda s:s['active']['101']>=1 and s['active']['102']>=1 and s['posts']==s['post_attempts']=={'101':0,'102':1},
                    'both subscriptions restored after real cold process tap',120)
@@ -1404,7 +1471,18 @@ def main():
                 raise RuntimeError('Exact personal SystemUI title/body not observed')
         finally:
             adb('shell','cmd','statusbar','collapse')
-    checks={**personal_case_checks(ux,wait_until,observe_personal_notice), 'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
+    def tap_personal_selected(event_id,anchor,marker,body):
+        def tap_cold():
+            # Callback runs after verified old process absence. Do not count
+            # an authenticated pre-kill read from the restored connection.
+            before_serial=control('/stats')['numeric_serial']
+            tap_actionable_notice(marker,body,event_id,require_cold=True)
+            from personal_sound_recovery import exact_personal_read
+            wait_state(lambda s:exact_personal_read(s,before_serial,anchor),
+                       'fresh authenticated personal account/channel/topic/anchor',25)
+        cold_tap_existing(event_id,tap_cold)
+
+    checks={**personal_case_checks(ux,wait_until,observe_personal_notice,tap_selected=tap_personal_selected,logout=logout_isolation), 'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
             'ux-message-actions':lambda:ux.message_actions(),
             'ux-notifications-status':lambda:ux.notification_status(),
             'ux-notifications-local-test':lambda:ux.notification_local_test(),

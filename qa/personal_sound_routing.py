@@ -22,9 +22,12 @@ PERSONAL_BLOCK_SUITE = 'ux-personal-sounds-personal-block'
 PERMISSION_SUITE = 'ux-personal-sounds-permission'
 ORDINARY_EN_SUITE = 'ux-personal-sounds-ordinary-en'
 ORDINARY_RU_SUITE = 'ux-personal-sounds-ordinary-ru'
+RECOVERY_SUITE = 'ux-personal-sounds-recovery'
+COLD_FALLBACK_SUITE = 'ux-personal-sounds-cold-fallback'
+LIFETIME_SUITE = 'ux-personal-sounds-lifetime'
 PERSONAL_SUITES = (SUITE, FALLBACK_SUITE, LIFECYCLE_SUITE, DND_SUITE, LOCAL_TEST_SUITE,
                    ORIGINAL_BLOCK_SUITE, PERSONAL_BLOCK_SUITE, PERMISSION_SUITE,
-                   ORDINARY_EN_SUITE, ORDINARY_RU_SUITE)
+                   ORDINARY_EN_SUITE, ORDINARY_RU_SUITE, RECOVERY_SUITE, COLD_FALLBACK_SUITE, LIFETIME_SUITE)
 
 
 def event_key(lines, event, owner=None):
@@ -281,8 +284,8 @@ def start_personal_case(ux, wait_until):
     return owners, deliver, before
 
 
-def open_rules(ux, wait_until):
-    ux.switch(102)
+def open_rules(ux, wait_until, *, uid=102):
+    ux.switch(uid)
     ux.settings()
     ux.click('Notification sound',clickable=True)
     ux.tap(_scroll_action(ux,'Individual sounds',APP,'Notification sound',wait_until))
@@ -444,10 +447,12 @@ def routing_case(ux, wait_until, observe_notice):
     print('Stage B routing case: actual tone choices and routing PASS; independent local test, DND and physical audio not covered by this case',flush=True)
 
 
-def personal_case_checks(ux, wait_until, observe_notice):
+def personal_case_checks(ux, wait_until, observe_notice, *, tap_selected=None, logout=None):
     """Same dispatch table exercised by host caller tests and managed_smoke."""
     from personal_sound_blocks import category_block_case, permission_block_case
     from personal_sound_ordinary import ordinary_case
+    from personal_sound_recovery import recovery_case, cold_fallback_case
+    from personal_sound_lifetime import lifetime_case
     return {SUITE:lambda:routing_case(ux,wait_until,observe_notice),
             FALLBACK_SUITE:lambda:fallback_case(ux,wait_until),
             LIFECYCLE_SUITE:lambda:lifecycle_case(ux,wait_until),
@@ -457,7 +462,10 @@ def personal_case_checks(ux, wait_until, observe_notice):
             PERSONAL_BLOCK_SUITE:lambda:category_block_case(ux,wait_until,original=False),
             PERMISSION_SUITE:lambda:permission_block_case(ux,wait_until),
             ORDINARY_EN_SUITE:lambda:ordinary_case(ux,wait_until,'en'),
-            ORDINARY_RU_SUITE:lambda:ordinary_case(ux,wait_until,'ru')}
+            ORDINARY_RU_SUITE:lambda:ordinary_case(ux,wait_until,'ru'),
+            RECOVERY_SUITE:lambda:recovery_case(ux,wait_until),
+            COLD_FALLBACK_SUITE:lambda:cold_fallback_case(ux,wait_until,tap_selected),
+            LIFETIME_SUITE:lambda:lifetime_case(ux,wait_until,logout)}
 
 
 def personal_fixture_matches(accounts, suite):
