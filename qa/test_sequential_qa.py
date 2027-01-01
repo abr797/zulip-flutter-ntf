@@ -10,7 +10,7 @@ from sequential_qa import run_suites, copy_public_modules, INITIAL_CHOOSER_BLOCK
 
 class SequentialQaTest(unittest.TestCase):
     def test_current_ux_and_impact_regression_are_independent(self):
-        self.assertEqual(len(ALL_SUITES),34)
+        self.assertEqual(len(ALL_SUITES),38)
         self.assertIn('ux-personal-sounds-routing', ALL_SUITES)
         self.assertNotIn('ux-personal-sounds-routing', DEFAULT_SUITES)
         self.assertEqual(DEFAULT_SUITES[:4],UX_SUITES)
@@ -47,6 +47,12 @@ class SequentialQaTest(unittest.TestCase):
         self.assertEqual(notification_result({NOTIFICATION_CASES[0]:'PASS'}),'NOT RUN')
         self.assertEqual(notification_result({NOTIFICATION_CASES[0]:'BLOCKED'}),'BLOCKED')
         self.assertEqual(notification_result({NOTIFICATION_CASES[0]:'FAIL',NOTIFICATION_CASES[1]:'BLOCKED'}),'FAIL')
+
+    def test_duplicate_physical_case_rejected_before_setup(self):
+        calls=[]
+        with self.assertRaises(ValueError):
+            run_suites(['duplicate','duplicate'],calls.append,lambda n:0,lambda n:None)
+        self.assertEqual(calls,[])
 
     def test_failed_suite_does_not_mask_failure_or_skip_independent_suite(self):
         calls=[]

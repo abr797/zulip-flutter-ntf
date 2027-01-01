@@ -4,7 +4,8 @@ import argparse
 import hashlib
 from pathlib import Path
 from clipboard_probe import PACKAGE as PROBE, probe_action
-from personal_sound_routing import SUITE as PERSONAL_ROUTING
+from personal_sound_routing import SUITE as PERSONAL_ROUTING, PERSONAL_SUITES
+from stage_b_manifest import HISTORICAL_UNAFFECTED, REQUIRED_CASES, fully_passed, summarize, validate_registry
 import re
 import shutil
 import signal
@@ -19,7 +20,7 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
 UX_SUITES = ('ux-notifications','ux-navigation','ux-dm-pins','ux-message-actions')
 ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
               'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
-              'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES, PERSONAL_ROUTING)
+              'negative-cross-realm', 'reinstall','catalog-outage','cold-fcm',*UX_SUITES, *PERSONAL_SUITES)
 # #24 passed all 29 old cases. Re-run changed routes, lifetime, service and
 # Android boundary on the new exact signed candidate; unaffected bot-catalog
 # validation remains historical evidence and individually selectable.
@@ -41,8 +42,15 @@ def expand_suites(suites):
 
 
 def notification_result(results):
-    statuses=[results.get(case,'NOT RUN') for case in NOTIFICATION_CASES]
-    return next((status for status in ('FAIL','BLOCKED','NOT RUN') if status in statuses),'PASS')
+    return summarize((case,status) for case,status in results.items() if case in NOTIFICATION_CASES)['ux-notifications']
+
+
+def acceptance_registry():
+    return tuple(n for n in EXECUTION_SUITES if n not in HISTORICAL_UNAFFECTED)
+
+
+def fixture_name_for(suite):
+    return 'managed-personal-fixture.json' if suite in PERSONAL_SUITES else 'managed-fixture.json'
 
 
 APP = 'io.github.abr797.pulse'
@@ -69,6 +77,9 @@ def copy_public_modules(source, target):
 
 
 def run_suites(suites, setup, execute, cleanup, can_start=lambda name:True, requirements=None):
+    suites=tuple(suites)
+    if len(set(suites))!=len(suites):
+        raise ValueError('Duplicate physical execution case')
     results={}
     safe=True
     chooser_blocked=set()
@@ -118,14 +129,21 @@ def main():
     parser.add_argument('qa',type=Path)
     parser.add_argument('bridge_python',type=Path)
     parser.add_argument('serial')
-    parser.add_argument('--suites',nargs='+',choices=ALL_SUITES)
+    scope=parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument('--suites',nargs='+',choices=ALL_SUITES)
+    scope.add_argument('--stage-b-full',action='store_true',help='complete mandatory manifest only (fails before install if incomplete)')
     parser.add_argument('--budget-seconds',type=int,default=4800)
     parser.add_argument('--routing-diagnostic',action='store_true',help='debug-only routing observation, never acceptance')
     args=parser.parse_args()
-    if args.suites is None:
-        parser.error('Stage B draft requires explicit selected suites; not full acceptance')
-    selected=args.suites
-    execution=expand_suites(selected)
+    if args.stage_b_full:
+        try: validate_registry(acceptance_registry())
+        except ValueError as error: parser.error(str(error))
+        if args.routing_diagnostic: parser.error('Debug routing is not acceptance')
+        selected=tuple(n for n in ALL_SUITES if n not in HISTORICAL_UNAFFECTED)
+        execution=REQUIRED_CASES
+    else:
+        selected=args.suites
+        execution=expand_suites(selected)
     if args.serial!='emulator-5560' or len(set(selected))!=len(selected):
         parser.error('expected isolated API33 serial and unique selected suites')
     if args.routing_diagnostic:
@@ -142,11 +160,10 @@ def main():
     if not re.fullmatch(r'[0-9a-f]{64}',expected):
         parser.error('Expected exact SHA-256')
     predecessor_digest='d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d'
-    legacy_fixture=args.run/'managed-fixture.json'
     personal_fixture=args.run/'managed-personal-fixture.json'
     def fixture_for(name):
-        return personal_fixture if name==PERSONAL_ROUTING else legacy_fixture
-    if PERSONAL_ROUTING in execution and not personal_fixture.is_file():
+        return args.run/fixture_name_for(name)
+    if set(PERSONAL_SUITES).intersection(execution) and not personal_fixture.is_file():
         parser.error('actual pinned personal fixture export required')
     tls=args.run/'synthetic-tls'
     server=None
@@ -230,7 +247,7 @@ def main():
     def execute(name):
         result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture_for(name)),
                                str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
-                              timeout=1200 if name in UX_SUITES or name in ('ux-notifications-category', PERSONAL_ROUTING) else 600)
+                              timeout=1200 if name in UX_SUITES or name in ('ux-notifications-category', *PERSONAL_SUITES) else 600)
         if result.returncode==0: installed_digest(expected)
         return result.returncode
 
@@ -268,7 +285,7 @@ def main():
 
     def can_start(name):
         # Leave time for the maximum per-suite run, ADB setup, checks and cleanup.
-        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES or name in ('ux-notifications-category', PERSONAL_ROUTING) else 900):
+        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES or name in ('ux-notifications-category', *PERSONAL_SUITES) else 900):
             print('QA remaining scope not run: controlled device budget/interruption',flush=True)
             return False
         return True
@@ -282,11 +299,12 @@ def main():
         print('Diagnostic result only; all mandatory signed-candidate suites NOT RUN',flush=True)
     print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
-    if args.suites is not None:
-        print('QA selected-scope exit is not full PARK-NTF-UNI acceptance; release requires every required suite and independent gates.',flush=True)
-    else:
-        print('QA selected mandatory current impact scope; other historical cases explicitly NOT RUN this source.',flush=True)
-    if args.suites is None and set(results)!=set(DEFAULT_SUITES): return 1
+    if args.stage_b_full:
+        parents=summarize(cases.items())
+        print('STAGE B COVERAGE '+', '.join(f'{name}={status}' for name,status in parents.items()),flush=True)
+        # Coverage is necessary, never sufficient for release.
+        return 0 if fully_passed(cases.items()) else 1
+    print('QA selected-scope exit is not full Stage B acceptance; release requires every required case and independent gates.',flush=True)
     return 0 if all(status=='PASS' for status in results.values()) else 1
 
 

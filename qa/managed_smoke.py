@@ -18,7 +18,7 @@ import urllib.request
 from foreground_probe import probe
 from sequential_qa import EXECUTION_SUITES, INITIAL_CHOOSER_BLOCKED
 from ux_device import DeviceUx, exact_notice_row, wait_until
-from personal_sound_routing import SUITE as PERSONAL_ROUTING, routing_case
+from personal_sound_routing import personal_case_checks, personal_fixture_matches
 
 CONTROL = 'http://127.0.0.1:18767'
 
@@ -371,7 +371,7 @@ def main():
     parser.add_argument('--suite',required=True,choices=EXECUTION_SUITES)
     args=parser.parse_args()
     accounts=json.loads(args.fixture.read_text())['accounts']
-    if len(accounts)!=2 or any((a.get('personal_sounds') is True) != (args.suite==PERSONAL_ROUTING) for a in accounts):
+    if not personal_fixture_matches(accounts,args.suite):
         parser.error('fixture variant must exactly match selected suite')
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/'baseline-view.json'
@@ -1404,7 +1404,7 @@ def main():
                 raise RuntimeError('Exact personal SystemUI title/body not observed')
         finally:
             adb('shell','cmd','statusbar','collapse')
-    checks={PERSONAL_ROUTING:lambda:routing_case(ux,wait_until,observe_personal_notice), 'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
+    checks={**personal_case_checks(ux,wait_until,observe_personal_notice), 'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
             'ux-message-actions':lambda:ux.message_actions(),
             'ux-notifications-status':lambda:ux.notification_status(),
             'ux-notifications-local-test':lambda:ux.notification_local_test(),

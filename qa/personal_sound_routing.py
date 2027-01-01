@@ -13,6 +13,11 @@ from personal_sound_fixture import CASES
 from native_tone_picker import SETTINGS, choose_tone
 
 SUITE = 'ux-personal-sounds-routing'
+FALLBACK_SUITE = 'ux-personal-sounds-fallback'
+LIFECYCLE_SUITE = 'ux-personal-sounds-lifecycle'
+DND_SUITE = 'ux-personal-sounds-dnd'
+LOCAL_TEST_SUITE = 'ux-personal-sounds-local-test'
+PERSONAL_SUITES = (SUITE, FALLBACK_SUITE, LIFECYCLE_SUITE, DND_SUITE, LOCAL_TEST_SUITE)
 
 
 def event_key(lines, event, owner=None):
@@ -218,8 +223,8 @@ def personal_dnd_case(ux, wait_until, deliver, final):
     if ux.zen() != '0' or ux.preferences() != final or not ux.granted():
         raise RuntimeError('Restored DND control changed preferences')
 
-def routing_case(ux, wait_until, observe_notice):
-    """Real Android route; runner must install verified exact candidate first."""
+def start_personal_case(ux, wait_until):
+    """Fresh enrolled accounts, exact ordinary routes and independent delivery observer."""
     if not ux.granted() or ux.zen() != '0':
         raise RuntimeError('Expected settled permission and normal DND')
     owners = {}
@@ -259,41 +264,151 @@ def routing_case(ux, wait_until, observe_notice):
     before = ux.preferences()
     if any(k.startswith('ntf-message-personal-') for k in before):
         raise RuntimeError('Personal category created without explicit rule')
+    return owners, deliver, before
+
+
+def open_rules(ux, wait_until):
     ux.switch(102)
     ux.settings()
     ux.click('Notification sound',clickable=True)
     ux.tap(_scroll_action(ux,'Individual sounds',APP,'Notification sound',wait_until))
+    ux.contains('System restrictions and blocks on the original priority still apply.')
+
+
+def fallback_case(ux, wait_until):
+    """No personal rules: prove all five ordinary routes and both lifetimes."""
+    _, _, before = start_personal_case(ux,wait_until)
+    open_rules(ux,wait_until)
+    ux.node('No individual rules configured')
+    if ux.preferences() != before or not ux.granted() or ux.zen() != '0':
+        raise RuntimeError('Empty rules page changed ordinary preferences')
+    print('Actual empty rules and all five ordinary routes, distinct account lifetimes PASS',flush=True)
+
+
+def add_rule(ux, wait_until, owner, channel, name):
+    """Explicit UI confirmation; prove exact new target and unchanged peer categories."""
+    old = ux.preferences()
+    ux.tap(_scroll_action(ux,'Add',APP,'Individual sounds',wait_until))
+    ux.node('Choose channel')
+    ux.click(name,clickable=True)
+    ux.contains('Create a separate Android category with its own sound and importance')
+    if ux.preferences() != old:
+        raise RuntimeError('Category created before explicit confirmation')
+    ux.click('Configure in Android',clickable=True)
+    def addition():
+        if not _focus(ux,SETTINGS):
+            return None
+        prefs = ux.preferences()
+        category = category_added(old,prefs,owner,channel)
+        return (category,prefs) if category else None
+    return wait_until(addition,'one new exact personal category')
+
+
+def return_rule(ux, wait_until, category, prefs):
+    if _focus(ux,SETTINGS):
+        ux.back()
+    wait_until(lambda: _focus(ux,APP) and ux.candidates('Individual sounds'),
+               'return to app personal rule page')
+    ux.contains('Category available · '+category[-12:])
+    if ux.preferences() != prefs or not ux.granted() or ux.zen() != '0':
+        raise RuntimeError('Personal preferences changed after return')
+
+
+def single_tone_rule(ux, wait_until, owner):
+    open_rules(ux,wait_until)
+    ux.node('No individual rules configured')
+    category, prefs = add_rule(ux,wait_until,owner,42,'qa-channel')
+    after,_ = select_tone(ux,category,prefs,set(),wait_until)
+    return_rule(ux,wait_until,category,after)
+    return category, after
+
+
+def lifecycle_case(ux, wait_until):
+    """Disable, re-enable via UI and restart with the same concrete native preference."""
+    owners, deliver, _ = start_personal_case(ux,wait_until)
+    owner = owners[102]
+    category, prefs = single_tone_rule(ux,wait_until,owner)
+    rules = {(owner,42):category}
+    def unchanged(label):
+        if ux.preferences() != prefs or not ux.granted() or ux.zen() != '0':
+            raise RuntimeError(label+' changed personal/peer preferences, permission or DND')
+    def send(uid, routes):
+        deliver(uid,'first-low',routes)
+        unchanged('Delivery')
+    send(102,rules)
+    ux.tap(_scroll_action(ux,'Use ordinary sound',APP,'Individual sounds',wait_until))
+    ux.contains('Its Android category settings will be retained.')
+    unchanged('Before removal confirmation')
+    ux.click('Cancel',clickable=True)
+    ux.contains('Category available · '+category[-12:])
+    unchanged('Cancelled removal')
+    send(102,rules)
+    ux.tap(_scroll_action(ux,'Use ordinary sound',APP,'Individual sounds',wait_until))
+    ux.click('Remove rule',clickable=True)
+    ux.node('No individual rules configured')
+    unchanged('Disable')
+    send(102,{})
+    ux.tap(_scroll_action(ux,'Add',APP,'Individual sounds',wait_until))
+    ux.node('Choose channel')
+    ux.click('qa-channel',clickable=True)
+    ux.contains('Create a separate Android category with its own sound and importance')
+    unchanged('Before re-enable confirmation')
+    ux.click('Configure in Android',clickable=True)
+    title = 'Individual sound '+category[-12:]
+    wait_until(lambda: _focus(ux,SETTINGS) and ux.candidates(title,package=SETTINGS),
+               'same exact existing category on re-enable')
+    return_rule(ux,wait_until,category,prefs)
+    send(102,rules)
+    stats = ux.control('/stats')
+    ux.restart()
+    ux.wait_state(lambda state: all(state['active'][str(uid)] >= 1
+                      and state['subscriptions'][str(uid)] > stats['subscriptions'][str(uid)]
+                      for uid in (101,102)) and state['logins'] == stats['logins']
+                      and state['post_attempts'] == stats['post_attempts'],
+                  'both new isolated subscriptions without reenrollment after restart')
+    unchanged('Restart')
+    send(102,rules)
+    send(101,rules)
+    open_rules(ux,wait_until)
+    ux.contains('Category available · '+category[-12:])
+    unchanged('Reopening rule after restart')
+    print('Actual disable/re-enable, stable choice, restart and peer fallback PASS',flush=True)
+
+
+def local_test_case(ux, wait_until):
+    """Selected rule local test independently of native ringtone-picker success."""
+    owners, _, _ = start_personal_case(ux,wait_until)
+    open_rules(ux,wait_until)
+    ux.node('No individual rules configured')
+    category, prefs = add_rule(ux,wait_until,owners[102],42,'qa-channel')
+    return_rule(ux,wait_until,category,prefs)
+    selected_local_test(ux,wait_until,owners[102],category,prefs)
+
+
+def dnd_case(ux, wait_until):
+    """Independent single selected tone and normal/total-silence/restoration."""
+    owners, deliver, _ = start_personal_case(ux,wait_until)
+    category, prefs = single_tone_rule(ux,wait_until,owners[102])
+    rules = {(owners[102],42):category}
+    personal_dnd_case(ux,wait_until,
+                      lambda intercepted: deliver(102,'first-low',rules,intercepted=intercepted),prefs)
+    print('Actual personal DND interception and restoration PASS; physical audio NOT RUN',flush=True)
+
+
+def routing_case(ux, wait_until, observe_notice):
+    """Real Android route; runner must install verified exact candidate first."""
+    owners, deliver, _ = start_personal_case(ux,wait_until)
+    open_rules(ux,wait_until)
     ux.node('No individual rules configured')
     chosen = set()
     rules = {}
     for channel,name in ((42,'qa-channel'),(43,'qa-projects')):
-        old = ux.preferences()
-        ux.tap(_scroll_action(ux,'Add',APP,'Individual sounds',wait_until))
-        ux.node('Choose channel')
-        ux.click(name,clickable=True)
-        ux.contains('Create a separate Android category')
-        if ux.preferences() != old:
-            raise RuntimeError('Category created before explicit confirmation')
-        ux.click('Configure in Android',clickable=True)
-        def addition():
-            if not _focus(ux,SETTINGS):
-                return None
-            return category_added(old,ux.preferences(),owners[102],channel)
-        category = wait_until(addition,'one new exact personal category')
-        prefs = ux.preferences()
+        category, prefs = add_rule(ux,wait_until,owners[102],channel,name)
         after,label = select_tone(ux,category,prefs,chosen,wait_until)
         chosen.add(label)
         rules[(owners[102],channel)] = category
-        if _focus(ux,SETTINGS):
-            ux.back()
-        wait_until(lambda: _focus(ux,APP) and ux.candidates('Individual sounds'),
-                   'return to app personal rule page')
-        ux.contains('Category available · '+category[-12:])
-        if ux.preferences() != after:
-            raise RuntimeError('Personal tone choice changed after return')
+        return_rule(ux,wait_until,category,after)
         print('Observed actual personal tone transition and retained preference after return',flush=True)
-        if channel == 42:
-            selected_local_test(ux,wait_until,owners[102],category,after)
     first,second = (rules[(owners[102],c)] for c in (42,43))
     final = ux.preferences()
     if not distinct_personal_tones(first,final[first],second,final[second]):
@@ -310,5 +425,18 @@ def routing_case(ux, wait_until, observe_notice):
             raise RuntimeError('Delivery changed OS preferences')
     if not ux.granted() or ux.zen()!='0':
         raise RuntimeError('Permission or DND changed during routing')
-    personal_dnd_case(ux,wait_until,lambda intercepted: deliver(102,'first-low',rules,intercepted=intercepted),final)
-    print('Stage B routing case: actual tone choices, routing, selected local test and OS DND PASS; physical audibility NOT RUN',flush=True)
+    print('Stage B routing case: actual tone choices and routing PASS; independent local test, DND and physical audio not covered by this case',flush=True)
+
+
+def personal_case_checks(ux, wait_until, observe_notice):
+    """Same dispatch table exercised by host caller tests and managed_smoke."""
+    return {SUITE:lambda:routing_case(ux,wait_until,observe_notice),
+            FALLBACK_SUITE:lambda:fallback_case(ux,wait_until),
+            LIFECYCLE_SUITE:lambda:lifecycle_case(ux,wait_until),
+            DND_SUITE:lambda:dnd_case(ux,wait_until),
+            LOCAL_TEST_SUITE:lambda:local_test_case(ux,wait_until)}
+
+
+def personal_fixture_matches(accounts, suite):
+    return len(accounts)==2 and all((a.get('personal_sounds') is True) ==
+                                    (suite in PERSONAL_SUITES) for a in accounts)
