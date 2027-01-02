@@ -26,6 +26,7 @@ serial="emulator-$port"
 app=io.github.abr797.pulse
 source "$qa/private_audio_child.sh"
 source "$qa/native_cleanup.sh"
+native_foreground_timeouts
 native_private_workspace "$run"
 native_local_adb
 fixture="$run/zulip/test/qa_managed_fixture_export_test.dart"
@@ -86,7 +87,8 @@ boot() {
   timeout 240 adb -s "$serial" wait-for-device
   native_bound_adb "$emu_pid" "$port"
   timeout 240 bash -c 'until [[ "$(adb -s "$1" shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done' _ "$serial"
-  native_bound_adb "$emu_pid" "$port"
+  native_pinned_guest "$emu_pid" "$port"
+  echo 'Actual pinned disposable API33 stock guest identity and effective locale verified'
 }
 
 avd_name="ntf-native-$api-$mode"
@@ -108,8 +110,6 @@ emu_pid=$!
 native_wait_owned_session "$emu_pid"
 session_confirmed=true
 boot
-adbq shell getprop ro.build.version.sdk
-adbq shell getprop ro.product.cpu.abi
 if [[ "$api" == 33 ]]; then
   # Only a synthetic disposable system image gets the ephemeral CA. No TLS bypass.
   test -s "$certdir/ca.pem" && test -s "$certdir/server.pem" && test -s "$certdir/server.key"
@@ -144,8 +144,8 @@ adbq shell settings put secure show_ime_with_hard_keyboard 0
 [[ -z "$(adbq shell pm list packages | grep -Ei '^package:.*ntfy' || true)" ]]
 echo "No standalone ntfy application installed"
 if [[ "$mode" == native-preflight ]]; then
-  native_bound_adb "$emu_pid" "$port"
-  python3 "$qa/native_instrumentation.py" "$run" "$qa" "$bridge_python" "$serial"
+  native_pinned_guest "$emu_pid" "$port"
+  python3 -E -s -B -X "pycache_prefix=$run/stage-b-unused-pycache" "$qa/native_instrumentation.py" "$run" "$qa" "$bridge_python" "$serial"
   exit 0
 fi
 # Official public tagged upstream binary; no official app login or launch.
@@ -178,5 +178,5 @@ if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
 fi
 mode_args=()
 if [[ "$mode" == routing-diagnostic ]]; then mode_args=(--routing-diagnostic); fi
-native_bound_adb "$emu_pid" "$port"
+native_pinned_guest "$emu_pid" "$port"
 python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${mode_args[@]}" "${suite_args[@]}"

@@ -70,7 +70,7 @@ def apk_digest(path):
 
 
 def git_at(root, *args):
-    return subprocess.check_output(['git', '-C', str(root), *args], timeout=30,
+    return subprocess.check_output(['git', '--no-replace-objects', '-C', str(root), *args], timeout=30,
                                    env={k: v for k, v in os.environ.items() if not k.startswith('GIT_')})
 
 
@@ -82,6 +82,8 @@ def git_identity(root):
 
     if Path(os.fsdecode(git('rev-parse', '--show-toplevel').strip())) != root:
         raise RuntimeError('Expected exact Git checkout root')
+    if git('for-each-ref', '--format=%(refname)', 'refs/replace/'):
+        raise RuntimeError('Git replacement refs are not allowed in exact QA context')
     if (git('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none')
             or any(row and not row.startswith(b'H ') for row in git('ls-files', '-v', '-z').split(b'\0'))):
         raise RuntimeError('Receipt checkout is dirty or has hidden index entries')
@@ -150,7 +152,7 @@ def child_python_flags(run):
 
 def require_isolated_python(run):
     if (not sys.flags.ignore_environment or not sys.flags.no_user_site or not sys.flags.dont_write_bytecode
-            or sys.pycache_prefix != str(cache_prefix(run))):
+            or sys.flags.optimize or sys.pycache_prefix != str(cache_prefix(run))):
         raise RuntimeError('Full run requires isolated Python import/cache settings')
 
 
@@ -181,28 +183,35 @@ def require_run_context(run, qa, bridge_python):
         raise RuntimeError('Full receipt requires exact run, QA checkout, bridge interpreter and admitted Actions branch')
 
 
-def identity_for(run, qa, bridge_python, digest):
+def source_identity_for(run, qa, bridge_python):
+    """Observe actual exact source/QA/upstream/bridge before any candidate."""
     require_run_context(run, qa, bridge_python)
     require_isolated_python(run)
     source = Path(os.environ['QA_EXACT_ROOT']).resolve(strict=True)
     bridge = Path(os.environ['QA_BRIDGE_ROOT']).resolve(strict=True)
     upstream = Path(os.environ['QA_UPSTREAM']).resolve(strict=True)
-    _, derived_tree = git_identity(run / 'zulip')
     source_sha, _ = git_identity(source)
     qa_sha, _ = git_identity(qa.parent)
     bridge_sha, _ = git_identity(bridge)
     upstream_sha, _ = git_identity(upstream)
+    if (source_sha != os.environ['QA_EXPECTED_MAIN'] or qa_sha != os.environ['GITHUB_SHA']
+            or bridge_sha != BRIDGE or upstream_sha != UPSTREAM):
+        raise RuntimeError('Actual exact source/QA/bridge/upstream context differs')
+    observe_bridge(run, qa, bridge_python, bridge)
+    return {'source_sha': source_sha, 'qa_sha': qa_sha, 'bridge_sha': bridge_sha,
+            'upstream_sha': upstream_sha}
+
+
+def identity_for(run, qa, bridge_python, digest):
+    source_identity = source_identity_for(run, qa, bridge_python)
+    _, derived_tree = git_identity(run / 'zulip')
     actual = apk_digest(run / 'zulip/build/app/outputs/flutter-apk/app-release.apk')
-    identity = {'candidate_sha256': actual, 'source_sha': source_sha, 'derived_tree': derived_tree,
-                'qa_sha': qa_sha, 'bridge_sha': bridge_sha, 'upstream_sha': upstream_sha,
+    identity = {**source_identity, 'candidate_sha256': actual, 'derived_tree': derived_tree,
                 'run_id': os.environ['GITHUB_RUN_ID'], 'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
                 'job': os.environ['GITHUB_JOB']}
     validate_identity(identity)
-    if (actual != digest or source_sha != os.environ['QA_EXPECTED_MAIN']
-            or derived_tree != os.environ['QA_EXPECTED_TREE'] or qa_sha != os.environ['GITHUB_SHA']
-            or bridge_sha != BRIDGE or upstream_sha != UPSTREAM):
-        raise RuntimeError('Receipt does not bind actual exact candidate/source/QA/bridge/upstream')
-    observe_bridge(run, qa, bridge_python, bridge)
+    if actual != digest or derived_tree != os.environ['QA_EXPECTED_TREE']:
+        raise RuntimeError('Receipt does not bind actual exact candidate/derived tree')
     return identity
 
 

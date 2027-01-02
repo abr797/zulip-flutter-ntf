@@ -7,6 +7,20 @@ import unittest
 
 QA = Path(__file__).resolve().parent
 ADB = r"""#!/bin/bash
+if [[ "$#" == 5 && "$1" == -s && "$2" == emulator-5560 && "$3" == shell && "$4" == getprop ]]; then
+  case "$5" in
+    ro.kernel.qemu) echo 1 ;;
+    ro.build.version.sdk) echo 33 ;;
+    ro.product.cpu.abi) echo x86_64 ;;
+    ro.build.type) echo userdebug ;;
+    ro.build.id) echo TE1A.220922.034 ;;
+    ro.build.version.incremental) echo "${GUEST_BUILD:-10940250}" ;;
+    persist.sys.locale) printf '%s\n' "${GUEST_LOCALE-en-US}" ;;
+    ro.product.locale) echo en-US ;;
+    *) exit 99 ;;
+  esac
+  exit 0
+fi
 [[ "$#" == 1 && "$1" == devices ]] || exit 99
 case "$ADB_MODEL" in
   empty) printf 'List of devices attached\r\n\r\n' ;;
@@ -64,6 +78,30 @@ class NativeCleanupTest(unittest.TestCase):
                  '_', str(QA), *map(str,args)], cwd=directory, env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
             return result
+
+    def test_outer_timeout_preserves_actual_owned_child_cleanup_with_nested_bash(self):
+        # Actual GNU timeout/Bash signal delivery with a harmless setsid sleep,
+        # not ADB, qemu or a modeled successful native device.
+        script=r"""
+source "$1/private_audio_child.sh"
+source "$1/native_cleanup.sh"
+native_foreground_timeouts
+setsid sleep 20 &
+pid=$!
+cleanup() {
+  trap - EXIT
+  native_stop_emulator "$pid" && native_session_absent "$pid" || exit 99
+  echo 'owned child absent after nested timeout signal'
+}
+trap cleanup EXIT
+trap 'exit 3' TERM INT
+native_wait_owned_session "$pid"
+bash -c 'timeout 5 sleep 4'
+"""
+        result=subprocess.run(['timeout','-k','3s','1s','bash','-eu','-c',script,'_',str(QA)],
+                              capture_output=True,text=True,timeout=8)
+        self.assertEqual(result.returncode,124,result.stderr+result.stdout)
+        self.assertIn('owned child absent after nested timeout signal',result.stdout)
 
     def test_exact_empty_inventory_only(self):
         for model in ('empty','foreign','offline','malformed','missing','failed'):
@@ -141,6 +179,24 @@ done
 # Same visible serial and valid listener syntax, but foreign session.
 export SS_MODEL=owned SS_PID="$$"
 if native_bound_adb "$pid" 5560; then exit 91; fi
+native_stop_emulator "$pid"
+""",adb='sole5560')
+        self.assertEqual(result.returncode,0,result.stderr+result.stdout)
+
+    def test_actual_owned_session_pinned_guest_properties_and_effective_locale(self):
+        result=self.shell(r"""
+setsid sleep 100 & pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+native_wait_owned_session "$pid"
+export SS_MODEL=owned SS_PID="$pid"
+native_pinned_guest "$pid" 5560
+export GUEST_LOCALE=''
+native_pinned_guest "$pid" 5560
+# A nonempty persisted locale takes precedence over the product locale.
+export GUEST_LOCALE=ru-RU
+if native_pinned_guest "$pid" 5560; then exit 90; fi
+export GUEST_LOCALE=en-US GUEST_BUILD=other
+if native_pinned_guest "$pid" 5560; then exit 91; fi
 native_stop_emulator "$pid"
 """,adb='sole5560')
         self.assertEqual(result.returncode,0,result.stderr+result.stdout)

@@ -78,6 +78,9 @@ def main():
     parser.add_argument('serial',choices=['emulator-5558'])
     args=parser.parse_args()
     run,qa=args.run,args.qa
+    from candidate_receipt import require_isolated_python, child_python_flags
+    require_isolated_python(run)
+    python_flags=child_python_flags(run)
     def adb(*argv,timeout=60):
         return subprocess.check_output(['adb','-s',args.serial,*map(str,argv)],text=True,
                                        stderr=subprocess.STDOUT,timeout=timeout)
@@ -120,7 +123,7 @@ def main():
     tls=run/'synthetic-tls'
     log=run/'native-instrumentation-fixture.log'
     with log.open('w') as stream:
-        server=subprocess.Popen([sys.executable,str(qa/'native_ntfy.py'),str(tls/'server.pem'),str(tls/'server.key')],stdout=stream,stderr=subprocess.STDOUT)
+        server=subprocess.Popen([sys.executable,*python_flags,str(qa/'native_ntfy.py'),str(tls/'server.pem'),str(tls/'server.key')],stdout=stream,stderr=subprocess.STDOUT)
         try:
             for _ in range(30):
                 if server.poll() is not None: raise RuntimeError('Native TLS fixture exited')
@@ -159,7 +162,7 @@ def main():
                                 if 'Observed synthetic HTTPS stream: synthetic_ntf_01' in log.read_text(): break
                                 time.sleep(1)
                             else: raise RuntimeError('Native tracer live stream not observed')
-                            command(args.bridge_python,qa/'native_publish.py',tls/'ca.pem')
+                            command(args.bridge_python,*python_flags,qa/'native_publish.py',tls/'ca.pem')
                             output,_=process.communicate(timeout=180)
                             if process.returncode: raise RuntimeError('Native tracer process failed')
                         finally:

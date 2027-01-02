@@ -149,6 +149,25 @@ class CandidateReceiptModels(unittest.TestCase):
             extra=root/'extra';extra.mkdir()
             with self.assertRaises(RuntimeError):git_identity(extra)
 
+    def test_exact_git_context_refuses_even_same_tree_replace_ref(self):
+        from candidate_receipt import git_identity
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            def git(*args):
+                return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
+            git('init','-q')
+            (root/'source.py').write_text('pass\n')
+            git('add','.')
+            git('-c','user.name=Model','-c','user.email=model@example.invalid','commit','-qm','fictional model')
+            original=git('rev-parse','HEAD')
+            git('-c','user.name=Model','-c','user.email=model@example.invalid','commit','--allow-empty','-qm','replace model')
+            replacement=git('rev-parse','HEAD')
+            git('reset','--hard',original)
+            git('replace',original,replacement)
+            with self.assertRaises(RuntimeError):git_identity(root)
+            git('replace','-d',original)
+            self.assertEqual(git_identity(root)[0],original)
+
     def test_actual_venv_import_resolution_matches_package_and_refuses_shadow(self):
         from candidate_receipt import observe_bridge
         with tempfile.TemporaryDirectory() as d:
@@ -233,6 +252,8 @@ class CandidateReceiptModels(unittest.TestCase):
             self.assertFalse((run/'stage-b-unused-pycache').exists())
             bad=[sys.executable,'-B','-c',script,str(Path(__file__).parent),str(run)]
             self.assertNotEqual(subprocess.run(bad,capture_output=True,timeout=10).returncode,0)
+            optimized=call.copy();optimized.insert(1,'-O')
+            self.assertNotEqual(subprocess.run(optimized,capture_output=True,timeout=10).returncode,0)
 
 
     def test_exact_actions_workspace_context_rejects_another_private_run(self):
@@ -294,6 +315,20 @@ class CandidateReceiptModels(unittest.TestCase):
                     "print(json.dumps(c.identity_for(pathlib.Path(sys.argv[2]),pathlib.Path(sys.argv[1]),"
                     "pathlib.Path(sys.argv[3]),sys.argv[6])))")
             cmd=[sys.executable,*child_python_flags(run),'-c',script,str(qa),str(run),str(bridge_python),bridge_sha,upstream_sha,digest]
+            # Pre-sign must bind the actual pinned checkouts and installed
+            # bridge without any APK or derived candidate required.
+            pre_script=script[:script.index('print(json.dumps')]+(
+                "print(json.dumps(c.source_identity_for(pathlib.Path(sys.argv[2]),"
+                "pathlib.Path(sys.argv[1]),pathlib.Path(sys.argv[3]))))")
+            pre_cmd=[sys.executable,*child_python_flags(run),'-c',pre_script,str(qa),str(run),str(bridge_python),bridge_sha,upstream_sha]
+            derived.rename(root/'saved-derived')
+            source_identity=json.loads(subprocess.check_output(pre_cmd,env=env,timeout=20))
+            self.assertEqual(source_identity,{'source_sha':source_sha,'qa_sha':qa_sha,'bridge_sha':bridge_sha,'upstream_sha':upstream_sha})
+            # Actual installed code mismatch must stop before any Android gate.
+            (site/'ntfy4zulip/__init__.py').write_text('raise RuntimeError()\n')
+            self.assertNotEqual(subprocess.run(pre_cmd,env=env,capture_output=True,timeout=20).returncode,0)
+            (site/'ntfy4zulip/__init__.py').write_text('pass\n')
+            (root/'saved-derived').rename(derived)
             value=json.loads(subprocess.check_output(cmd,env=env,timeout=20))
             self.assertEqual(value,{'candidate_sha256':digest,'source_sha':source_sha,'derived_tree':tree,
                                     'qa_sha':qa_sha,'bridge_sha':bridge_sha,'upstream_sha':upstream_sha,

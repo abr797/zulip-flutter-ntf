@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 ROOT=Path(os.environ['QA_EXACT_ROOT']).resolve(strict=True)
@@ -17,8 +18,10 @@ from baseline_retry import run_lint
 from sequential_qa import copy_public_modules
 from warm_dependency import verify_seed
 from personal_sound_jvm import REQUIRED_PERSONAL_SOUND_TESTS, exact_personal_sound_suite
+from candidate_receipt import source_identity_for, child_python_flags, git_identity
 
 def main():
+    started=time.monotonic()
     fork=baseline.fork
     diagnostic=os.environ.get('QA_ROUTING_DIAGNOSTIC')=='true'
     fork.require(not diagnostic or os.environ.get('QA_SELECTED_SUITES')=='ux-personal-sounds-routing',
@@ -51,7 +54,14 @@ def main():
                  'SDKs/source must be outside build directory')
     if run.parent==ROOT/'.workspace': fork.work_area(ROOT)
     run.mkdir(mode=0o700)
+    bridge_flags=()
+    wire_flags=()
     if not diagnostic:
+        bridge_python=Path(os.environ['QA_BRIDGE_PYTHON']).absolute()
+        source_identity=source_identity_for(run,QA,bridge_python)
+        bridge_flags=child_python_flags(run)
+        wire_flags=('--exact-pre-sign',)
+        print('Actual pinned pre-sign source/QA/upstream/bridge and installed bridge package verified',flush=True)
         from missing_category_probe import require_predecessor
         predecessor=Path(os.environ['QA_PREDECESSOR_APK']).resolve(strict=True)
         fork.require(not predecessor.is_relative_to(run), 'Predecessor input must be outside new run')
@@ -139,8 +149,8 @@ def main():
     tls=run/'synthetic-tls'
     execute(['bash',QA/'make_tls.sh',tls])
     for args in ([],['--negative-enrollment']):
-        execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',fixture_path,tls,*args])
-    execute([os.environ['QA_BRIDGE_PYTHON'],QA/'managed_preflight.py',personal_fixture_path,tls,'--personal-sounds'])
+        execute([os.environ['QA_BRIDGE_PYTHON'],*bridge_flags,QA/'managed_preflight.py',fixture_path,tls,*args,*wire_flags])
+    execute([os.environ['QA_BRIDGE_PYTHON'],*bridge_flags,QA/'managed_preflight.py',personal_fixture_path,tls,'--personal-sounds',*wire_flags])
     # Always execute JVM and release lint against this new source tree.
     gradle=workspace/'tools/gradle'
     def check_gradle():
@@ -185,7 +195,11 @@ def main():
         print(f"{report.stem}: {suite.attrib['tests']} JVM tests PASS",flush=True)
     # Separate test variant and disposable serial, no permanent signer.
     execute([gradle,':app:assembleDebug',':app:assembleDebugAndroidTest','-Ptarget-platform=android-x64'])
-    execute(['bash',QA/'native_device.sh',run,QA,os.environ['QA_BRIDGE_PYTHON'],'33',sdk,'native-preflight'])
+    # Reserve the outer step for native execution and its EXIT cleanup,
+    # rather than start an emulator close to the hosted step deadline.
+    fork.require(time.monotonic()-started <= 90*60,
+                 'Insufficient native preflight/cleanup reserve')
+    execute(['timeout','-k','240s','25m','bash',QA/'native_device.sh',run,QA,os.environ['QA_BRIDGE_PYTHON'],'33',sdk,'native-preflight'])
     for directory in (workspace/'build/app/outputs/apk/debug',workspace/'build/app/outputs/apk/androidTest'):
         shutil.rmtree(directory)
     (workspace/'build/app/outputs/flutter-apk/app-debug.apk').unlink(missing_ok=True)
@@ -214,6 +228,9 @@ def main():
                  'Unexpected premature APK assembly')
     fork.require(not (workspace/'build/app/outputs/flutter-apk/app-debug.apk').exists(),
                  'Unexpected debug APK assembly')
+    fork.require(source_identity_for(run,QA,bridge_python)==source_identity
+                 and git_identity(workspace)[1]==os.environ['QA_EXPECTED_TREE'],
+                 'Exact pre-sign source/QA/upstream/bridge/derived tree changed during fresh gates')
     print('Exact FORK, fresh Flutter, wire, JVM and native instrumentation gates satisfied; release APK assembly NOT RUN',flush=True)
 
 if __name__=='__main__':

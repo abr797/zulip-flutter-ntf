@@ -19,9 +19,18 @@ sys.excepthook = lambda typ, value, tb: print(
     file=sys.stderr)
 
 fixture, certdir = map(Path, sys.argv[1:3])
-negative_enrollment = len(sys.argv)==4 and sys.argv[3]=='--negative-enrollment'
-personal_sounds = len(sys.argv)==4 and sys.argv[3]=='--personal-sounds'
-assert len(sys.argv)==3 or negative_enrollment or personal_sounds
+options=sys.argv[3:]
+exact_pre_sign='--exact-pre-sign' in options
+python_flags=()
+if exact_pre_sign:
+    options.remove('--exact-pre-sign')
+    from candidate_receipt import require_isolated_python, child_python_flags
+    require_isolated_python(fixture.parent)
+    python_flags=child_python_flags(fixture.parent)
+negative_enrollment=options==['--negative-enrollment']
+personal_sounds=options==['--personal-sounds']
+if options and not (negative_enrollment or personal_sounds):
+    raise RuntimeError('Unexpected managed preflight options')
 raw = json.loads(fixture.read_text())
 assert len(raw['accounts'])==2 and {a['login']['user_id'] for a in raw['accounts']}=={101,102}
 assert all((a.get('personal_sounds') is True) == personal_sounds for a in raw['accounts'])
@@ -245,7 +254,7 @@ def check_access_wire():
 log_name = ('negative-enrollment-preflight.log' if negative_enrollment else
             'personal-sound-preflight.log' if personal_sounds else 'managed-preflight.log')
 with (fixture.parent / log_name).open('w') as log:
-    server = subprocess.Popen([sys.executable, str(Path(__file__).with_name('managed_server.py')),
+    server = subprocess.Popen([sys.executable, *python_flags, str(Path(__file__).with_name('managed_server.py')),
         str(fixture), str(certdir/'ca.pem'), str(certdir/'server.pem'), str(certdir/'server.key')],
         stdout=log, stderr=subprocess.STDOUT)
     try:

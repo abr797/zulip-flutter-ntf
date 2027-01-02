@@ -1,5 +1,13 @@
 # Sourced by the native outer runner. Inventory and process checks are read-only;
 # only the direct emulator child started by this Bash may receive signals.
+native_foreground_timeouts() {
+  # The outer GNU timeout owns the native process group. Default nested
+  # GNU timeouts split it, delaying EXIT cleanup beyond the outer kill cap.
+  # Export to the disposable ensure_adb_root.sh Bash as well.
+  timeout() { command timeout --foreground "$@"; }
+  export -f timeout
+}
+
 native_private_workspace() {
   local run="$1" path
   [[ -d "$run" && -O "$run" && ! -L "$run" && "$(realpath -e -- "$run")" == "$run" &&
@@ -72,6 +80,28 @@ native_bound_adb() {
     done <<< "$listeners"
   done
   native_only_adb "$serial"
+}
+
+native_guest_property() (
+  set -o pipefail
+  LC_ALL=C timeout -k 2s 5 adb -s "$1" shell getprop "$2" | sed 's/\r$//'
+)
+
+native_pinned_guest() {
+  local leader="$1" port="$2" serial="emulator-$2" locale value key expected pair
+  native_bound_adb "$leader" "$port" || return 1
+  for pair in 'ro.kernel.qemu=1' 'ro.build.version.sdk=33' 'ro.product.cpu.abi=x86_64' \
+              'ro.build.type=userdebug' 'ro.build.id=TE1A.220922.034' 'ro.build.version.incremental=10940250'; do
+    key="${pair%%=*}"; expected="${pair#*=}"
+    value="$(native_guest_property "$serial" "$key")" || return 1
+    [[ "$value" == "$expected" ]] || return 1
+  done
+  locale="$(native_guest_property "$serial" persist.sys.locale)" || return 1
+  if [[ -z "$locale" ]]; then
+    locale="$(native_guest_property "$serial" ro.product.locale)" || return 1
+  fi
+  [[ "$locale" == en-US ]] || return 1
+  native_bound_adb "$leader" "$port"
 }
 
 native_wait_empty_adb() {

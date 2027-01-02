@@ -6,13 +6,14 @@ from personal_sound_jvm import REQUIRED_PERSONAL_SOUND_TESTS, exact_personal_sou
 from native_instrumentation import CLASSES
 
 QA = Path(__file__).parent
-WORKFLOW = (QA.parent / '.github/workflows/ntf-ux05-qa.yml').read_text()
+WORKFLOW = (QA / 'ntf-ux05-pre-sign.yml').read_text()
 PREPARE = (QA / 'prepare_pulse_candidate.py').read_text()
 GATE = (QA / 'check_ntf_ux05_main.sh').read_text()
 
 class NtfUx05PreflightTest(unittest.TestCase):
     def test_isolated_preflight_no_signing_or_publish(self):
-        self.assertIn("branches: ['qa/ntf-ux05-20261230']", WORKFLOW)
+        self.assertIn('workflow_dispatch:', WORKFLOW)
+        self.assertIn('Hard pre-sign hold', WORKFLOW)
         self.assertIn("github.ref == 'refs/heads/qa/ntf-ux05-20261230'", WORKFLOW)
         self.assertIn('contents: read', WORKFLOW)
         self.assertIn('QA_EXPECTED_MAIN: 09ab2a6356d0cef5d48240e3a3634e6a2439d522', WORKFLOW)
