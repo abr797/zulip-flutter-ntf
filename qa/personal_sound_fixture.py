@@ -18,6 +18,7 @@ CASES = {
     # cap case only. The first three ordinary routing fixtures remain intact.
     **{f'cap-{channel}': (channel-15, channel, f'qa-zz-{channel}', 2, 0, None, 2)
        for channel in range(45,54)},
+    'access-renamed': (39,45,'qa-zz-45',2,0,None,2),
 }
 REALMS = {101: 'https://127.0.0.1:18765', 102: 'https://127.0.0.1:18768'}
 
@@ -30,6 +31,11 @@ def personal_candidate(account, uid, case):
             or account.get('realm') != REALMS[uid]):
         return None
     offset, channel, name, priority, flags, folder, default = CASES[case]
+    if uid==102 and channel==45:
+        from personal_sound_access_fixture import RENAMED
+        streams=[row for row in account.get('register',{}).get('streams',[]) if row.get('stream_id')==45]
+        if len(streams)==1 and streams[0].get('name')==RENAMED:
+            name=RENAMED
     for key in ('streams', 'subscriptions'):
         rows = [row for row in account.get('register', {}).get(key, [])
                 if row.get('stream_id') == channel]

@@ -26,6 +26,9 @@ void main() {
       if (personalSounds)
         for (var channelId = 45; channelId <= 53; channelId++)
           eg.stream(streamId: channelId, name: 'qa-zz-$channelId', firstMessageId: 201,
+            inviteOnly: channelId == 45, historyPublicToSubscribers: channelId != 45,
+            canAddSubscribersGroup: channelId == 45 ? eg.groupSetting() : null,
+            canSubscribeGroup: channelId == 45 ? eg.groupSetting() : null,
             canSendMessageGroup: eg.groupSetting(members: [first.userId, second.userId])),
     ];
     final accounts = [first, second].map((self) {
@@ -80,6 +83,18 @@ void main() {
         expect(posting.directMembers, unorderedEquals([first.userId, second.userId]));
         expect(posting.directSubgroups, isEmpty);
         expect(stream.canSendMessageGroup!.toJson(), posting.toJson());
+        if (sub.streamId == 45) {
+          expect(sub.inviteOnly, isTrue);
+          expect(stream.inviteOnly, isTrue);
+          expect(sub.isWebPublic, isFalse);
+          expect(sub.historyPublicToSubscribers, isFalse);
+          for (final group in [sub.canAddSubscribersGroup, sub.canSubscribeGroup,
+              stream.canAddSubscribersGroup, stream.canSubscribeGroup]) {
+            final empty = group as GroupSettingValueNameless;
+            expect(empty.directMembers, isEmpty);
+            expect(empty.directSubgroups, isEmpty);
+          }
+        }
       }
       expect(parsed.recentPrivateConversations.first.userIds, [other.userId]);
       expect(parsed.recentPrivateConversations.first.maxMessageId, dm.id);
@@ -93,10 +108,10 @@ void main() {
         eg.streamMessage(id: id + 14, sender: other, stream: channel, topic: 'Темa QA', content: '<p>QA neighbor Unicode</p>'),
         eg.streamMessage(id: id + 15, sender: other, stream: channel, topic: '', content: '<p>QA neighbor empty</p>')];
       if (personalSounds) {
-        // All eighteen exact numeric anchors are independent of legacy message IDs.
+        // All nineteen exact numeric anchors are independent of legacy message IDs.
         final cases = [(21, 0), (22, 1), (23, 2), (24, 0), (25, 1),
           (26, 2), (27, 2), (28, 2), (29, 2),
-          for (var index = 3; index <= 11; index++) (index + 27, index)];
+          for (var index = 3; index <= 11; index++) (index + 27, index), (39, 3)];
         for (final (offset, index) in cases) {
           final message = eg.streamMessage(id: id + offset, sender: other,
             stream: channels[index], topic: 'qa-sounds', content: '<p>QA personal fixture ${self.userId} $offset</p>');

@@ -26,6 +26,7 @@ from ntfy4zulip.poller import NotificationPoller
 from ntfy4zulip.topics import topic_for_user
 from ux_fixture import channel_topics, requested_message, forward_destination
 from personal_sound_fixture import personal_candidate, personal_test_payload
+from personal_sound_access_fixture import MODES, access_denied, change_access
 
 ZULIP = {101:'https://127.0.0.1:18765',102:'https://127.0.0.1:18768'}
 NTFY = {101:'https://127.0.0.1:18766',102:'https://127.0.0.1:18766/other'}
@@ -76,6 +77,8 @@ class Fixture:
         self.catalog_paused = set()
         self.catalog_failures = {uid:0 for uid in self.accounts}
         self.catalog_successes = {uid:0 for uid in self.accounts}
+        self.access_step=0
+        self.access_saved=None
 
     def as_account(self, request):
         for uid, a in self.accounts.items():
@@ -195,6 +198,9 @@ class Fixture:
         if path == '/api/v1/events' and request.method == 'GET':
             await asyncio.sleep(2)
             last=int(request.query.get('last_event_id',-1))
+            if account.get('personal_sounds') is True and self.access_step and uid==102:
+                if request.query.get('queue_id')!=account['register']['queue_id'] or not -1<=last<=account['register']['last_event_id']:
+                    return error(400)
             if self.events[uid] and last>=0:
                 self.catalog_ack[uid]=max(self.catalog_ack[uid],last)
             return api(events=[event for event in self.events[uid] if event['id']>last], queue_id=account['register']['queue_id'])
@@ -256,8 +262,10 @@ class Fixture:
                 self.navigation_reads.append({'serial':self.navigation_serial,'user':uid,'narrow':terms})
                 self.navigation_reads=self.navigation_reads[-50:]
             all_messages = [*account['messages'], *copy.deepcopy(self.messages[uid]), *copy.deepcopy(self.forward_messages[uid])]
+            all_messages=[m for m in all_messages if not access_denied(account,m.get('stream_id'))]
             for term in terms:
                 op, operand = term['operator'], term.get('operand')
+                if op in {'channel','stream'} and access_denied(account,int(operand)): return error(404)
                 if op in {'channel','stream'} and int(operand) == 4242:
                     anchor = request.query.get('anchor','newest')
                     if anchor.isdigit():
@@ -451,6 +459,32 @@ class Fixture:
         return web.json_response({'sent':sent,'failed':failed,'message_id':message['id'],
             'event_id':event_id})
 
+    async def control_personal_access(self, request):
+        params=await request.json()
+        if (not isinstance(params,dict) or set(params)!={'user','mode'}
+                or type(params['user']) is not int or params['user']!=102
+                or self.access_step>=len(MODES) or params['mode']!=MODES[self.access_step]):
+            return error(400)
+        uid=102
+        account=self.accounts[uid]
+        previous=account['register']['last_event_id']
+        if (not self.logins[uid] or not self.registers[uid]
+                or len(self.events[uid])!=self.access_step or self.events[101]
+                or (self.events[uid] and (self.events[uid][-1]['id']!=previous
+                                        or self.catalog_ack[uid]!=previous))):
+            return error(409)
+        mode=params['mode']
+        try:
+            updated,event,saved=change_access(account,uid,mode,self.access_saved)
+        except ValueError:
+            return error(409)
+        account.update(updated)
+        self.events[uid].append(event)
+        self.access_saved=saved
+        self.access_step+=1
+        return web.json_response({'user':uid,'mode':mode,'stream_id':46 if mode=='delete-picker' else 45,
+                                  'event_id':event['id']})
+
     async def control_personal_sound_publish(self, request):
         # Host-only and opt-in. Never infer a channel from title or arbitrary
         # input; use the actual pinned Dart fixture and authenticated realm.
@@ -544,6 +578,7 @@ async def main():
         control.router.add_get('/audit',state.control_audit)
         control.router.add_post('/negative',state.control_negative)
         control.router.add_post('/personal-sound-publish',state.control_personal_sound_publish)
+        control.router.add_post('/personal-access',state.control_personal_access)
         control.router.add_post('/personal-test-publish',state.control_personal_test_publish)
         control.router.add_post('/seed-invalid-enrollment',state.control_seed_invalid_enrollment)
         control.router.add_post('/release-enrollment',state.control_release_enrollment)

@@ -22,6 +22,7 @@ EXPECTED = {
     'cap-51': (36,51,'qa-zz-51',2,0,None,2),
     'cap-52': (37,52,'qa-zz-52',2,0,None,2),
     'cap-53': (38,53,'qa-zz-53',2,0,None,2),
+    'access-renamed': (39,45,'qa-zz-45',2,0,None,2),
 }
 
 
@@ -49,7 +50,7 @@ class PersonalFixtureTest(unittest.TestCase):
                 self.assertEqual(options,{'expected_priority':priority,'user_message_flags':flags,
                                           'folder_name':folder,'default_priority':default})
                 ids.append(msg['id'])
-            self.assertEqual(len(set(ids)),18)
+            self.assertEqual(len(set(ids)),19)
 
     def test_fail_closed_on_unadmitted_variant_wrong_account_and_bad_case(self):
         a=account(101)

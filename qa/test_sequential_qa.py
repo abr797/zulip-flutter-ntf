@@ -10,7 +10,7 @@ from sequential_qa import run_suites, copy_public_modules, INITIAL_CHOOSER_BLOCK
 
 class SequentialQaTest(unittest.TestCase):
     def test_current_ux_and_impact_regression_are_independent(self):
-        self.assertEqual(len(ALL_SUITES),48)
+        self.assertEqual(len(ALL_SUITES),49)
         self.assertIn('ux-personal-sounds-routing', ALL_SUITES)
         self.assertNotIn('ux-personal-sounds-routing', DEFAULT_SUITES)
         self.assertEqual(DEFAULT_SUITES[:4],UX_SUITES)

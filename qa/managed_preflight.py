@@ -103,7 +103,7 @@ def check_personal_sounds():
         'cap-47': (32,47,'qa-zz-47',2), 'cap-48': (33,48,'qa-zz-48',2),
         'cap-49': (34,49,'qa-zz-49',2), 'cap-50': (35,50,'qa-zz-50',2),
         'cap-51': (36,51,'qa-zz-51',2), 'cap-52': (37,52,'qa-zz-52',2),
-        'cap-53': (38,53,'qa-zz-53',2),
+        'cap-53': (38,53,'qa-zz-53',2), 'access-renamed': (39,45,'qa-zz-45',2),
     }
     names={42:'qa-channel',43:'qa-projects',44:'qa-unconfigured',
            **{channel:name for _,channel,name,_ in expected.values() if channel>=45}}
@@ -117,6 +117,11 @@ def check_personal_sounds():
         for field in ('streams','subscriptions'):
             rows=register[field]
             assert len(rows)==12 and {row['stream_id']:row['name'] for row in rows}==names
+            private=next(row for row in rows if row['stream_id']==45)
+            assert private['invite_only'] is True and private['is_web_public'] is False
+            assert private['history_public_to_subscribers'] is False
+            for key in ('can_add_subscribers_group','can_subscribe_group'):
+                assert private[key]=={'direct_members':[],'direct_subgroups':[]}
         request(realms[other]+'/api/v1/register',auth=auth,form={},status=401)
         rows=history(auth,uid)
         if uid==102:
@@ -162,10 +167,79 @@ def check_personal_sounds():
                 request(realms[other]+'/api/v1/messages?'+query,auth=auth,status=401)
         after=request(control+'/stats')['publishes']
         assert after[str(uid)]==before[str(uid)]+len(expected) and after[str(other)]==before[str(other)]
-        print('Personal sound fixture: eighteen exact bridge priorities and authenticated anchors PASS for account',uid,flush=True)
+        print('Personal sound fixture: nineteen exact bridge priorities and authenticated anchors PASS for account',uid,flush=True)
     state=request(control+'/stats')
     assert state['posts']=={'101':0,'102':1} and state['forward_posts']=={'101':[],'102':[]}
+    # Verify the exact authenticated event family and register/read model used
+    # by the access handler. This preflight has its own disposable server.
+    check_access_wire()
     print('Stage B synthetic personal-sound wire PASS (not Android/device evidence)',flush=True)
+
+def check_access_wire():
+    from personal_sound_access import access_receipt, access_ack
+    uid=102
+    realm=realms[uid]
+    login=next(a['login'] for a in raw['accounts'] if a['login']['user_id']==uid)
+    auth='Basic '+base64.b64encode((login['email']+':'+login['api_key']).encode()).decode()
+    peer=next(a['login'] for a in raw['accounts'] if a['login']['user_id']==101)
+    peer_auth='Basic '+base64.b64encode((peer['email']+':'+peer['api_key']).encode()).decode()
+    original=request(realm+'/api/v1/register',auth=auth,form={})
+    peer_register=request(realms[101]+'/api/v1/register',auth=peer_auth,form={})
+    subscribed=next(s for s in original['subscriptions'] if s['stream_id']==45)
+    renamed={**subscribed,'name':'qa-renamed-45'}
+    expected=(
+        ('rename',45,{'type':'stream','op':'update','stream_id':45,'name':'qa-zz-45','property':'name','value':'qa-renamed-45'}),
+        ('revoke',45,{'type':'subscription','op':'remove','subscriptions':[{'stream_id':45,'name':'qa-renamed-45'}]}),
+        ('restore',45,{'type':'subscription','op':'add','subscriptions':[renamed]}),
+        ('delete',45,{'type':'stream','op':'delete','stream_ids':[45]}),
+        ('delete-picker',46,{'type':'stream','op':'delete','stream_ids':[46]}),
+    )
+    last=original['last_event_id']
+    topic=history(auth,uid)[-1]['content']
+    for mode,channel,event in expected:
+        before=request(control+'/stats')
+        for bad in ({'user':101,'mode':mode},{'user':str(uid),'mode':mode},
+                    {'user':uid,'mode':'wrong'},{'user':uid,'mode':mode,'extra':True}):
+            request(control+'/personal-access',body=bad,status=400)
+        receipt=request(control+'/personal-access',body={'user':uid,'mode':mode})
+        assert access_receipt(before,request(control+'/stats'),receipt,mode,channel)
+        last+=1
+        assert receipt['event_id']==last
+        request(control+'/personal-access',body={'user':uid,'mode':mode},status=400)
+        for bad_queue,bad_cursor in (('wrong',last),(original['queue_id'],last+1)):
+            q=urllib.parse.urlencode({'queue_id':bad_queue,'last_event_id':bad_cursor})
+            request(realm+'/api/v1/events?'+q,auth=auth,status=400)
+        def events(cursor):
+            q=urllib.parse.urlencode({'queue_id':original['queue_id'],'last_event_id':cursor})
+            return request(realm+'/api/v1/events?'+q,auth=auth)['events']
+        assert events(last-1)==[{'id':last,**event}]
+        assert events(last)==[]
+        assert access_ack(before,request(control+'/stats'),receipt,mode,channel)
+        register=request(realm+'/api/v1/register',auth=auth,form={})
+        assert register['last_event_id']==last
+        assert request(realms[101]+'/api/v1/register',auth=peer_auth,form={})==peer_register
+        if mode in ('rename','restore'):
+            assert next(s for s in register['subscriptions'] if s['stream_id']==45)==renamed
+            with opener.open(endpoints[uid]+'/'+topic+'/json?since=none',timeout=10) as stream:
+                assert json.loads(stream.readline())['event']=='open'
+                published=request(control+'/personal-sound-publish',body={'user':uid,'case':'access-renamed'})
+                wire=json.loads(stream.readline())
+                assert wire['id']==published['event_id'] and published['message_id']==10239
+                assert wire['priority']==2 and wire['title']=='Zulip · #qa-renamed-45 · qa-sounds'
+                assert wire['click']==realm+'/#narrow/channel/45-qa-renamed-45/topic/qa-sounds/near/10239'
+        else:
+            assert not any(s['stream_id']==channel for s in register['subscriptions'])
+            assert any(s['stream_id']==channel for s in register['streams'])==(mode=='revoke')
+            request(control+'/personal-sound-publish',body={'user':uid,'case':f'cap-{channel}'},status=400)
+            anchor=10200+channel-15
+            request(realm+f'/api/v1/messages/{anchor}',auth=auth,status=404)
+            query=urllib.parse.urlencode({'narrow':json.dumps([{'operator':'channel','operand':channel}]),
+                'anchor':anchor,'num_before':20,'num_after':20})
+            request(realm+'/api/v1/messages?'+query,auth=auth,status=404)
+            query=urllib.parse.urlencode({'anchor':anchor,'num_before':100,'num_after':100})
+            assert not any(m.get('stream_id')==channel for m in request(realm+'/api/v1/messages?'+query,auth=auth)['messages'])
+    print('Actual synthetic access event/ack, exact renamed bridge route, denied history and unchanged peer wire PASS (not Android/device evidence)',flush=True)
+
 
 
 log_name = ('negative-enrollment-preflight.log' if negative_enrollment else
