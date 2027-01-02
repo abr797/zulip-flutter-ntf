@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from test_emulator_audio import pcm
 from emulator_audio import extract_tone
-from audio_backend_probe import preview_repeat_metrics, repeat_preview, native_preview_once, guest_policy, SYSTEM_COMPONENT
+from audio_backend_probe import preview_repeat_metrics, repeat_preview, native_preview_once, guest_policy, SYSTEM_COMPONENT, settled_preview_baseline, baseline_matches
 from test_audio_backend_probe import POLICY, TRACK
 
 
@@ -86,6 +86,41 @@ class NativePreviewModels(unittest.TestCase):
                     else:
                         self.assertEqual(native_preview_once(device,output,baseline,set(),None),('Tone','captured wave'))
                         self.assertEqual(events,['open','settings-quiet','settings-preview','tap','checked','back'])
+
+
+class ReadinessModels(unittest.TestCase):
+    @patch('audio_backend_probe.note')
+    def test_waits_for_non_null_same_full_baseline_and_idle(self,_note):
+        from unittest.mock import Mock
+        focus='com.android.launcher3/com.android.launcher3.Launcher'
+        policy=guest_policy(POLICY)
+        a=(focus,policy,'content://media/internal/audio/media/9')
+        b=(focus,policy,'content://media/internal/audio/media/10')
+        device=Mock();device.audio.return_value=POLICY
+        # The observed positive catalog can initially have an unset default;
+        # neither null, flickering values nor a single non-null read is readiness.
+        sequence=[(focus,policy,'null'),a,a,b,b,b]
+        with patch('audio_backend_probe.preview_baseline',side_effect=sequence) as read, \
+             patch('audio_backend_probe.time.monotonic',side_effect=range(30)), \
+             patch('audio_backend_probe.time.sleep'):
+            self.assertEqual(settled_preview_baseline(device),b)
+            self.assertEqual(read.call_count,6)
+        for not_ready in ((focus,policy,'null'),(None,policy,a[2]),(focus,dict(policy,ready=False),a[2])):
+            with patch('audio_backend_probe.preview_baseline',return_value=not_ready), \
+                 patch('audio_backend_probe.time.monotonic',side_effect=range(100)), \
+                 patch('audio_backend_probe.time.sleep'):
+                with self.assertRaises(RuntimeError):settled_preview_baseline(device,seconds=4)
+        device.audio.return_value=POLICY+'\n'+TRACK
+        with patch('audio_backend_probe.preview_baseline',return_value=a), \
+             patch('audio_backend_probe.time.monotonic',side_effect=range(100)), \
+             patch('audio_backend_probe.time.sleep'):
+            with self.assertRaises(RuntimeError):settled_preview_baseline(device,seconds=4)
+
+    def test_readback_diagnostic_is_only_component_equality(self):
+        before=('opaque-focus',{'ready':True},'opaque-default')
+        self.assertEqual(baseline_matches(before,before),{'focus':True,'policy':True,'default':True})
+        self.assertEqual(baseline_matches(before,('opaque-focus',{'ready':True},'other')),
+                         {'focus':True,'policy':True,'default':False})
 
 
 class PrivateSocketModels(unittest.TestCase):

@@ -324,11 +324,9 @@ def prepare_preview(serial):
            emulator_process(row.get('properties',{}).get('application.process.id'),output.emulator_pid)]
     note('actual emulator PA client count before preview',len(exact))
     if len(exact)!=1:raise RuntimeError('Actual emulator audio client not uniquely observed')
-    focus,policy,default=preview_baseline(device)
-    if not focus or focus.split('/',1)[0] in PICKERS or not policy['ready'] or default is None:
-        raise RuntimeError('Initial non-picker focus, normal speaker route and notification setting not verified')
-    note('default notification setting kind','unset' if default=='null' else 'non-null opaque (value not logged)')
-    return device,output,(focus,policy,default)
+    # #30 saw positive stock catalog but initial default still unset. Freeze
+    # only a settled non-null baseline, as observed before successful #25.
+    return device,output,settled_preview_baseline(device)
 
 
 def preview_baseline(device):
@@ -336,9 +334,38 @@ def preview_baseline(device):
             default_setting_value(device.shell('settings','get','system','notification_sound')))
 
 
+def baseline_matches(before,after):
+    return {name:old==new for name,old,new in zip(('focus','policy','default'),before,after)}
+
+
+def settled_preview_baseline(device,seconds=60):
+    deadline=time.monotonic()+seconds
+    last=None; consecutive=0; last_flags=None
+    while time.monotonic()<deadline:
+        current=preview_baseline(device)
+        focus,policy,default=current
+        idle=not active_players(device.audio())
+        flags={'non_picker_focus':bool(focus and focus.split('/',1)[0] not in PICKERS),
+               'normal_speaker':policy['ready'],'default_non_null':default not in (None,'null'),'idle':idle}
+        if all(flags.values()):
+            consecutive=consecutive+1 if current==last else 1
+            last=current
+        else:
+            consecutive=0;last=None
+        report={**flags,'consecutive_exact_reads':consecutive}
+        if report!=last_flags:note('settled preview readiness',report);last_flags=report
+        if consecutive>=3 and time.monotonic()<=deadline:
+            note('default notification setting kind','settled non-null opaque (value not logged)')
+            return current
+        time.sleep(3)
+    raise RuntimeError('Settled non-null default, normal speaker, original focus and idle baseline not verified')
+
+
 def native_preview_once(device,output,baseline,excluded,expected):
     focus,policy,default=baseline
-    if preview_baseline(device)!=baseline or active_players(device.audio()):
+    matches=baseline_matches(baseline,preview_baseline(device))
+    note('pre-preview frozen baseline matches',matches)
+    if not all(matches.values()) or active_players(device.audio()):
         raise RuntimeError('Frozen native preview baseline changed or playback not idle')
     note('guest notification route',policy)
     errors=[]; observed=set(); wave=None
@@ -395,9 +422,9 @@ def native_preview_once(device,output,baseline,excluded,expected):
             time.sleep(.5)
         note('native picker cancellation and idle original focus verified',restored)
         if not restored:errors.append('Picker cancellation/original idle focus not observed')
-        unchanged=preview_baseline(device)==baseline
-        note('frozen native preview baseline unchanged',unchanged)
-        if not unchanged:errors.append('Frozen focus, audio route or notification setting changed')
+        matches=baseline_matches(baseline,preview_baseline(device))
+        note('post-preview frozen baseline matches',matches)
+        if not all(matches.values()):errors.append('Frozen focus, audio route or notification setting changed')
     if errors:raise RuntimeError('; '.join(errors))
     if wave is None:raise RuntimeError('No verified native preview waveform')
     return target,wave

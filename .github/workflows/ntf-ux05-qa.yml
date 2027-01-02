@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 private PipeWire native preview repeat capability only
+name: pulse NTF-UX-05 private PipeWire settled native preview repeat capability only
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -27,7 +27,7 @@ jobs:
           git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
           git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 1a739cee669737da85b632e69baf513a5a9d04e1
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = abd52a0d13e9c05a771e69be6dffe3db28f3526d
           git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
           timeout -k 2s 60s bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
           cd "$RUNNER_TEMP/ntf/qa"
