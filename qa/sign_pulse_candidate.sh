@@ -3,7 +3,15 @@
 # No uploads, cache writes or release operations; no debug fallback.
 set +x
 set -euo pipefail
+# Actual hosted native-repeat controls failed (#28, #31). No environment
+# flag, manifest registration or synthetic test can lift this hold.
+# Remove only via a separate reviewed change with real output-path evidence
+# and all other pre-sign prerequisites; never pass signing secrets meanwhile.
+unset PULSE_KEYSTORE_B64 PULSE_KEYSTORE_PASSWORD
+echo "Permanent signing BLOCKED: actual audio-output repeatability proof absent" >&2
+exit 1
 umask 077
+qa="$(dirname "$(realpath "$0")")"
 export LC_ALL=C
 run="$(realpath "$1")"
 flutter="$(realpath "$2")/bin/flutter"
@@ -75,32 +83,27 @@ grep -Fxq "sdkVersion:'26'" "$run/apk-badging.txt"
 if grep -q '^application-debuggable' "$run/apk-badging.txt"; then echo 'Debuggable APK rejected'; exit 1; fi
 grep -q "^native-code:.*'arm64-v8a'" "$run/apk-badging.txt"
 grep -q "^native-code:.*'x86_64'" "$run/apk-badging.txt"
-# Inspect actual archive contents, not only file names or build flags.
-python3 - "$apk" "$secret_dir" <<'PY'
-import base64, pathlib, sys, zipfile
-apk, secret = map(pathlib.Path, sys.argv[1:])
-key = (secret/'pulse.p12').read_bytes()
-password = (secret/'pass').read_bytes()
-needles = [key, base64.b64encode(key), password, base64.b64encode(password),
-           b'synthetic-api-', b'127.0.0.1:18765', b'127.0.0.1:18766',
-           b'127.0.0.1:18768', b'qa-login-only']
-with zipfile.ZipFile(apk) as archive:
-    for info in archive.infolist():
-        if info.is_dir(): continue
-        if pathlib.PurePosixPath(info.filename).name in {
-            'pulse.p12','release-keystore.properties','keystore.pass','managed-fixture.json','managed-personal-fixture.json',
-            'server.key','ca.key'}:
-            raise SystemExit('Forbidden file in release APK')
-        data = archive.read(info)
-        if any(needle in data or (len(needle)<1024 and needle.decode('ascii',errors='ignore').encode('utf-16le') in data)
-               for needle in needles):
-            raise SystemExit('Signing or synthetic fixture canary in release APK')
-print('APK signing/fixture canary scan PASS')
+# Partial known-canary scan only; unknown-sensitive/decoded-content and
+# approved-origin audit remains a separate mandatory gate. No secret output.
+python3 -IB - "$qa" "$apk" "$secret_dir" "$run" "$workspace" "$(dirname "$(dirname "$flutter")")" "$HOME" "${GITHUB_WORKSPACE:?Missing build root}" "${RUNNER_TEMP:?Missing runner root}" > "$run/known-canary.sha256" <<'PY'
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from archive_canary_audit import audit_known_canaries, ArchiveAuditBlocked
+apk, secret = map(pathlib.Path, sys.argv[2:4])
+try:
+    result = audit_known_canaries(apk, (secret/'pulse.p12').read_bytes(),
+                                   (secret/'pass').read_text(encoding='ascii'), sys.argv[4:])
+except (OSError, UnicodeError, ArchiveAuditBlocked):
+    raise SystemExit('APK known-canary scan BLOCKED') from None
+print(result['sha256'])
 PY
+echo 'APK known-canary/ZIP integrity scan only; complete sensitive-content audit NOT RUN'
+
 cleanup
 trap - EXIT
 test -z "$(git status --porcelain --untracked-files=all)"
 sha256sum "$apk" | awk '{print $1}' > "$run/configured-apk.sha256"
+cmp -s "$run/known-canary.sha256" "$run/configured-apk.sha256"
 cat "$run/configured-apk.sha256"
 cat "$run/apksigner.txt"
 sed -n '1,15p' "$run/apk-badging.txt"

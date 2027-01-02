@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 private PipeWire settled native preview repeat capability only
+name: pulse NTF-UX-05 host-only known-canary and signing-hold preparation
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -12,14 +12,15 @@ jobs:
   qa:
     if: github.repository == 'abr797/zulip-flutter-ntf' && github.ref == 'refs/heads/qa/ntf-ux05-20261230'
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 10
     env:
       QA_EXPECTED_MAIN: 09ab2a6356d0cef5d48240e3a3634e6a2439d522
       CI: 'true'
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - name: Exact reviewed QA and fresh actual main KISS/admission
         shell: bash
-        timeout-minutes: 5
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           git --version
@@ -27,55 +28,43 @@ jobs:
           git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
           git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = abd52a0d13e9c05a771e69be6dffe3db28f3526d
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 01668f5d9c52e8c8f3256b54d77cafa0b0266c3f
           git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
           timeout -k 2s 60s bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-          cd "$RUNNER_TEMP/ntf/qa"
-          python3 -m py_compile audio_backend_probe.py emulator_audio.py native_tone_picker.py private_pipewire.py
-          python3 -m unittest -v test_audio_backend_probe test_emulator_audio test_pipewire_preview
-          bash -n audio_backend_device.sh
-          bash -n pipewire_audio_device.sh
-          bash -n private_audio_child.sh
-      - name: Exact prior Android emulator image and private PipeWire dependencies
+      - name: Known-canary models, actual early hold and relevant host regressions
         shell: bash
-        timeout-minutes: 15
+        timeout-minutes: 4
         run: |
           set -euo pipefail
-          sdkbin="$ANDROID_HOME/cmdline-tools/latest/bin"
-          if ! test -x "$sdkbin/sdkmanager"; then
-            sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-            test -n "$sdkmanager_path"
-            sdkbin="$(dirname "$sdkmanager_path")"
-          fi
-          test -x "$sdkbin/sdkmanager" && test -x "$sdkbin/avdmanager"
-          echo "$sdkbin" >> "$GITHUB_PATH"
-          set +o pipefail
-          yes | "$sdkbin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
-          set -o pipefail
-          "$sdkbin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platform-tools' 'emulator' 'system-images;android-33;default;x86_64'
-          grep -Ex 'Pkg.Revision[[:space:]]*=[[:space:]]*2(\.0+)*[[:space:]]*' "$ANDROID_HOME/system-images/android-33/default/x86_64/source.properties"
-          # Hosted disposable runner only; no package removals, service controls,
-          # kernel modules, host device access or signing environment.
-          if [[ -d /dev/snd && -n "$(find /dev/snd -type c -print -quit)" ]]; then
-            echo '[PIPEWIRE] BLOCKED: existing host sound devices; untouched'
-            exit 1
-          fi
-          timeout -k 10s 120s sudo apt-get update -qq
-          timeout -k 10s 180s sudo apt-get install -y --no-install-recommends --no-remove pipewire pipewire-pulse pipewire-bin wireplumber pulseaudio-utils xvfb xauth dbus
-          pipewire --version
-          pipewire-pulse --version
-          wireplumber --version
-          pactl --version
-      - name: Actual quiet and repeated distinct native previews on private alternate output path
+          cd "$RUNNER_TEMP/ntf/qa"
+          python3 -m py_compile archive_canary_audit.py test_archive_canary_audit.py test_release_preparation_guard.py
+          bash -n sign_pulse_candidate.sh
+          python3 -m unittest -v test_archive_canary_audit test_release_preparation_guard \
+            test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_sound_routing \
+            test_personal_sound_fixture test_personal_sound_evidence test_personal_ordinary \
+            test_personal_blocks test_personal_recovery test_personal_lifetime test_personal_cap \
+            test_personal_access test_personal_settings_failure test_personal_missing \
+            test_predecessor_picker test_audio_backend_probe test_emulator_audio \
+            test_waveform_diagnostic test_native_waveform_diagnostic test_pipewire_preview \
+            test_ux_device test_managed_selector
+          python3 - <<'PY'
+          from sequential_qa import acceptance_registry
+          from stage_b_manifest import REQUIRED_CASES, validate_registry
+          actual=acceptance_registry()
+          assert len(actual)==len(set(actual))==50
+          assert set(REQUIRED_CASES)-set(actual)=={'personal-physical-audio'}
+          assert not set(actual)-set(REQUIRED_CASES)
+          try:
+              validate_registry(actual)
+          except ValueError:
+              print('Physical acceptance registry incomplete as expected; permanent signing BLOCKED.')
+          else:
+              raise SystemExit('Unexpected acceptance admission')
+          PY
+      - name: Recheck live main and explicitly record limited evidence
         shell: bash
-        timeout-minutes: 29
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           timeout -k 2s 60s bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-          umask 077
-          xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp" dbus-run-session -- bash "$RUNNER_TEMP/ntf/qa/pipewire_audio_device.sh"
-      - name: Record narrow scope, no product acceptance
-        if: always()
-        shell: bash
-        run: |
-          echo 'Fresh API33 two distinct repeated built-in native notification ringtone previews and quiet controls through private PipeWire only; no pulse or other APK under test, no Flutter/bridge fixture, product build, signing, release or artifacts. Native preview is not real app notification delivery. Candidate physical audio and signed Stage B NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Host-only known-canary/ZIP structure models and signing hold; actual APK, decoded content/approved-origin audit, physical device, signed Stage B and publication NOT RUN. Physical capability remains BLOCKED; 50/51 registered, zero new candidate.' >> "$GITHUB_STEP_SUMMARY"
