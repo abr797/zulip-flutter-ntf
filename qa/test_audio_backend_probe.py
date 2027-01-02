@@ -24,6 +24,11 @@ TRACK = '  AudioPlaybackConfiguration piid:51 deviceId:3 type:android.media.Medi
 class EvidenceModels(unittest.TestCase):
     def test_guest_route_positive_and_negative(self):
         self.assertTrue(guest_policy(POLICY)['ready'])
+        aliased=POLICY.replace('- STREAM_NOTIFICATION:', '- STREAM_NOTIFICATION (aliased to: STREAM_RING):')
+        self.assertTrue(guest_policy(aliased)['ready'])
+        self.assertEqual(guest_policy(aliased)['alias'],'ring')
+        self.assertFalse(guest_policy(aliased.replace('STREAM_RING','STREAM_MUSIC'))['ready'])
+        self.assertFalse(guest_policy(POLICY+'\n'+aliased)['ready'])
         for value in (POLICY.replace('NORMAL','SILENT'), POLICY.replace('streamVolume:5','streamVolume:0'), POLICY.replace('Muted: false','Muted: true'), POLICY.replace('speaker(2)\n- STREAM_ALARM','\n- STREAM_ALARM'), POLICY.replace('speaker(2)','speaker_safe(400000)'), POLICY.replace('speaker(2)','speaker(2), headphones(8)'), POLICY.replace('ZEN_MODE_OFF','ZEN_MODE_IMPORTANT_INTERRUPTIONS'), POLICY.replace('   streamVolume:5\n','')):
             self.assertFalse(guest_policy(value)['ready'])
 
@@ -34,10 +39,10 @@ class EvidenceModels(unittest.TestCase):
         self.assertEqual(active_players('  event '+TRACK.strip()),set())
 
     def test_effective_launch_not_shell_intent(self):
-        env={'QEMU_AUDIO_DRV':'pa','PULSE_SERVER':'unix:/private/native','PULSE_SINK':'ntf_qa_audio','PULSE_COOKIE':'/private/cookie','PULSE_RUNTIME_PATH':'/private'}
+        env={'QEMU_AUDIO_DRV':'pa','PULSE_SERVER':'unix:/private/native','PULSE_SINK':'ntf_qa_audio','PULSE_COOKIE':'/private/cookie','PULSE_RUNTIME_PATH':'/private','QEMU_PA_SERVER':'unix:/private/native','QEMU_PA_SINK':'ntf_qa_audio'}
         self.assertTrue(launch_evidence(['emulator','-avd','probe','-no-window'],env,'/private')['ready'])
         self.assertTrue(launch_evidence(['qemu','-audiodev','pa,id=out','-soundhw','hda'],env,'/private')['ready'])
-        for argv, other in ((['emulator','-no-audio'],env), (['qemu','-audio','none'],env), (['qemu'],{**env,'QEMU_AUDIO_DRV':'none'}), (['qemu'],{**env,'PULSE_SERVER':'unix:/tmp/another'}), (['qemu','-audio','alsa'],env), (['qemu','-audiodev','driver=none,id=x'],env), (['qemu','-audiodev','id=x,driver=alsa'],env), (['qemu','-audio=none'],env), (['qemu'],{**env,'QEMU_AUDIO_OUT_DRV':'alsa'})):
+        for argv, other in ((['emulator','-no-audio'],env), (['qemu','-audio','none'],env), (['qemu'],{**env,'QEMU_AUDIO_DRV':'none'}), (['qemu'],{**env,'PULSE_SERVER':'unix:/tmp/another'}), (['qemu','-audio','alsa'],env), (['qemu','-audiodev','driver=none,id=x'],env), (['qemu','-audiodev','id=x,driver=alsa'],env), (['qemu','-audio=none'],env), (['qemu'],{**env,'QEMU_AUDIO_OUT_DRV':'alsa'}), (['qemu'],{**env,'QEMU_PA_SERVER':'unix:/other/native'}), (['qemu'],{**env,'QEMU_PA_SINK':'other'})):
             self.assertFalse(launch_evidence(argv,other,'/private')['ready'])
 
     def test_settings_target_must_be_unique_and_enabled(self):

@@ -12,6 +12,8 @@ export PULSE_RUNTIME_PATH="$QA_AUDIO_ROOT" PULSE_SERVER="unix:$QA_AUDIO_ROOT/nat
 export PULSE_COOKIE="$QA_AUDIO_ROOT/cookie" PULSE_SINK=ntf_qa_audio QEMU_AUDIO_DRV=pa
 head -c 256 /dev/urandom > "$PULSE_COOKIE"
 pa_pid=''
+pa_log_level=warning
+if [[ "${QA_AUDIO_PA_TRACE:-}" == 1 ]]; then pa_log_level=debug; fi
 cleanup() {
   status=$?
   if [[ -n "$pa_pid" ]]; then
@@ -24,14 +26,30 @@ cleanup() {
     wait "$pa_pid" 2>/dev/null || true
     if kill -0 "$pa_pid" 2>/dev/null; then status=1; fi
   fi
-  rm -rf -- "$QA_AUDIO_ROOT"
+  if [[ "${QA_AUDIO_PA_TRACE:-}" == 1 && -f "$QA_AUDIO_ROOT/server.log" ]]; then
+    # Fixed counters only, never raw PA server log, authentication material or client labels.
+    python3 - "$QA_AUDIO_ROOT/server.log" <<'PYCOUNT' || status=1
+import re,sys
+from pathlib import Path
+value=Path(sys.argv[1]).read_text(errors='replace')
+patterns={'protocol_handshakes':r'Protocol version: remote [0-9]+, local [0-9]+',
+          'credential_success':r'Got credentials: uid=[0-9]+ gid=[0-9]+ success=1',
+          'credential_failure':r'Got credentials: uid=[0-9]+ gid=[0-9]+ success=0',
+          'auth_denied':r'Denied access to client with invalid authentication data',
+          'auth_timeout':r'Connection terminated due to authentication timeout',
+          'anonymous':r'Client authenticated anonymously'}
+print('[BACKEND] aggregate isolated PA protocol diagnostics (includes host controls):',{k:len(re.findall(p,value)) for k,p in patterns.items()})
+PYCOUNT
+  fi
+  rm -rf -- "$QA_AUDIO_ROOT" || status=1
+  [[ ! -e "$QA_AUDIO_ROOT" ]] || status=1
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 3' TERM INT
 # No system/auto-loaded recording or playback modules, no host-sound injection.
 # Only this Unix socket and dedicated 48 kHz sink with its monitor.
-pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level=warning \
+pulseaudio -n --daemonize=no --exit-idle-time=-1 --log-level="$pa_log_level" \
   --log-target="file:$QA_AUDIO_ROOT/server.log" \
   --load="module-native-protocol-unix socket=$QA_AUDIO_ROOT/native auth-cookie=$PULSE_COOKIE" \
   --load='module-null-sink sink_name=ntf_qa_audio rate=48000 channels=2' &

@@ -7,7 +7,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-from emulator_audio import PulseOutput, emulator_process
+from emulator_audio import PulseOutput, emulator_process, pulse_list
 from native_tone_picker import observe, SYSTEM_COMPONENT
 
 SETTINGS = 'com.android.settings'
@@ -26,10 +26,16 @@ def single(pattern, text):
 
 
 def guest_policy(report):
-    block = single(r'^- STREAM_NOTIFICATION:\s*\n((?:[ \t]+[^\n]*\n)+)', report) or ''
+    heading=r'^- STREAM_NOTIFICATION(?: \(aliased to: STREAM_RING\))?:[ \t]*$'
+    block = single(heading+r'\n((?:[ \t]+[^\n]*\n)+)', report) or ''
+    structural=[line.strip() for line in report.splitlines() if re.fullmatch(r'[ \t]*- STREAM_NOTIFICATION(?: \(aliased to: STREAM_[A-Z_]+\))?:[ \t]*',line)]
+    # Later Android 13 QPR AudioService explicitly spells the ring alias.
+    # Report only fixed stream header grammar; no raw dumps or arbitrary labels.
+    if not block:note('guest notification stream headers',structural[:4])
     # Only the actual API33 stream section; historical ringer lines are not used.
     route = single(r'^\s*Devices: ([a-zA-Z0-9_, ()-]+)$', block)
-    fields = dict(internal=single(r'^- mode \(internal\) = (NORMAL|VIBRATE|SILENT)\s*$', report),
+    fields = dict(alias='ring' if '- STREAM_NOTIFICATION (aliased to: STREAM_RING):' in structural else 'direct' if '- STREAM_NOTIFICATION:' in structural else 'unknown',
+                  internal=single(r'^- mode \(internal\) = (NORMAL|VIBRATE|SILENT)\s*$', report),
                   external=single(r'^- mode \(external\) = (NORMAL|VIBRATE|SILENT)\s*$', report),
                   zen=single(r'^- zen mode:(ZEN_MODE_[A-Z_]+)\s*$', report),
                   muted=single(r'^\s*Muted: (true|false)\s*$', block),
@@ -38,7 +44,7 @@ def guest_policy(report):
     fields['ready'] = (fields['internal']==fields['external']=='NORMAL' and fields['zen']=='ZEN_MODE_OFF'
                        and fields['muted']==fields['muted_internal']=='false'
                        and fields['volume'] is not None and int(fields['volume'])>0
-                       and route=='speaker(2)')
+                       and fields['alias'] in ('direct','ring') and len(structural)==1 and route=='speaker(2)')
     return fields
 
 
@@ -51,7 +57,8 @@ def active_players(report):
 
 def launch_evidence(argv, env, root):
     expected = {'QEMU_AUDIO_DRV':'pa','PULSE_SERVER':f'unix:{root}/native',
-                'PULSE_SINK':'ntf_qa_audio','PULSE_COOKIE':f'{root}/cookie','PULSE_RUNTIME_PATH':root}
+                'PULSE_SINK':'ntf_qa_audio','PULSE_COOKIE':f'{root}/cookie','PULSE_RUNTIME_PATH':root,
+                'QEMU_PA_SERVER':f'unix:{root}/native','QEMU_PA_SINK':'ntf_qa_audio'}
     matches = {key:env.get(key)==value for key,value in expected.items()}
     flags = []
     disabled = False
@@ -93,6 +100,16 @@ def inspect_launch(output):
         except (OSError,UnicodeError,ValueError):
             raise RuntimeError('Effective emulator argv/environment unavailable') from None
         note('actual launch',{'pid':pid,'executable':exe,**result})
+        try:
+            maps=Path(f'/proc/{pid}/maps').read_text()
+            files=set(re.findall(r'(/[^\n ]*/libpulse[^\n / ]*)$',maps,re.M))
+            audio_libraries=[]
+            sdk=Path(os.environ['ANDROID_HOME']).resolve()
+            for path in sorted(files):
+                file=Path(path).resolve()
+                audio_libraries.append((file.name,'SDK' if file.is_relative_to(sdk) else 'system' if file.is_relative_to('/usr/lib') or file.is_relative_to('/lib') else 'other'))
+            note('actual mapped PA libraries',audio_libraries)
+        except (OSError,ValueError,KeyError):note('actual mapped PA libraries','unavailable')
         checked.append(result['ready'])
     if not all(checked):
         raise RuntimeError('Actual process audio launch configuration disagrees with intended isolated path')
@@ -194,6 +211,9 @@ def diagnose(serial):
     device=SettingsDevice(serial)
     output=PulseOutput()
     inspect_launch(output)
+    clients=pulse_list('clients')
+    exact=[row for row in clients if emulator_process(row.get('properties',{}).get('application.process.id'),output.emulator_pid)]
+    note('actual emulator PA client count before preview',len(exact))
     policy=guest_policy(device.audio());note('guest notification route',policy)
     if not policy['ready']:raise RuntimeError('Normal non-muted speaker notification route not verified')
     default=device.shell('settings','get','system','notification_sound').strip()

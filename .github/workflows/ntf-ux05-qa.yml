@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 isolated Android audio backend diagnostic only
+name: pulse NTF-UX-05 isolated Android explicit PA context diagnostic only
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -26,7 +26,7 @@ jobs:
           git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
           git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 117ca8aee8bc4ce1c51fcc9fcaa08b8c870b1496
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 401e23c030da2110cdc479204152980851f6f0ed
           git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
           bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
           cd "$RUNNER_TEMP/ntf/qa"
@@ -63,6 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
+          export QA_AUDIO_PA_TRACE=1
           bash "$RUNNER_TEMP/ntf/qa/predecessor_audio_device.sh" "$RUNNER_TEMP/ntf/qa/audio_backend_device.sh"
       - name: Record narrow scope, no product acceptance
         if: always()

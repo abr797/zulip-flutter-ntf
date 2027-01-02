@@ -11,6 +11,9 @@ run="$(mktemp -d "$RUNNER_TEMP/ntf-audio-backend.XXXXXX")"
 export HOME="$run/home" XDG_CONFIG_HOME="$run/home/.config" XDG_CACHE_HOME="$run/home/.cache" XDG_DATA_HOME="$run/home/.local/share"
 export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd" TMPDIR="$HOME/tmp"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+# Explicit old-QEMU PA options feed its own context construction, not a
+# changed backend, new socket, weakened authentication or host injection.
+export QEMU_PA_SERVER="$PULSE_SERVER" QEMU_PA_SINK="$PULSE_SINK"
 mkdir -p "$ANDROID_AVD_HOME" "$TMPDIR"
 port=5560
 serial=emulator-$port
@@ -25,16 +28,18 @@ import re,sys
 from pathlib import Path
 path=Path(sys.argv[1])
 if path.is_file():
-    n=0
+    critical=[]; hints=[]
     for line in path.read_text(errors='replace').splitlines():
-        if re.search(r'(?i)\baudio\b|\baudio(?:dev|out|in|driver)\b|pulse(?:audio|_server)?|\balsa\b|\bsound\b|\bbackend\b|\bdriver\b|shared librar',line):
-            for i,root in enumerate(sys.argv[2:]):line=line.replace(root,f'<isolated-path-{i}>')
-            # Never log environment/cookie contents, raw process dumps or commands with sensitive fields.
-            if re.search(r'(?i)cookie|password|token|secret|authorization|environment|https?://',line):continue
-            print('[BACKEND-LOG]',line[:240])
-            n+=1
-            if n==60:break
-    print('[BACKEND-LOG] selected_lines=',n)
+        for i,root in enumerate(sys.argv[2:]):line=line.replace(root,f'<isolated-path-{i}>')
+        # Never log environment/cookie contents, raw process dumps or commands with sensitive fields.
+        if re.search(r'(?i)cookie|password|token|secret|authorization|environment|https?://',line):continue
+        if re.search(r'(?i)could not init.+audio driver|failed to initialize PA context|pa_context_|wrong context state|\bReason:|connection refused|access denied|authentication timeout',line):
+            if len(critical)<30:critical.append(line[:240])
+        elif re.search(r'(?i)audio (?:driver|backend|device)|\baudio(?:dev|out|in|driver)\b|pulse(?:audio|_server)?|\balsa\b|\bsound device\b|shared librar|\baudio:|(?:^|\s)-audio|hw\.audio|\bPA (?:context|server)\b',line):
+            if len(hints)<40:hints.append(line[:240])
+    for line in critical:print('[BACKEND-ERROR]',line)
+    for line in hints:print('[BACKEND-LOG]',line)
+    print('[BACKEND-LOG] selected_errors=',len(critical),'selected_hints=',len(hints))
 PY
 }
 cleanup() {
@@ -96,7 +101,7 @@ code=0
 timeout -k 3s 10 "$launcher" -help-audio > "$run/emulator-help.log" 2>&1 || code=$?
 echo "[BACKEND] launcher query=-help-audio exit=$code"
 summary "$run/emulator-help.log"
-# Same prior audio-relevant configuration; only verbose launch diagnostics added.
+# Same backend, AVD and PA authentication as #21; explicit QEMU_PA_SERVER/SINK and client logging.
 echo no | avdmanager create avd --name "$avd" --package 'system-images;android-33;default;x86_64' --device pixel_2
 created=true
 config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
@@ -104,7 +109,7 @@ test -f "$config"
 sed -i '/^hw.keyboard=/d; /^hw.audioInput=/d; /^hw.audioOutput=/d' "$config"
 printf '\nhw.keyboard=yes\nhw.audioInput=no\nhw.audioOutput=yes\n' >> "$config"
 grep -Ex 'hw\.audio(Input=no|Output=yes)' "$config"
-"$launcher" -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics -verbose > "$log" 2>&1 &
+PULSE_LOG=4 "$launcher" -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics -verbose > "$log" 2>&1 &
 emu_pid=$!
 export QA_AUDIO_EMULATOR_PID="$emu_pid"
 timeout -k 3s 120 adb -s "$serial" wait-for-device
