@@ -2,13 +2,29 @@
 import time
 
 from emulator_audio import PulseOutput, verify_waveforms
+from audio_backend_probe import guest_policy, default_setting_value
 from personal_sound_routing import APP, event_key
 from personal_sound_evidence import active_interception
 from predecessor_picker import picker_diagnostic
 
 
+def capture_delivery(ux,output,action,label,*,silent):
+    # The complete PCM window, not just the active-record observation, must
+    # contain precisely one bridge publication for this isolated account.
+    before=ux.control('/stats')['publishes']
+    result=output.capture(action,label,silent=silent)
+    if ux.control('/stats')['publishes']!={**before,'102':before['102']+1}:
+        raise RuntimeError('Unexpected bridge publication over complete PCM capture')
+    return result
+
+
 def audio_diagnostic(ux,wait_until):
     output=PulseOutput()
+    policy=guest_policy(ux.adb('shell','dumpsys','audio'))
+    default=default_setting_value(ux.adb('shell','settings','get','system','notification_sound'))
+    if not policy['ready'] or default in (None,'null'):
+        raise RuntimeError('Actual initial normal guest audio route/default not verified')
+    print('[AUDIO] initial real delivery guest route:',policy,flush=True)
     seen=set()
     # Existing real low-priority route: category is materialized before
     # baseline and subsequently serves as a real quiet/negative control.
@@ -26,7 +42,9 @@ def audio_diagnostic(ux,wait_until):
 
     def guard(prefs):
         if (ux.preferences()!=prefs or not ux.granted() or ux.zen()!='0'
-                or not (ux.focused_component() or '').startswith(APP+'/')):
+                or not (ux.focused_component() or '').startswith(APP+'/')
+                or guest_policy(ux.adb('shell','dumpsys','audio'))!=policy
+                or default_setting_value(ux.adb('shell','settings','get','system','notification_sound'))!=default):
             raise RuntimeError('Audio capture app/OS prerequisites changed')
 
     def delivery(kind,priority,prefs):
@@ -53,7 +71,9 @@ def audio_diagnostic(ux,wait_until):
         guard(prefs)
         time.sleep(6)
         guard(prefs)
-        return output.capture(lambda:delivery(kind,priority,prefs),label,silent=silent)
+        result=capture_delivery(ux,output,lambda:delivery(kind,priority,prefs),label,silent=silent)
+        guard(prefs)
+        return result
 
     def ordinary(prefs):
         groups['ordinary']=tuple(capture(f'ordinary-{i}',3,3,prefs) for i in (1,2))

@@ -283,6 +283,37 @@ def require_stock_media(device):
     if after is None or after<2:raise RuntimeError('Stock notification catalog still lacks positive readiness after one reboot')
 
 
+def delivery_preflight(serial):
+    """Prove readiness before the predecessor is installed; no preview or app sound."""
+    def clean_guest(device):
+        props = {'ro.kernel.qemu':'1','ro.build.version.sdk':'33','ro.product.cpu.abi':'x86_64',
+                 'ro.build.type':'userdebug','ro.build.id':'TE1A.220922.034',
+                 'ro.build.version.incremental':'10940250'}
+        if (any(device.shell('getprop',key).strip()!=value for key,value in props.items())
+                or not any(device.shell('getprop',key).strip()=='en-US'
+                           for key in ('persist.sys.locale','ro.product.locale'))):
+            raise RuntimeError('Exact disposable delivery guest identity not observed')
+        for package in ('io.github.abr797.pulse','com.zulipmobile'):
+            if device.shell('pm','list','packages',package).strip():
+                raise RuntimeError('Delivery audio preflight requires no installed app')
+    device=NativePreviewDevice(serial)
+    clean_guest(device)
+    require_stock_media(device)
+    device=NativePreviewDevice(serial)
+    clean_guest(device)
+    output=PulseOutput()
+    inspect_launch(output)
+    exact=[row for row in pulse_list('clients') if
+           emulator_process(row.get('properties',{}).get('application.process.id'),output.emulator_pid)]
+    note('actual emulator PA client count before delivery',len(exact))
+    policy=guest_policy(device.audio());note('guest notification route',policy)
+    default=default_setting_value(device.shell('settings','get','system','notification_sound'))
+    if len(exact)!=1 or not policy['ready'] or default in (None,'null'):
+        raise RuntimeError('Real delivery requires initialized audio client, ready route and stock default')
+    note('actual stock default observed','non-null opaque (value not logged)')
+    note('delivery audio readiness PASS','no preview, app playback NOT RUN')
+
+
 def diagnose(serial):
     device=NativePreviewDevice(serial)
     require_stock_media(device)
@@ -344,9 +375,11 @@ def diagnose(serial):
 
 
 if __name__=='__main__':
-    if len(sys.argv)!=2 or not re.fullmatch(r'emulator-5560',sys.argv[1]):
+    if len(sys.argv) not in (2,3) or not re.fullmatch(r'emulator-5560',sys.argv[1]) or (len(sys.argv)==3 and sys.argv[2]!='--delivery-preflight'):
         raise SystemExit('Exact disposable emulator serial required')
-    try:diagnose(sys.argv[1])
+    try:
+        if len(sys.argv)==3:delivery_preflight(sys.argv[1])
+        else:diagnose(sys.argv[1])
     except (RuntimeError,subprocess.SubprocessError,ET.ParseError,OSError) as exc:
         # No raw process environment, dumpsys, XML, command stderr, or settings URI.
         note('FAIL',str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)

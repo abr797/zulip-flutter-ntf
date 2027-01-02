@@ -119,3 +119,76 @@ class EvidenceModels(unittest.TestCase):
             with self.assertRaises(RuntimeError):require_stock_media(device)
         device.adb.assert_called_once_with('reboot')
         ready.assert_called_once_with(device,45)
+
+class RealDeliveryPreflightModels(unittest.TestCase):
+    def test_requires_exact_guest_and_rechecks_after_catalog(self):
+        from unittest.mock import Mock, patch
+        from audio_backend_probe import delivery_preflight
+        device=Mock()
+        props={'ro.kernel.qemu':'1','ro.build.version.sdk':'33','ro.product.cpu.abi':'x86_64',
+               'ro.build.type':'userdebug','ro.build.id':'TE1A.220922.034',
+               'ro.build.version.incremental':'10940250','persist.sys.locale':'en-US'}
+        device.shell.side_effect=lambda *a,**kw: props.get(a[1],'') if a[0]=='getprop' else ''
+        device.audio.return_value=POLICY
+        for clients,policy,default,ok in ((1,POLICY,'content://media/internal/audio/media/9',True),
+                                          (0,POLICY,'content://media/internal/audio/media/9',False),
+                                          (1,POLICY.replace('NORMAL','SILENT'),'content://media/internal/audio/media/9',False),
+                                          (1,POLICY,'null',False)):
+            device.audio.return_value=policy
+            def shell(*a,**kw):
+                if a[0]=='getprop':return props.get(a[1],'')
+                if a[0]=='settings':return default
+                return ''
+            device.shell.side_effect=shell
+            output=Mock()
+            rows=[{'properties':{'application.process.id':'123'}}]*clients
+            with patch('audio_backend_probe.NativePreviewDevice',return_value=device), \
+                 patch('audio_backend_probe.require_stock_media') as catalog, \
+                 patch('audio_backend_probe.PulseOutput',return_value=output), \
+                 patch('audio_backend_probe.inspect_launch') as launch, \
+                 patch('audio_backend_probe.pulse_list',return_value=rows), \
+                 patch('audio_backend_probe.emulator_process',return_value=True), \
+                 patch('audio_backend_probe.note'):
+                if ok:
+                    delivery_preflight('emulator-5560')
+                    catalog.assert_called_once_with(device)
+                    launch.assert_called_once_with(output)
+                else:
+                    with self.assertRaises(RuntimeError):delivery_preflight('emulator-5560')
+        props['ro.build.version.incremental']='other'
+        with patch('audio_backend_probe.NativePreviewDevice',return_value=device), \
+             patch('audio_backend_probe.require_stock_media') as catalog:
+            with self.assertRaises(RuntimeError):delivery_preflight('emulator-5560')
+            catalog.assert_not_called()
+
+    def test_never_runs_catalog_reboot_on_installed_app(self):
+        from unittest.mock import Mock, patch
+        from audio_backend_probe import delivery_preflight
+        device=Mock()
+        props={'ro.kernel.qemu':'1','ro.build.version.sdk':'33','ro.product.cpu.abi':'x86_64',
+               'ro.build.type':'userdebug','ro.build.id':'TE1A.220922.034',
+               'ro.build.version.incremental':'10940250','persist.sys.locale':'en-US'}
+        device.shell.side_effect=lambda *a,**kw: props.get(a[1],'') if a[0]=='getprop' else 'package:io.github.abr797.pulse'
+        with patch('audio_backend_probe.NativePreviewDevice',return_value=device), \
+             patch('audio_backend_probe.require_stock_media') as catalog:
+            with self.assertRaises(RuntimeError):delivery_preflight('emulator-5560')
+            catalog.assert_not_called()
+
+    def test_full_capture_publication_counter_cannot_ignore_late_extra_publish(self):
+        from unittest.mock import Mock
+        from predecessor_audio import capture_delivery
+        for after in ({'101':3,'102':6},{'101':3,'102':7},{'101':4,'102':6}):
+            ux=Mock()
+            ux.control.side_effect=[{'publishes':{'101':3,'102':5}},{'publishes':after}]
+            output=Mock()
+            action=Mock()
+            def capture(fn,label,*,silent):
+                fn()
+                return 'waveform'
+            output.capture.side_effect=capture
+            if after=={'101':3,'102':6}:
+                self.assertEqual(capture_delivery(ux,output,action,'tone',silent=False),'waveform')
+            else:
+                with self.assertRaises(RuntimeError):
+                    capture_delivery(ux,output,action,'tone',silent=False)
+            action.assert_called_once_with()

@@ -1,12 +1,130 @@
+diff --git a/qa/managed_smoke.py b/qa/managed_smoke.py
+index ae71da6..ec29ad1 100644
+--- a/qa/managed_smoke.py
++++ b/qa/managed_smoke.py
+@@ -19,5 +19,5 @@ from foreground_probe import probe
+ from sequential_qa import DIAGNOSTICS, INITIAL_CHOOSER_BLOCKED
+ from ux_device import DeviceUx, exact_notice_row, wait_until
+-from predecessor_picker import picker_diagnostic
++from predecessor_audio import audio_diagnostic
+
+ CONTROL = 'http://127.0.0.1:18767'
+@@ -1395,5 +1395,5 @@ def main():
+
+     ux=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state) if args.suite.startswith('ux-') else None
+-    checks={'ux-os-picker-diagnostic':lambda:picker_diagnostic(ux, wait_until),
++    checks={'ux-os-audio-diagnostic':lambda:audio_diagnostic(ux, wait_until),
+             'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
+             'ux-message-actions':lambda:ux.message_actions(),
+diff --git a/qa/native_device.sh b/qa/native_device.sh
+index d20d680..2837f6e 100644
 --- a/qa/native_device.sh
 +++ b/qa/native_device.sh
-@@ -16,4 +16,5 @@
+@@ -2,4 +2,17 @@
+ # Disposable hosted runner only. Runs exact prebuilt APKs, never builds or deploys.
+ set -euo pipefail
++umask 077
++# 40-minute device step. Reserve 1500s for actual case/setup/cleanup and
++# ~200s outside the 2200s body for independent emulator/PA teardown.
++SECONDS=0
++body_budget=2200
++case_reserve=1500
++setup_cmd() {
++  local max="$1" remaining=$((body_budget-case_reserve-SECONDS-5))
++  shift
++  if ((remaining<=0)); then echo 'Audio prerequisite budget exhausted; real delivery NOT RUN' >&2; return 1; fi
++  ((max<=remaining)) || max="$remaining"
++  timeout -k 3s "$max" "$@"
++}
+ run="$1"
+ qa="$2"
+@@ -16,4 +29,18 @@ export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
  mode="${6:?explicit temporary os-diagnostic required}"
  [[ "$mode" == os-diagnostic ]]
 +[[ "${QEMU_AUDIO_DRV:-}" == pa && "${PULSE_SINK:-}" == ntf_qa_audio && -n "${QA_AUDIO_ROOT:-}" ]]
++[[ "${CI:-}" == true && "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/qa/ntf-ux05-20261230 ]]
++[[ "${DISPLAY:-}" =~ ^:[0-9]+(\.[0-9]+)?$ && -f "${XAUTHORITY:-}" && -O "$XAUTHORITY" ]]
++[[ -S "$QA_AUDIO_ROOT/native" && "$PULSE_SERVER" == "unix:$QA_AUDIO_ROOT/native" ]]
++export QEMU_PA_SERVER="$PULSE_SERVER" QEMU_PA_SINK="$PULSE_SINK"
++# Exact measured #25 audio-capable launcher/QEMU binaries; never the headless stub.
++launcher="$ANDROID_HOME/emulator/emulator"
++headful="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
++version="$("$launcher" -version 2>&1)"
++grep -Fq 'Android emulator version 37.3.10.0 (build_id 16970787)' <<< "$version"
++printf '%s  %s\n' 5c48296df39c35bad694a361312e3c9915e47d4061eed475b061c98625599173 "$launcher" | sha256sum -c -
++printf '%s  %s\n' 3c64d59c1a29010336d777d7f9354ac5a0cae151e4dbd2278ef3173538b1c5b3 "$headful" | sha256sum -c -
++needed="$(readelf -d "$headful")"
++grep -Fq 'Shared library: [libpulse.so.0]' <<< "$needed"
  port=5560
  serial="emulator-$port"
-@@ -80,10 +81,11 @@
+@@ -31,6 +58,6 @@ mkdir -p "$certdir" "$ANDROID_AVD_HOME"
+ if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+ test -r /dev/kvm && test -w /dev/kvm
+-adb devices -l
+-[[ -z "$(adb devices | awk -v s="$serial" '$1==s {print}')" ]]
++devices="$(timeout 10 adb devices)"
++[[ "${devices//$'\r'/}" == "List of devices attached" ]]
+ emu_pid=''
+ fixture="$run/zulip/test/qa_managed_fixture_export_test.dart"
+@@ -40,8 +67,8 @@ cleanup() {
+   if [[ -f "$fixture" ]] && cmp -s "$fixture" "$qa/managed_fixture_export_test.dart"; then rm -- "$fixture"; fi
+   if [[ -n "$emu_pid" ]]; then
+-    adb -s "$serial" reverse --remove tcp:18766 >/dev/null 2>&1 || true
+-    adb -s "$serial" reverse --remove tcp:18768 >/dev/null 2>&1 || true
+-    adb -s "$serial" reverse --remove tcp:18765 >/dev/null 2>&1 || true
+-    timeout 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
++    timeout -k 2s 5 adb -s "$serial" reverse --remove tcp:18766 >/dev/null 2>&1 || true
++    timeout -k 2s 5 adb -s "$serial" reverse --remove tcp:18768 >/dev/null 2>&1 || true
++    timeout -k 2s 5 adb -s "$serial" reverse --remove tcp:18765 >/dev/null 2>&1 || true
++    timeout -k 2s 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
+     kill "$emu_pid" 2>/dev/null || true
+     for _ in $(seq 1 10); do
+@@ -49,13 +76,15 @@ cleanup() {
+       sleep 1
+     done
+-    if kill -0 "$emu_pid" 2>/dev/null; then kill -KILL "$emu_pid" 2>/dev/null || true; fi
+-    wait "$emu_pid" 2>/dev/null || true
++    if kill -0 "$emu_pid" 2>/dev/null; then kill -KILL "$emu_pid" 2>/dev/null || true; status=1; fi
++    for _ in $(seq 1 3); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 1; done
++    if kill -0 "$emu_pid" 2>/dev/null; then status=1
++    else wait "$emu_pid" 2>/dev/null || true; fi
+     gone=false
+-    for _ in $(seq 1 45); do
+-      if ! devices="$(timeout 5 adb devices)"; then break; fi
++    for _ in $(seq 1 15); do
++      if ! devices="$(timeout -k 2s 3 adb devices)"; then break; fi
+       if ! awk -v s="$serial" '$1==s {found=1} END {exit !found}' <<< "$devices"; then gone=true; break; fi
+       sleep 1
+     done
+-    if [[ "$gone" != true ]]; then
++    if [[ "$gone" != true ]] || kill -0 "$emu_pid" 2>/dev/null; then
+       echo "Disposable emulator serial disappearance not confirmed" >&2
+       status=1
+@@ -63,6 +92,8 @@ cleanup() {
+   fi
+   if [[ -n "${avd:-}" ]]; then
+-    avdmanager delete avd --name "$avd" >/dev/null || status=1
++    timeout -k 3s 30 avdmanager delete avd --name "$avd" >/dev/null || status=1
++    [[ ! -e "$ANDROID_AVD_HOME/$avd.avd" ]] || status=1
+   fi
++  printf '%s  %s\n' d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d "$apk" | sha256sum -c - || status=1
+   echo "Native QA API $api $mode exit=$status"
+   exit "$status"
+@@ -70,20 +101,21 @@ cleanup() {
+ trap cleanup EXIT
+ trap 'exit 3' TERM INT
+-adbq() { adb -s "$serial" "$@"; }
++adbq() { setup_cmd 90 adb -s "$serial" "$@"; }
+ boot() {
+-  timeout 240 adb -s "$serial" wait-for-device
+-  timeout 240 bash -c 'until [[ "$(adb -s "$1" shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done' _ "$serial"
++  setup_cmd 120 adb -s "$serial" wait-for-device
++  setup_cmd 180 bash -c 'until [[ "$(timeout -k 2s 5 adb -s "$1" shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done' _ "$serial"
+ }
+
+ avd="ntf-native-$api-$mode"
+-echo no | avdmanager create avd --name "$avd" --package "system-images;android-$api;default;x86_64" --device pixel_2
++echo no | setup_cmd 90 avdmanager create avd --name "$avd" --package "system-images;android-$api;default;x86_64" --device pixel_2
  config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
  test -f "$config"
 -sed -i '/^hw.keyboard=/d' "$config"
@@ -16,45 +134,77 @@
  args=()
  if [[ "$api" == 33 ]]; then args+=(-writable-system); fi
 -emulator -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
-+emulator -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
++"$launcher" -avd "$avd" -port "$port" -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
  emu_pid=$!
 +export QA_AUDIO_EMULATOR_PID="$emu_pid"
  boot
  adbq shell getprop ro.build.version.sdk
-@@ -145,3 +147,3 @@
+@@ -95,8 +127,8 @@ if [[ "$api" == 33 ]]; then
+   hash="$(openssl x509 -subject_hash_old -noout -in "$certdir/ca.pem")"
+   [[ "$hash" =~ ^[0-9a-f]{8}$ ]]
+-  bash "$qa/ensure_adb_root.sh" "$serial"; boot
++  setup_cmd 120 bash "$qa/ensure_adb_root.sh" "$serial"; boot
+   adbq disable-verity
+   adbq reboot; boot
+-  bash "$qa/ensure_adb_root.sh" "$serial"; boot
++  setup_cmd 120 bash "$qa/ensure_adb_root.sh" "$serial"; boot
+   adbq remount
+   target="/system/etc/security/cacerts/$hash.0"
+@@ -110,5 +142,15 @@ if [[ "$api" == 33 ]]; then
+   [[ "$(adbq shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+   [[ "$(adbq shell getprop ro.build.version.sdk | tr -d '\r')" == 33 ]]
+-  bash "$qa/ensure_adb_root.sh" "$serial"; boot
++  setup_cmd 120 bash "$qa/ensure_adb_root.sh" "$serial"; boot
++  adbq shell test -r "$target"
++  # #25 proved catalog readiness and real mapped PA. Reuse read-only probe
++  # after the synthetic CA setup's final boot, before app install or delivery.
++  adbq shell svc power stayon true
++  adbq shell input keyevent KEYCODE_WAKEUP
++  adbq shell wm dismiss-keyguard
++  setup_cmd 300 python3 "$qa/audio_backend_probe.py" "$serial" --delivery-preflight
++  # A measured catalog recovery may have rebooted; re-establish existing root
++  # and verified synthetic TLS before creating any reverse mappings.
++  setup_cmd 120 bash "$qa/ensure_adb_root.sh" "$serial"; boot
+   adbq shell test -r "$target"
+   adbq reverse tcp:18766 tcp:18766
+@@ -145,3 +187,3 @@ test -z "$(git -C "$run/zulip" status --porcelain --untracked-files=all)"
  adbq reverse tcp:18765 tcp:18765
  adbq reverse tcp:18768 tcp:18768
 -python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((2200-SECONDS))" --suites ux-os-picker-diagnostic
-+python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((2200-SECONDS))" --suites ux-os-audio-diagnostic
---- a/qa/managed_smoke.py
-+++ b/qa/managed_smoke.py
-@@ -19,5 +19,5 @@
- from sequential_qa import DIAGNOSTICS, INITIAL_CHOOSER_BLOCKED
- from ux_device import DeviceUx, exact_notice_row, wait_until
--from predecessor_picker import picker_diagnostic
-+from predecessor_audio import audio_diagnostic
-
- CONTROL = 'http://127.0.0.1:18767'
-@@ -1395,5 +1395,5 @@
-
-     ux=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state) if args.suite.startswith('ux-') else None
--    checks={'ux-os-picker-diagnostic':lambda:picker_diagnostic(ux, wait_until),
-+    checks={'ux-os-audio-diagnostic':lambda:audio_diagnostic(ux, wait_until),
-             'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
-             'ux-message-actions':lambda:ux.message_actions(),
++python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((body_budget-SECONDS))" --suites ux-os-audio-diagnostic
+diff --git a/qa/sequential_qa.py b/qa/sequential_qa.py
+index d0f21ab..a3a070c 100644
 --- a/qa/sequential_qa.py
 +++ b/qa/sequential_qa.py
-@@ -17,5 +17,5 @@
+@@ -17,5 +17,5 @@ SUITES = ('positive-channel', 'dedup', 'negative-absent', 'cold-process',
            'negative-malformed', 'negative-deleted', 'negative-inaccessible')
  UX_SUITES = ('ux-notifications','ux-navigation','ux-dm-pins','ux-message-actions')
 -DIAGNOSTICS = ('ux-os-picker-diagnostic',)
 +DIAGNOSTICS = ('ux-os-audio-diagnostic',)
  ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
                'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
-@@ -213,5 +213,5 @@
+@@ -113,4 +113,10 @@ def run_suites(suites, setup, execute, cleanup, can_start=lambda name:True, requ
+
+
++def can_start_case(name, remaining, interrupted):
++    # The diagnostic child gets 1200s; retain 300s for setup and cleanup.
++    reserve=1500 if name in UX_SUITES or name in DIAGNOSTICS or name=='ux-notifications-category' else 900
++    return not interrupted and remaining>=reserve
++
++
+ def main():
+     parser=argparse.ArgumentParser(description=__doc__)
+@@ -213,5 +219,5 @@ def main():
          result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
                                 str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
 -                              timeout=1200 if name in UX_SUITES or name=='ux-notifications-category' else 600)
 +                              timeout=1200 if name in UX_SUITES or name in DIAGNOSTICS or name=='ux-notifications-category' else 600)
          if result.returncode==0: installed_digest(expected)
          return result.returncode
+@@ -251,5 +257,5 @@ def main():
+     def can_start(name):
+         # Leave time for the maximum per-suite run, ADB setup, checks and cleanup.
+-        if interrupted or deadline-time.monotonic()<(1500 if name in UX_SUITES or name=='ux-notifications-category' else 900):
++        if not can_start_case(name,deadline-time.monotonic(),interrupted):
+             print('QA remaining scope not run: controlled device budget/interruption',flush=True)
+             return False
