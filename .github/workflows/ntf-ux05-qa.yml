@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 predecessor native-rate waveform diagnosis (original verdict unchanged)
+name: pulse NTF-UX-05 alternate audio-output capability probe only
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -12,212 +12,91 @@ jobs:
   qa:
     if: github.repository == 'abr797/zulip-flutter-ntf' && github.ref == 'refs/heads/qa/ntf-ux05-20261230'
     runs-on: ubuntu-24.04
-    timeout-minutes: 165
+    timeout-minutes: 10
     env:
       QA_EXPECTED_MAIN: 09ab2a6356d0cef5d48240e3a3634e6a2439d522
-      QA_EXPECTED_TREE: 5f1e8a1081077539741e1603c66b27fc77743f4b
-      QA_SCOPE_READY: 'true' # Owner-admitted bounded predecessor audio observation; no build/signing/release.
-      CI: 'true'
-      FLUTTER_SUPPRESS_ANALYTICS: 'true'
-      DART_SUPPRESS_ANALYTICS: 'true'
     steps:
-      - name: Exact accepted source and reviewed QA harness
+      - name: Exact QA and live main admission
         shell: bash
-        timeout-minutes: 15
+        timeout-minutes: 3
         run: |
-          set -euxo pipefail
-          test "$QA_SCOPE_READY" = true || { echo "NTF-UX-05 diagnostic scope not admitted"; exit 1; }
-          git --version
-          python3 --version
-          df -h
+          set -euo pipefail
           git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
           git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 "$GITHUB_SHA"
-          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor e7b7ebfd678961d4538a9d7d108ae8a588f2f520 "$GITHUB_SHA"
-          git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor ba20c01e3e3cd8002b7d3f4d5de9d845f598c07e "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = ef1467bcd191ac9c7b2ffd2c0ca3a3185a2fa517
-          git -C "$RUNNER_TEMP/ntf" diff --check d4b40ec06192fd66f1cbe6482c066201e8b33a0f HEAD
-          git -C "$RUNNER_TEMP/ntf" diff --check ef1467bcd191ac9c7b2ffd2c0ca3a3185a2fa517 HEAD
-          # Current origin/main KISS REVIEW COMPLETE and admission, not only historical source.
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 728190baeb6a873832a8a8206ab0b3e04133038b
+          git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
           bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-          # Current host mandatory matrix stays fail-closed; audio is only a capability diagnostic.
-          cd "$RUNNER_TEMP/ntf/qa"
-          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py personal_sound_recovery.py personal_sound_lifetime.py personal_sound_cap.py personal_sound_settings_failure.py personal_sound_access.py personal_sound_access_fixture.py managed_preflight.py managed_server.py ux_device.py personal_sound_missing.py missing_category_probe.py native_instrumentation.py prepare_pulse_candidate.py emulator_audio.py predecessor_audio.py audio_backend_probe.py waveform_diagnostic.py native_waveform_diagnostic.py
-          python3 -m unittest -v test_native_waveform_diagnostic test_waveform_diagnostic test_audio_backend_probe test_emulator_audio test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device test_personal_recovery test_personal_lifetime test_managed_selector test_personal_cap test_personal_settings_failure test_personal_access test_personal_missing
-          bash -n sign_pulse_candidate.sh
-          bash -n predecessor_audio_device.sh
-          cd "$RUNNER_TEMP/ntf"
-          # Reuse the exact successful predecessor-only runner from #39/#11.
-          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/predecessor-harness" 6b5770852eb9512991b1f10e47808e094f4c90b1
-          test "$(git -C "$RUNNER_TEMP/predecessor-harness" rev-parse HEAD)" = 6b5770852eb9512991b1f10e47808e094f4c90b1
-          git -C "$RUNNER_TEMP/predecessor-harness" apply --check "$RUNNER_TEMP/ntf/qa/predecessor_picker.patch"
-          git -C "$RUNNER_TEMP/predecessor-harness" apply "$RUNNER_TEMP/ntf/qa/predecessor_picker.patch"
-          git -C "$RUNNER_TEMP/predecessor-harness" apply --check "$RUNNER_TEMP/ntf/qa/predecessor_audio.patch"
-          git -C "$RUNNER_TEMP/predecessor-harness" apply "$RUNNER_TEMP/ntf/qa/predecessor_audio.patch"
-          for file in predecessor_picker.py test_predecessor_picker.py personal_sound_routing.py personal_sound_evidence.py personal_sound_fixture.py native_tone_picker.py emulator_audio.py predecessor_audio.py audio_backend_probe.py waveform_diagnostic.py native_waveform_diagnostic.py; do
-            test ! -e "$RUNNER_TEMP/predecessor-harness/qa/$file"
-            cp "$RUNNER_TEMP/ntf/qa/$file" "$RUNNER_TEMP/predecessor-harness/qa/$file"
-          done
-          python3 "$RUNNER_TEMP/predecessor-harness/qa/test_predecessor_picker.py" -v
-          python3 -m py_compile "$RUNNER_TEMP/predecessor-harness/qa/"{predecessor_picker,managed_smoke,sequential_qa,emulator_audio,predecessor_audio,audio_backend_probe,waveform_diagnostic,native_waveform_diagnostic}.py
-          # Model the actual applied predecessor dispatch/budget boundary, not device execution.
-          PYTHONPATH="$RUNNER_TEMP/predecessor-harness/qa" python3 - <<'PY_BUDGET'
-          import contextlib,io
-          from sequential_qa import DIAGNOSTICS, can_start_case, run_suites
-          case, = DIAGNOSTICS
-          assert can_start_case(case,1500,False)
-          assert not can_start_case(case,1499,False)
-          assert not can_start_case(case,1500,True)
-          def forbidden(*args): raise AssertionError('Insufficient budget started a device case')
-          with contextlib.redirect_stdout(io.StringIO()):
-              result=run_suites(DIAGNOSTICS,forbidden,forbidden,forbidden,
-                                lambda name:can_start_case(name,1499,False))
-          assert result=={case:'NOT RUN'}
-          print('Predecessor diagnostic budget host boundary PASS (no device)')
-          PY_BUDGET
-          bash -n "$RUNNER_TEMP/predecessor-harness/qa/native_device.sh"
-          git -C "$RUNNER_TEMP/predecessor-harness" diff --check
-          git -C "$RUNNER_TEMP/ntf" worktree add --detach "$RUNNER_TEMP/main-exact" "$QA_EXPECTED_MAIN"
-          cd "$RUNNER_TEMP/main-exact"
-          test "$(git rev-parse HEAD)" = "$QA_EXPECTED_MAIN"
-          python3 scripts/roadmap_gate.py --kiss-cycle
-          python3 -c 'import json,os; d=json.load(open("delta/manifest.json")); assert d["tree"] == os.environ["QA_EXPECTED_TREE"]'
-          git init "$RUNNER_TEMP/upstream"
-          git -C "$RUNNER_TEMP/upstream" remote add origin https://github.com/zulip/zulip-flutter.git
-          git -C "$RUNNER_TEMP/upstream" fetch --no-tags --depth=1 origin 92ebd6d86b27aaea8e7d1227c3c1f3a2082941c1
-          git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD^{tree})" = 19fe80ac5611bce5d62cf4cf499c81128d1a0e3a
-          python3 scripts/fork.py verify --source "$RUNNER_TEMP/upstream"
-      - name: Provision exact locked SDKs
-        id: setup
-        shell: bash
-        timeout-minutes: 30
-        run: |
-          set -euxo pipefail
-          test -d "$JAVA_HOME_17_X64"
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          "$JAVA_HOME/bin/java" -version
-          git clone --filter=blob:none --single-branch -b main https://github.com/flutter/flutter "$RUNNER_TEMP/flutter"
-          git -C "$RUNNER_TEMP/flutter" fetch --filter=blob:none --tags origin
-          git -C "$RUNNER_TEMP/flutter" update-ref refs/remotes/origin/master refs/remotes/origin/main
-          git -C "$RUNNER_TEMP/flutter" checkout --detach a29b620b741a1f1a5a0e371c87a59d06f4984865
-          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = a29b620b741a1f1a5a0e371c87a59d06f4984865
-          # Bootstrap the Flutter tool once before the runner parses --version --machine.
-          # SDK tool snapshot/cache are ignored; app pub cache remains isolated by the runner.
-          mkdir -p "$RUNNER_TEMP/flutter-bootstrap-home"
-          export HOME="$RUNNER_TEMP/flutter-bootstrap-home"
-          export PUB_CACHE="$HOME/pub-cache"
-          export XDG_CONFIG_HOME="$HOME/.config"
-          "$RUNNER_TEMP/flutter/bin/flutter" --version
-          "$RUNNER_TEMP/flutter/bin/flutter" --version --machine > "$RUNNER_TEMP/flutter-version.json"
-          python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["frameworkRevision"]=="a29b620b741a1f1a5a0e371c87a59d06f4984865"; print(v)' "$RUNNER_TEMP/flutter-version.json"
-          test -z "$(git -C "$RUNNER_TEMP/flutter" status --porcelain --untracked-files=all)"
-          # GitHub's image may not put the installed command-line tools on PATH.
-          sdkbin="$ANDROID_HOME/cmdline-tools/latest/bin"
-          if ! test -x "$sdkbin/sdkmanager"; then
-            sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
-            test -n "$sdkmanager_path"
-            sdkbin="$(dirname "$sdkmanager_path")"
-          fi
-          test -x "$sdkbin/sdkmanager" && test -x "$sdkbin/avdmanager"
-          echo "$sdkbin" >> "$GITHUB_PATH"
-          export PATH="$sdkbin:$PATH"
-          # The Owner previously authorized Android SDK licences. Runner is disposable.
-          set +o pipefail
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
-          set -o pipefail
-          sdkmanager --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'emulator' 'system-images;android-33;default;x86_64'
-          grep -Ex 'Pkg.Revision[[:space:]]*=[[:space:]]*2(\.0+)*[[:space:]]*' "$ANDROID_HOME/system-images/android-33/default/x86_64/source.properties"
-          grep -Eq '^AndroidVersion.ApiLevel[[:space:]]*=[[:space:]]*36[[:space:]]*$' "$ANDROID_HOME/platforms/android-36/source.properties"
-          mkdir "$RUNNER_TEMP/qa-fault-classes"
-          "$JAVA_HOME/bin/javac" -source 8 -target 8 -classpath "$ANDROID_HOME/platforms/android-36/android.jar" -d "$RUNNER_TEMP/qa-fault-classes" "$RUNNER_TEMP/ntf/qa/missing-category-probe/CategoryFault.java"
-          test -f "$RUNNER_TEMP/qa-fault-classes/io/github/abr797/pulse/qa/missing/CategoryFault.class"
-          df -h
-      - name: Provision isolated headful audio dependencies before device budget
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          if ! command -v pulseaudio >/dev/null || ! command -v pactl >/dev/null || ! command -v parec >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
-          fi
-          if ! command -v xvfb-run >/dev/null || ! command -v Xvfb >/dev/null || ! command -v xauth >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends xvfb xauth
-          fi
-          pulseaudio --version
-          pactl --version
-          "$ANDROID_HOME/emulator/emulator" -version
-      - name: Exact bridge test checkout and isolated dependency environment
-        id: bridge
-        shell: bash
-        timeout-minutes: 15
-        run: |
-          set -euxo pipefail
-          git init "$RUNNER_TEMP/bridge"
-          git -C "$RUNNER_TEMP/bridge" remote add origin https://github.com/abr797/ntfy4zulip.git
-          git -C "$RUNNER_TEMP/bridge" fetch --no-tags --depth=1 origin 25fe40cf515d351ab1a03bdba50843450e91238d
-          git -C "$RUNNER_TEMP/bridge" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = 25fe40cf515d351ab1a03bdba50843450e91238d
-          git -C "$RUNNER_TEMP/bridge" rev-parse HEAD^{tree}
-          test -z "$(git -C "$RUNNER_TEMP/bridge" status --porcelain --untracked-files=all)"
-          python3 -m venv "$RUNNER_TEMP/bridge-venv"
-          "$RUNNER_TEMP/bridge-venv/bin/python" -m pip install "$RUNNER_TEMP/bridge"
-      - name: Exact Flutter fixture export and synthetic wire only (no Android build)
-        id: fixture
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          export QA_EXACT_ROOT="$RUNNER_TEMP/main-exact" QA_UPSTREAM="$RUNNER_TEMP/upstream" QA_FLUTTER_SDK="$RUNNER_TEMP/flutter"
-          export QA_RUN_DIR="$QA_EXACT_ROOT/.workspace/runner-qa" QA_BRIDGE_PYTHON="$RUNNER_TEMP/bridge-venv/bin/python"
-          python3 "$RUNNER_TEMP/predecessor-harness/qa/prepare_pulse_candidate.py"
-      - name: Fetch official tagged upstream APK for actual co-install check
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          run="$RUNNER_TEMP/main-exact/.workspace/runner-qa"
-          test ! -e "$run/official-zulip-v30.0.275.apk"
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 --retry 2             -o "$run/official-zulip-v30.0.275.apk" https://github.com/zulip/zulip-flutter/releases/download/v30.0.275/app-release.apk
-          # Actual signature and package/ABI are verified before emulator install.
-          test -s "$run/official-zulip-v30.0.275.apk"
-          printf '%s  %s\n' 7690bf1bfdb11cb31a7680c23e3bc2fae971ac9606dd149ed0d40ecc49b2b8af "$run/official-zulip-v30.0.275.apk" | sha256sum -c -
-      - name: Fetch and verify published pulse predecessor for OS diagnosis
-        shell: bash
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          run="$RUNNER_TEMP/main-exact/.workspace/runner-qa"
-          old="$run/pulse-v30.0.275-1.apk"
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 --retry 2 -o "$old" https://github.com/abr797/zulip-flutter-ntf/releases/download/pulse-v30.0.275-1/pulse.apk
-          printf '%s  %s\n' d835102a96c12d3d6d04473eca9557c1a28c6ea6b78a589225c9d0943874dc5d "$old" | sha256sum -c -
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$old" > "$run/old-apksigner.txt"
-          grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/old-apksigner.txt"
-          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$run/old-apksigner.txt")" = 1
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$old" > "$run/old-badging.txt"
-          grep -q "^package: name='io.github.abr797.pulse' versionCode='275' versionName='30.0.275'" "$run/old-badging.txt"
-          if grep -q '^application-debuggable' "$run/old-badging.txt"; then exit 1; fi
-          grep -q "^native-code:.*'x86_64'" "$run/old-badging.txt"
-      - name: Recheck actual main admission and source equivalence before device
+      - name: Read-only actual host and pinned emulator alternate PCM capability
         shell: bash
         timeout-minutes: 5
-        run: bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-      - name: API33 actual predecessor 48 kHz waveform diagnostic (no acceptance claim)
-        shell: bash
-        timeout-minutes: 40
         run: |
           set -euo pipefail
-          unset QA_SELECTED_SUITES
-          run="$RUNNER_TEMP/main-exact/.workspace/runner-qa"
-          export QA_AUDIO_PA_TRACE=1
-          umask 077
-          xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp" bash "$RUNNER_TEMP/ntf/qa/predecessor_audio_device.sh" "$RUNNER_TEMP/predecessor-harness/qa/native_device.sh" "$run" "$RUNNER_TEMP/predecessor-harness/qa" "$RUNNER_TEMP/bridge-venv/bin/python" 33 "$RUNNER_TEMP/flutter" os-diagnostic
-      - name: Record diagnostic scope (never product acceptance)
+          # #28 proved variance already in the 48 kHz PA monitor stream.
+          # No emulator, product APK, Flutter, bridge, host audio injection,
+          # kernel package install/modprobe or access to existing PCM devices.
+          kernel="$(uname -r)"
+          [[ "$kernel" =~ ^[0-9A-Za-z._+-]+$ ]]
+          echo "[ALT-AUDIO] actual kernel=$kernel"
+          loaded=false; builtin=false; module=false; modinfo_present=false; modinfo_ok=false
+          [[ ! -d /sys/module/snd_aloop ]] || loaded=true
+          if [[ -r "/lib/modules/$kernel/modules.builtin" ]] &&
+             grep -Eq '(^|/)snd-aloop\.ko$' "/lib/modules/$kernel/modules.builtin"; then builtin=true; fi
+          if command -v modinfo >/dev/null; then
+            modinfo_present=true
+            path=""; vermagic=""
+            if path="$(timeout 5 modinfo -k "$kernel" -n snd-aloop 2>/dev/null)" && vermagic="$(timeout 5 modinfo -k "$kernel" -F vermagic snd-aloop 2>/dev/null)"; then modinfo_ok=true; fi
+            if [[ "$modinfo_ok" == true && "$path" == "(builtin)" ]]; then builtin=true
+            elif [[ "$modinfo_ok" == true ]] && [[ "$path" == /lib/modules/"$kernel"/* || "$path" == /usr/lib/modules/"$kernel"/* ]] &&
+                 [[ -f "$path" && "$vermagic" == "$kernel "* ]]; then module=true; fi
+          fi
+          existing_pcm=0
+          if [[ -d /dev/snd ]]; then
+            existing_pcm="$(find /dev/snd -maxdepth 1 -type c -name 'pcm*' | wc -l)"
+          fi
+          echo "[ALT-AUDIO] sound loopback module loaded=$loaded built_in=$builtin matching_module=$module modinfo_present=$modinfo_present modinfo_ok=$modinfo_ok existing_pcm_nodes=$existing_pcm"
+          # The installed SDK may differ; inspect only exact previously measured
+          # binary bytes. No SDK fetch is warranted if kernel support is absent.
+          headful="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          exact=false; linked=false; imported=false; option=false
+          if [[ -f "$headful" ]] &&
+             [[ "$(sha256sum "$headful" | cut -d' ' -f1)" == 3c64d59c1a29010336d777d7f9354ac5a0cae151e4dbd2278ef3173538b1c5b3 ]]; then
+            exact=true
+            needed="$(readelf -d "$headful")"
+            if grep -Fq 'Shared library: [libasound.so.2]' <<< "$needed"; then linked=true; fi
+            symbols="$(readelf --dyn-syms --wide "$headful")"
+            if grep -Eq 'UND[[:space:]]+snd_pcm_open(@|[[:space:]]|$)' <<< "$symbols"; then imported=true; fi
+            # Fixed token lookup only; no raw binary strings or logs emitted.
+            if grep -aqF 'QEMU_ALSA_DAC_DEV' "$headful"; then option=true; fi
+          fi
+          echo "[ALT-AUDIO] exact_headful=$exact ALSA_direct_link=$linked PCM_open_import=$imported ALSA_DAC_option_token=$option"
+          # Independent userspace sound server/monitor may be a proportionate
+          # alternate capture path if ALSA kernel loopback is unavailable.
+          # Record actual package/tool availability only, never output proof.
+          for pair in pipewire:pipewire pipewire-pulse:pipewire-pulse pw-record:pipewire-bin pw-cli:pipewire-bin; do
+            tool="${pair%:*}"; package="${pair#*:}"; present=false; candidate=false; query_ok=false
+            if command -v "$tool" >/dev/null; then present=true; fi
+            if command -v apt-cache >/dev/null && policy="$(timeout 5 apt-cache policy "$package" 2>/dev/null)"; then
+              query_ok=true
+              if grep -Eq '^[[:space:]]*Candidate: [^ (].*$' <<< "$policy"; then candidate=true; fi
+            fi
+            echo "[ALT-AUDIO] alternate userspace tool=$tool executable_available=$present apt_query_ok=$query_ok apt_candidate=$candidate"
+          done
+          if [[ "$loaded" == true || "$existing_pcm" != 0 ]]; then
+            echo '[ALT-AUDIO] BLOCKED: existing sound state is not an owned isolated loopback; untouched'
+            exit 1
+          fi
+          if [[ "$builtin" != true && "$module" != true ]]; then
+            echo '[ALT-AUDIO] BLOCKED: matching preinstalled ALSA loopback support not established on actual runner'
+            exit 1
+          fi
+          if [[ "$exact" != true || "$linked" != true || "$imported" != true ]]; then
+            echo '[ALT-AUDIO] BLOCKED: exact packaged ALSA backend support not established'
+            exit 1
+          fi
+          echo '[ALT-AUDIO] preliminary kernel/binary capability PASS only; actual isolated loopback launch, identity, PCM repeat/quiet and app audio NOT RUN'
+      - name: Record narrow capability scope
         if: always()
         shell: bash
         run: |
-          echo 'Predecessor v275 API33 real delivery native-rate waveform diagnostic only. Original full-wave correlation verdict unchanged; additional measured comparisons are diagnostic, never a PASS substitute. Candidate physical audio, signed QA, Owner phone audible output and release NOT RUN. No Android product build, signing or artifacts.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Read-only alternate ALSA kernel/binary and userspace audio-tool availability diagnostic, never audio or Stage B acceptance. No device launch, host module changes, product build, APK, key, artifacts or release.' >> "$GITHUB_STEP_SUMMARY"
