@@ -9,10 +9,16 @@ umask 077
 [[ "${DISPLAY:-}" =~ ^:[0-9]+(\.[0-9]+)?$ && -f "${XAUTHORITY:-}" && -O "$XAUTHORITY" ]]
 echo '[BACKEND] isolated authenticated Xvfb display configured'
 qa="$(cd "$(dirname "$0")" && pwd)"
+source "$qa/private_audio_child.sh"
 run="$(mktemp -d "$RUNNER_TEMP/ntf-audio-backend.XXXXXX")"
 export HOME="$run/home" XDG_CONFIG_HOME="$run/home/.config" XDG_CACHE_HOME="$run/home/.cache" XDG_DATA_HOME="$run/home/.local/share"
 export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd" TMPDIR="$HOME/tmp"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+if [[ "${QA_AUDIO_PREVIEW_REPEAT:-}" == 1 ]]; then
+  # The private wrapper owns the outer timeout process group. Keep nested
+  # timeout children in that same group for bounded signal/cleanup fallback.
+  timeout() { command timeout --foreground "$@"; }
+fi
 # Explicit old-QEMU PA options feed its own context construction, not a
 # changed backend, new socket, weakened authentication or host injection.
 export QEMU_PA_SERVER="$PULSE_SERVER" QEMU_PA_SINK="$PULSE_SINK"
@@ -46,30 +52,41 @@ PY
 }
 cleanup() {
   status=$?
+  cleanup_status=0
   trap - EXIT
   if [[ -n "$emu_pid" ]]; then
-    timeout 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
-    kill "$emu_pid" 2>/dev/null || true
+    timeout -k 2s 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
+    if audio_child_active "$emu_pid"; then kill "$emu_pid" 2>/dev/null || true; fi
     for _ in $(seq 1 10); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 1; done
-    if kill -0 "$emu_pid" 2>/dev/null; then kill -KILL "$emu_pid" 2>/dev/null || true; status=1; fi
-    wait "$emu_pid" 2>/dev/null || true
+    if audio_child_active "$emu_pid"; then
+      kill -KILL "$emu_pid" 2>/dev/null || true
+      cleanup_status=1
+      for _ in $(seq 1 5); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 1; done
+    fi
+    if ! kill -0 "$emu_pid" 2>/dev/null; then wait "$emu_pid" 2>/dev/null || true; else cleanup_status=1; fi
     gone=false
     for _ in $(seq 1 15); do
       if ! devices="$(timeout -k 2s 3 adb devices)"; then break; fi
-      if ! awk -v s="$serial" '$1==s {found=1} END {exit !found}' <<< "$devices"; then gone=true; break; fi
+      # Exact canonical empty inventory, not merely a missing serial or error.
+      if [[ "${devices//$'\r'/}" == "List of devices attached" ]]; then gone=true; break; fi
       sleep 1
     done
-    if [[ "$gone" != true ]] || kill -0 "$emu_pid" 2>/dev/null; then status=1; fi
-    echo "[BACKEND] disposable serial absent=$gone"
+    if [[ "$gone" != true ]] || kill -0 "$emu_pid" 2>/dev/null; then cleanup_status=1; fi
+    echo "[BACKEND] disposable serial absent and canonical empty inventory=$gone"
   fi
-  summary "$log" || status=1
+  summary "$log" || cleanup_status=1
   if [[ "$created" == true ]]; then
-    timeout -k 3s 30 avdmanager delete avd --name "$avd" >/dev/null || status=1
-    [[ ! -e "$ANDROID_AVD_HOME/$avd.avd" ]] || status=1
+    timeout -k 3s 30 avdmanager delete avd --name "$avd" >/dev/null || cleanup_status=1
+    [[ ! -e "$ANDROID_AVD_HOME/$avd.avd" ]] || cleanup_status=1
   fi
-  rm -rf -- "$run" || status=1
-  [[ ! -e "$run" ]] || status=1
-  echo "[BACKEND] disposable backend probe exit=$status"
+  rm -rf -- "$run" || cleanup_status=1
+  [[ ! -e "$run" ]] || cleanup_status=1
+  if [[ "${QA_AUDIO_PREVIEW_REPEAT:-}" == 1 && "$cleanup_status" == 0 ]]; then
+    # Private handoff to independent alternative server wrapper, no artifact.
+    printf 'CLEAN\n' > "$QA_AUDIO_ROOT/backend-cleanup" || cleanup_status=1
+  fi
+  echo "[BACKEND] disposable backend probe original_exit=$status cleanup_exit=$cleanup_status"
+  if [[ "$cleanup_status" != 0 ]]; then status=1; fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -141,4 +158,8 @@ adbq shell wm dismiss-keyguard
 # Runtime generated hardware config (not just requested config).
 actual="$ANDROID_AVD_HOME/$avd.avd/hardware-qemu.ini"
 if [[ -f "$actual" ]]; then grep -Ei '^hw\.audio(Input|Output)\s*=' "$actual" || true; fi
-timeout -k 10s 360 python3 "$qa/audio_backend_probe.py" "$serial"
+if [[ "${QA_AUDIO_PREVIEW_REPEAT:-}" == 1 ]]; then
+  timeout -k 10s 720 python3 "$qa/audio_backend_probe.py" "$serial" --preview-repeat
+else
+  timeout -k 10s 360 python3 "$qa/audio_backend_probe.py" "$serial"
+fi

@@ -7,8 +7,8 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-from emulator_audio import PulseOutput, emulator_process, pulse_list
-from native_tone_picker import observe, SYSTEM_COMPONENT
+from emulator_audio import PulseOutput, emulator_process, pulse_list, similarity
+from native_tone_picker import observe, SYSTEM_COMPONENT, PICKERS
 
 SETTINGS = 'com.android.settings'
 ALLOWED_PLAYER = {'com.android.soundpicker', 'com.android.systemui', SETTINGS,
@@ -314,71 +314,138 @@ def delivery_preflight(serial):
     note('delivery audio readiness PASS','no preview, app playback NOT RUN')
 
 
-def diagnose(serial):
+def prepare_preview(serial):
     device=NativePreviewDevice(serial)
     require_stock_media(device)
     device=NativePreviewDevice(serial) # fresh measured display and post-reboot observations
     output=PulseOutput()
     inspect_launch(output)
-    clients=pulse_list('clients')
-    exact=[row for row in clients if emulator_process(row.get('properties',{}).get('application.process.id'),output.emulator_pid)]
+    exact=[row for row in pulse_list('clients') if
+           emulator_process(row.get('properties',{}).get('application.process.id'),output.emulator_pid)]
     note('actual emulator PA client count before preview',len(exact))
-    policy=guest_policy(device.audio());note('guest notification route',policy)
-    if not policy['ready']:raise RuntimeError('Normal non-muted speaker notification route not verified')
-    default=default_setting_value(device.shell('settings','get','system','notification_sound'))
-    if default is None:raise RuntimeError('Readable native notification setting not observed')
+    if len(exact)!=1:raise RuntimeError('Actual emulator audio client not uniquely observed')
+    focus,policy,default=preview_baseline(device)
+    if not focus or focus.split('/',1)[0] in PICKERS or not policy['ready'] or default is None:
+        raise RuntimeError('Initial non-picker focus, normal speaker route and notification setting not verified')
     note('default notification setting kind','unset' if default=='null' else 'non-null opaque (value not logged)')
-    device.open_picker()
-    # Quiet settled picker; no host-generated signal, no app notification.
-    time.sleep(2)
-    initial=observe(device,set())
-    if not initial or initial[0]!=SYSTEM_COMPONENT or initial[1] is None or not initial_silent_choice(initial[2]):
-        raise RuntimeError('Exact native picker-local None and eligible concrete row not observed')
-    output.capture(lambda:None,'settings-quiet',silent=True)
-    before=active_players(device.audio())
-    if before:raise RuntimeError('Guest notification playback was not idle before preview')
-    preview=observe(device,set())
-    if (not preview or preview[0]!=SYSTEM_COMPONENT or preview[1] is None
-            or not initial_silent_choice(preview[2]) or preview[1][0]!=initial[1][0] or preview[3]!=initial[3]
-            or device.bounds(preview[1][2])!=device.bounds(initial[1][2])):
-        raise RuntimeError('Fresh native preview row changed')
-    target=preview[1][0]; observed=set(); errors=[]
-    def action():
-        if device.focused_component()!=SYSTEM_COMPONENT:raise RuntimeError('Picker focus changed before preview')
-        device.tap(preview[1][2])
-        deadline=time.monotonic()+3
-        while time.monotonic()<deadline:
-            for track in active_players(device.audio())-before:
-                if device.process_names().get(track[3]) in ALLOWED_PLAYER:observed.add(track)
-            if observed:break
-            time.sleep(.1)
+    return device,output,(focus,policy,default)
+
+
+def preview_baseline(device):
+    return (device.focused_component(),guest_policy(device.audio()),
+            default_setting_value(device.shell('settings','get','system','notification_sound')))
+
+
+def native_preview_once(device,output,baseline,excluded,expected):
+    focus,policy,default=baseline
+    if preview_baseline(device)!=baseline or active_players(device.audio()):
+        raise RuntimeError('Frozen native preview baseline changed or playback not idle')
+    note('guest notification route',policy)
+    errors=[]; observed=set(); wave=None
     try:
-        try:output.capture(action,'settings-preview')
+        device.open_picker()
+        # Quiet settled picker; no host-generated signal, no app notification.
+        time.sleep(2)
+        initial=observe(device,excluded)
+        if (not initial or initial[0]!=SYSTEM_COMPONENT or initial[1] is None
+                or not initial_silent_choice(initial[2])
+                or (expected is not None and initial[1][0]!=expected)):
+            raise RuntimeError('Exact native picker-local None and expected concrete row not observed')
+        output.capture(lambda:None,'settings-quiet',silent=True)
+        before=active_players(device.audio())
+        if before:raise RuntimeError('Guest notification playback was not idle before preview')
+        preview=observe(device,excluded)
+        if (not preview or preview[0]!=SYSTEM_COMPONENT or preview[1] is None
+                or not initial_silent_choice(preview[2]) or preview[1][0]!=initial[1][0] or preview[3]!=initial[3]
+                or device.bounds(preview[1][2])!=device.bounds(initial[1][2])):
+            raise RuntimeError('Fresh native preview row changed')
+        target=preview[1][0]
+        def action():
+            if device.focused_component()!=SYSTEM_COMPONENT:raise RuntimeError('Picker focus changed before preview')
+            device.tap(preview[1][2])
+            deadline=time.monotonic()+3
+            while time.monotonic()<deadline:
+                for track in active_players(device.audio())-before:
+                    if device.process_names().get(track[3]) in ALLOWED_PLAYER:observed.add(track)
+                if observed:break
+                time.sleep(.1)
+        try:wave=output.capture(action,'settings-preview')
         except RuntimeError as err:errors.append(str(err))
-        selected=observe(device,set())
+        selected=observe(device,excluded)
         checked=bool(selected and selected[0]==SYSTEM_COMPONENT and selected[3]==preview[3]
-                     and [x[0] for x in selected[2] if x[1]=='true']==[target])
+                     and [x[0] for x in selected[2] if x[1]=='true']==[target]
+                     and sum(x[0]==target for x in selected[2])==1)
         note('native preview checked',checked)
         note('fresh started notification tracks',sorted(observed))
         post_policy=guest_policy(device.audio());note('post-preview guest route',post_policy)
         if post_policy!=policy or not post_policy['ready']:errors.append('Guest notification output route changed during preview')
         if not checked:errors.append('Native preview selection not verified')
         if not observed:errors.append('Fresh native guest notification playback track not observed')
+    except RuntimeError as err:errors.append(str(err))
     finally:
         # Do not commit the changed Settings selection. Verify native setting unchanged.
-        if device.focused_component()==SYSTEM_COMPONENT:device.shell('input','keyevent','KEYCODE_BACK')
-        unchanged=default_setting_value(device.shell('settings','get','system','notification_sound'))==default
-        note('default notification setting unchanged',unchanged)
-        if not unchanged:errors.append('Default notification setting changed')
+        if device.focused_component()==SYSTEM_COMPONENT:
+            device.shell('input','keyevent','KEYCODE_BACK')
+        else:errors.append('Exact picker focus lost before explicit cancellation')
+        restored=False
+        for _ in range(12):
+            if device.focused_component()==focus and not active_players(device.audio()):
+                restored=True
+                break
+            time.sleep(.5)
+        note('native picker cancellation and idle original focus verified',restored)
+        if not restored:errors.append('Picker cancellation/original idle focus not observed')
+        unchanged=preview_baseline(device)==baseline
+        note('frozen native preview baseline unchanged',unchanged)
+        if not unchanged:errors.append('Frozen focus, audio route or notification setting changed')
     if errors:raise RuntimeError('; '.join(errors))
+    if wave is None:raise RuntimeError('No verified native preview waveform')
+    return target,wave
+
+
+def diagnose(serial):
+    device,output,baseline=prepare_preview(serial)
+    native_preview_once(device,output,baseline,set(),None)
     note('result','PASS native system ringtone preview -> actual emulator-owned PCM only; app audio NOT RUN')
 
 
+def preview_repeat_metrics(groups):
+    # The same full-burst alignment and unrounded thresholds as the mandatory
+    # delivery verifier, but only two native preview choices. Never app PASS.
+    if set(groups)!={'a','b'} or any(len(v)!=2 or any(w is None for w in v) for v in groups.values()):
+        raise RuntimeError('Expected exactly two captures per distinct native preview choice')
+    within={k:similarity(*v) for k,v in groups.items()}
+    cross=max(similarity(a,b) for a in groups['a'] for b in groups['b'])
+    metrics={k:round(v,3) for k,v in {**within,'a/b':cross}.items()}
+    note('actual preview repeat metrics',metrics)
+    if min(within.values())<.85 or cross>.65:
+        raise RuntimeError('Native previews ambiguous/nonrepeatable: '+str(metrics))
+    return metrics
+
+
+def repeat_preview(serial):
+    device,output,baseline=prepare_preview(serial)
+    note('preview phase','A1')
+    a,one=native_preview_once(device,output,baseline,set(),None)
+    note('preview phase','A2')
+    same_a,two=native_preview_once(device,output,baseline,set(),a)
+    if not a or same_a!=a:raise RuntimeError('First preview choice not repeated')
+    note('preview phase','B1')
+    b,three=native_preview_once(device,output,baseline,{a},None)
+    if not b or b==a:raise RuntimeError('Second preview choice not distinct')
+    note('preview phase','B2')
+    same_b,four=native_preview_once(device,output,baseline,{a},b)
+    if same_b!=b:raise RuntimeError('Second preview choice not repeated')
+    preview_repeat_metrics({'a':(one,two),'b':(three,four)})
+    note('result','PASS two distinct repeated native system previews and four quiet controls only; app audio NOT RUN')
+
+
 if __name__=='__main__':
-    if len(sys.argv) not in (2,3) or not re.fullmatch(r'emulator-5560',sys.argv[1]) or (len(sys.argv)==3 and sys.argv[2]!='--delivery-preflight'):
+    if len(sys.argv) not in (2,3) or not re.fullmatch(r'emulator-5560',sys.argv[1]) or (len(sys.argv)==3 and sys.argv[2] not in ('--delivery-preflight','--preview-repeat')):
         raise SystemExit('Exact disposable emulator serial required')
     try:
-        if len(sys.argv)==3:delivery_preflight(sys.argv[1])
+        if len(sys.argv)==3 and sys.argv[2]=='--delivery-preflight':delivery_preflight(sys.argv[1])
+        elif len(sys.argv)==3:repeat_preview(sys.argv[1])
         else:diagnose(sys.argv[1])
     except (RuntimeError,subprocess.SubprocessError,ET.ParseError,OSError) as exc:
         # No raw process environment, dumpsys, XML, command stderr, or settings URI.

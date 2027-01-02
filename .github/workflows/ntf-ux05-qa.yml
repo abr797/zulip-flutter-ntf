@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 alternate audio-output capability probe only
+name: pulse NTF-UX-05 private PipeWire native preview repeat capability only
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -12,91 +12,70 @@ jobs:
   qa:
     if: github.repository == 'abr797/zulip-flutter-ntf' && github.ref == 'refs/heads/qa/ntf-ux05-20261230'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 55
     env:
       QA_EXPECTED_MAIN: 09ab2a6356d0cef5d48240e3a3634e6a2439d522
+      CI: 'true'
     steps:
-      - name: Exact QA and live main admission
-        shell: bash
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
-          git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 728190baeb6a873832a8a8206ab0b3e04133038b
-          git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
-          bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-      - name: Read-only actual host and pinned emulator alternate PCM capability
+      - name: Exact reviewed QA and fresh actual main KISS/admission
         shell: bash
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          # #28 proved variance already in the 48 kHz PA monitor stream.
-          # No emulator, product APK, Flutter, bridge, host audio injection,
-          # kernel package install/modprobe or access to existing PCM devices.
-          kernel="$(uname -r)"
-          [[ "$kernel" =~ ^[0-9A-Za-z._+-]+$ ]]
-          echo "[ALT-AUDIO] actual kernel=$kernel"
-          loaded=false; builtin=false; module=false; modinfo_present=false; modinfo_ok=false
-          [[ ! -d /sys/module/snd_aloop ]] || loaded=true
-          if [[ -r "/lib/modules/$kernel/modules.builtin" ]] &&
-             grep -Eq '(^|/)snd-aloop\.ko$' "/lib/modules/$kernel/modules.builtin"; then builtin=true; fi
-          if command -v modinfo >/dev/null; then
-            modinfo_present=true
-            path=""; vermagic=""
-            if path="$(timeout 5 modinfo -k "$kernel" -n snd-aloop 2>/dev/null)" && vermagic="$(timeout 5 modinfo -k "$kernel" -F vermagic snd-aloop 2>/dev/null)"; then modinfo_ok=true; fi
-            if [[ "$modinfo_ok" == true && "$path" == "(builtin)" ]]; then builtin=true
-            elif [[ "$modinfo_ok" == true ]] && [[ "$path" == /lib/modules/"$kernel"/* || "$path" == /usr/lib/modules/"$kernel"/* ]] &&
-                 [[ -f "$path" && "$vermagic" == "$kernel "* ]]; then module=true; fi
+          git --version
+          python3 --version
+          git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
+          git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 1a739cee669737da85b632e69baf513a5a9d04e1
+          git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
+          timeout -k 2s 60s bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
+          cd "$RUNNER_TEMP/ntf/qa"
+          python3 -m py_compile audio_backend_probe.py emulator_audio.py native_tone_picker.py private_pipewire.py
+          python3 -m unittest -v test_audio_backend_probe test_emulator_audio test_pipewire_preview
+          bash -n audio_backend_device.sh
+          bash -n pipewire_audio_device.sh
+          bash -n private_audio_child.sh
+      - name: Exact prior Android emulator image and private PipeWire dependencies
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          sdkbin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if ! test -x "$sdkbin/sdkmanager"; then
+            sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+            test -n "$sdkmanager_path"
+            sdkbin="$(dirname "$sdkmanager_path")"
           fi
-          existing_pcm=0
-          if [[ -d /dev/snd ]]; then
-            existing_pcm="$(find /dev/snd -maxdepth 1 -type c -name 'pcm*' | wc -l)"
-          fi
-          echo "[ALT-AUDIO] sound loopback module loaded=$loaded built_in=$builtin matching_module=$module modinfo_present=$modinfo_present modinfo_ok=$modinfo_ok existing_pcm_nodes=$existing_pcm"
-          # The installed SDK may differ; inspect only exact previously measured
-          # binary bytes. No SDK fetch is warranted if kernel support is absent.
-          headful="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
-          exact=false; linked=false; imported=false; option=false
-          if [[ -f "$headful" ]] &&
-             [[ "$(sha256sum "$headful" | cut -d' ' -f1)" == 3c64d59c1a29010336d777d7f9354ac5a0cae151e4dbd2278ef3173538b1c5b3 ]]; then
-            exact=true
-            needed="$(readelf -d "$headful")"
-            if grep -Fq 'Shared library: [libasound.so.2]' <<< "$needed"; then linked=true; fi
-            symbols="$(readelf --dyn-syms --wide "$headful")"
-            if grep -Eq 'UND[[:space:]]+snd_pcm_open(@|[[:space:]]|$)' <<< "$symbols"; then imported=true; fi
-            # Fixed token lookup only; no raw binary strings or logs emitted.
-            if grep -aqF 'QEMU_ALSA_DAC_DEV' "$headful"; then option=true; fi
-          fi
-          echo "[ALT-AUDIO] exact_headful=$exact ALSA_direct_link=$linked PCM_open_import=$imported ALSA_DAC_option_token=$option"
-          # Independent userspace sound server/monitor may be a proportionate
-          # alternate capture path if ALSA kernel loopback is unavailable.
-          # Record actual package/tool availability only, never output proof.
-          for pair in pipewire:pipewire pipewire-pulse:pipewire-pulse pw-record:pipewire-bin pw-cli:pipewire-bin; do
-            tool="${pair%:*}"; package="${pair#*:}"; present=false; candidate=false; query_ok=false
-            if command -v "$tool" >/dev/null; then present=true; fi
-            if command -v apt-cache >/dev/null && policy="$(timeout 5 apt-cache policy "$package" 2>/dev/null)"; then
-              query_ok=true
-              if grep -Eq '^[[:space:]]*Candidate: [^ (].*$' <<< "$policy"; then candidate=true; fi
-            fi
-            echo "[ALT-AUDIO] alternate userspace tool=$tool executable_available=$present apt_query_ok=$query_ok apt_candidate=$candidate"
-          done
-          if [[ "$loaded" == true || "$existing_pcm" != 0 ]]; then
-            echo '[ALT-AUDIO] BLOCKED: existing sound state is not an owned isolated loopback; untouched'
+          test -x "$sdkbin/sdkmanager" && test -x "$sdkbin/avdmanager"
+          echo "$sdkbin" >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | "$sdkbin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          set -o pipefail
+          "$sdkbin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platform-tools' 'emulator' 'system-images;android-33;default;x86_64'
+          grep -Ex 'Pkg.Revision[[:space:]]*=[[:space:]]*2(\.0+)*[[:space:]]*' "$ANDROID_HOME/system-images/android-33/default/x86_64/source.properties"
+          # Hosted disposable runner only; no package removals, service controls,
+          # kernel modules, host device access or signing environment.
+          if [[ -d /dev/snd && -n "$(find /dev/snd -type c -print -quit)" ]]; then
+            echo '[PIPEWIRE] BLOCKED: existing host sound devices; untouched'
             exit 1
           fi
-          if [[ "$builtin" != true && "$module" != true ]]; then
-            echo '[ALT-AUDIO] BLOCKED: matching preinstalled ALSA loopback support not established on actual runner'
-            exit 1
-          fi
-          if [[ "$exact" != true || "$linked" != true || "$imported" != true ]]; then
-            echo '[ALT-AUDIO] BLOCKED: exact packaged ALSA backend support not established'
-            exit 1
-          fi
-          echo '[ALT-AUDIO] preliminary kernel/binary capability PASS only; actual isolated loopback launch, identity, PCM repeat/quiet and app audio NOT RUN'
-      - name: Record narrow capability scope
+          timeout -k 10s 120s sudo apt-get update -qq
+          timeout -k 10s 180s sudo apt-get install -y --no-install-recommends --no-remove pipewire pipewire-pulse pipewire-bin wireplumber pulseaudio-utils xvfb xauth dbus
+          pipewire --version
+          pipewire-pulse --version
+          wireplumber --version
+          pactl --version
+      - name: Actual quiet and repeated distinct native previews on private alternate output path
+        shell: bash
+        timeout-minutes: 29
+        run: |
+          set -euo pipefail
+          timeout -k 2s 60s bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
+          umask 077
+          xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp" dbus-run-session -- bash "$RUNNER_TEMP/ntf/qa/pipewire_audio_device.sh"
+      - name: Record narrow scope, no product acceptance
         if: always()
         shell: bash
         run: |
-          echo 'Read-only alternate ALSA kernel/binary and userspace audio-tool availability diagnostic, never audio or Stage B acceptance. No device launch, host module changes, product build, APK, key, artifacts or release.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Fresh API33 two distinct repeated built-in native notification ringtone previews and quiet controls through private PipeWire only; no pulse or other APK under test, no Flutter/bridge fixture, product build, signing, release or artifacts. Native preview is not real app notification delivery. Candidate physical audio and signed Stage B NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
