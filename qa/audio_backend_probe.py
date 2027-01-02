@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -149,13 +148,29 @@ def normalized_focus(report):
     return next(iter(components)) if len(components)==1 else None
 
 
-def stock_preview_uri(value):
-    # Strictly the current synthetic stock notification media URI, not a
-    # shell-supplied arbitrary file, URL, or user content. Read only.
-    return value if re.fullmatch(r'content://media/internal/audio/media/[0-9]+(?:\?[A-Za-z0-9%&=._+-]+)?',value) else None
+def native_preview_args():
+    # Native SoundPicker's null EXISTING_URI selects the synthetic picker-local
+    # None row when SHOW_SILENT is true (API33 AOSP SoundPicker). No global
+    # notification preference is set or passed as an intent argument.
+    return ('am','start','-W','-a','android.intent.action.RINGTONE_PICKER',
+            '-p','com.android.soundpicker','--ei','android.intent.extra.ringtone.TYPE','2',
+            '--ez','android.intent.extra.ringtone.SHOW_DEFAULT','false',
+            '--ez','android.intent.extra.ringtone.SHOW_SILENT','true')
 
 
-class SettingsDevice:
+def default_setting_value(raw):
+    value=raw.removesuffix('\n')
+    if (not value or len(value)>2048 or any(ord(char)<32 or ord(char)==127 for char in value)
+            or value.casefold().startswith(('error:', 'permission denial', 'exception'))):
+        return None
+    return value
+
+
+def initial_silent_choice(rows):
+    return [x[0] for x in rows if x[1]=='true']==['None'] and sum(x[0]=='None' for x in rows)==1
+
+
+class NativePreviewDevice:
     def __init__(self,serial):
         self.serial=serial;self.count=0
         sizes=re.findall(r'^\s*(?:Physical|Override) size:\s*(\d+)x(\d+)\s*$',self.shell('wm','size'),re.M)
@@ -191,26 +206,19 @@ class SettingsDevice:
     def process_names(self):
         table=self.shell('ps','-A','-o','PID,NAME')
         return {int(pid):name for pid,name in re.findall(r'^\s*(\d+)\s+(\S+)\s*$',table,re.M)}
-    def open_picker(self, default):
-        # #22: Settings page did not expose a unique scroll target. This is
-        # the platform's public native notification ringtone-picker intent;
-        # actual radio tap plays its normal preview, no app delivery or write.
-        uri=stock_preview_uri(default)
-        if not uri:raise RuntimeError('Concrete stock notification default URI not observed')
-        self.shell('am','start','-W','-a','android.intent.action.RINGTONE_PICKER',
-                   '-p','com.android.soundpicker','--ei','android.intent.extra.ringtone.TYPE','2',
-                   '--ez','android.intent.extra.ringtone.SHOW_DEFAULT','false',
-                   '--ez','android.intent.extra.ringtone.SHOW_SILENT','true',
-                   '--eu','android.intent.extra.ringtone.EXISTING_URI',shlex.quote(uri))
+    def open_picker(self):
+        # #23 proved PA initialized; the read-only stock URI shape was not
+        # recognized. Start a picker-local None, not a global sound change.
+        self.shell(*native_preview_args())
         for _ in range(10):
             if self.focused_component()==SYSTEM_COMPONENT:break
             time.sleep(.5)
         else:raise RuntimeError('Exact built-in ringtone picker not observed')
-        note('native preview route','standard system notification RINGTONE_PICKER intent; no Settings navigation claim')
+        note('native preview route','standard system notification RINGTONE_PICKER with picker-local None; no Settings navigation claim')
 
 
 def diagnose(serial):
-    device=SettingsDevice(serial)
+    device=NativePreviewDevice(serial)
     output=PulseOutput()
     inspect_launch(output)
     clients=pulse_list('clients')
@@ -218,19 +226,21 @@ def diagnose(serial):
     note('actual emulator PA client count before preview',len(exact))
     policy=guest_policy(device.audio());note('guest notification route',policy)
     if not policy['ready']:raise RuntimeError('Normal non-muted speaker notification route not verified')
-    default=device.shell('settings','get','system','notification_sound').strip()
-    device.open_picker(default)
+    default=default_setting_value(device.shell('settings','get','system','notification_sound'))
+    if default is None:raise RuntimeError('Readable native notification setting not observed')
+    note('default notification setting kind','unset' if default=='null' else 'non-null opaque (value not logged)')
+    device.open_picker()
     # Quiet settled picker; no host-generated signal, no app notification.
     time.sleep(2)
     initial=observe(device,set())
-    if not initial or initial[0]!=SYSTEM_COMPONENT or initial[1] is None:
-        raise RuntimeError('Exact native picker checked/eligible concrete row not observed')
+    if not initial or initial[0]!=SYSTEM_COMPONENT or initial[1] is None or not initial_silent_choice(initial[2]):
+        raise RuntimeError('Exact native picker-local None and eligible concrete row not observed')
     output.capture(lambda:None,'settings-quiet',silent=True)
     before=active_players(device.audio())
     if before:raise RuntimeError('Guest notification playback was not idle before preview')
     preview=observe(device,set())
     if (not preview or preview[0]!=SYSTEM_COMPONENT or preview[1] is None
-            or preview[1][0]!=initial[1][0] or preview[3]!=initial[3]
+            or not initial_silent_choice(preview[2]) or preview[1][0]!=initial[1][0] or preview[3]!=initial[3]
             or device.bounds(preview[1][2])!=device.bounds(initial[1][2])):
         raise RuntimeError('Fresh native preview row changed')
     target=preview[1][0]; observed=set(); errors=[]
@@ -258,7 +268,7 @@ def diagnose(serial):
     finally:
         # Do not commit the changed Settings selection. Verify native setting unchanged.
         if device.focused_component()==SYSTEM_COMPONENT:device.shell('input','keyevent','KEYCODE_BACK')
-        unchanged=device.shell('settings','get','system','notification_sound').strip()==default
+        unchanged=default_setting_value(device.shell('settings','get','system','notification_sound'))==default
         note('default notification setting unchanged',unchanged)
         if not unchanged:errors.append('Default notification setting changed')
     if errors:raise RuntimeError('; '.join(errors))

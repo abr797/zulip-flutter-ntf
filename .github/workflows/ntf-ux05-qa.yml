@@ -26,7 +26,7 @@ jobs:
           git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
           git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 6de3c538d41398f6498065e5127cfa730c24bbf5
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = cd32806b03bf54cf7ead83eac1b27e4b52c09861
           git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
           bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
           cd "$RUNNER_TEMP/ntf/qa"

@@ -1,6 +1,6 @@
 """Host parsing tests only; never evidence of guest or audio execution."""
 import unittest
-from audio_backend_probe import guest_policy, active_players, launch_evidence, normalized_focus, stock_preview_uri, headful_session
+from audio_backend_probe import guest_policy, active_players, launch_evidence, normalized_focus, native_preview_args, initial_silent_choice, default_setting_value, headful_session
 
 POLICY = '''Ringer mode:
 - mode (internal) = NORMAL
@@ -44,11 +44,18 @@ class EvidenceModels(unittest.TestCase):
         for argv, other in ((['emulator','-no-audio'],env), (['qemu','-audio','none'],env), (['qemu'],{**env,'QEMU_AUDIO_DRV':'none'}), (['qemu'],{**env,'PULSE_SERVER':'unix:/tmp/another'}), (['qemu','-audio','alsa'],env), (['qemu','-audiodev','driver=none,id=x'],env), (['qemu','-audiodev','id=x,driver=alsa'],env), (['qemu','-audio=none'],env), (['qemu'],{**env,'QEMU_AUDIO_OUT_DRV':'alsa'}), (['qemu'],{**env,'QEMU_PA_SERVER':'unix:/other/native'}), (['qemu'],{**env,'QEMU_PA_SINK':'other'})):
             self.assertFalse(launch_evidence(argv,other,'/private')['ready'])
 
-    def test_exact_stock_preview_uri_is_not_a_setting_write(self):
-        uri='content://media/internal/audio/media/17?title=Tone%20Name&canonical=1'
-        self.assertEqual(stock_preview_uri(uri),uri)
-        for bad in ('null','content://settings/system/notification_sound','content://media/external/audio/media/17','content://media/internal/audio/media/17;echo bad','content://media/internal/audio/media/17?x=$(id)'):
-            self.assertIsNone(stock_preview_uri(bad))
+    def test_native_preview_intent_starts_uncommitted_silent_choice(self):
+        args=native_preview_args()
+        self.assertIn('android.intent.action.RINGTONE_PICKER',args)
+        self.assertIn('com.android.soundpicker',args)
+        self.assertEqual(args[args.index('android.intent.extra.ringtone.TYPE')+1],'2')
+        self.assertEqual(args[args.index('android.intent.extra.ringtone.SHOW_SILENT')+1],'true')
+        self.assertEqual(args[args.index('android.intent.extra.ringtone.SHOW_DEFAULT')+1],'false')
+        self.assertNotIn('android.intent.extra.ringtone.EXISTING_URI',args)
+        self.assertNotIn('settings',args)
+        self.assertTrue(initial_silent_choice([('None','true',None),('Tone','false',None)]))
+        self.assertFalse(initial_silent_choice([('Tone','true',None)]))
+        self.assertFalse(initial_silent_choice([('None','true',None),('Tone','true',None)]))
 
     def test_headful_audio_identity_requires_real_pulse_library_and_x_session(self):
         args=('qemu-system-x86_64',[('libpulse.so.0.24.2','system')],{'DISPLAY':':99','XAUTHORITY':'/private/xauth'},':99','/private/xauth')
@@ -63,3 +70,9 @@ class EvidenceModels(unittest.TestCase):
         self.assertEqual(normalized_focus(actual),'com.android.soundpicker/com.android.soundpicker.RingtonePickerActivity')
         self.assertIsNone(normalized_focus(actual.replace('u0','u10')))
         self.assertIsNone(normalized_focus(actual+'\n  mCurrentFocus=Window{f2 u0 com.android.settings/.Settings}'))
+
+    def test_default_is_opaque_readback_not_intent_uri(self):
+        for value in ('null','content://media/internal/audio/media/9?title=Tone%20Name&canonical=1','file:///product/media/audio/notifications/Default.ogg','android.resource://com.android.soundpicker/17'):
+            self.assertEqual(default_setting_value(value+'\n'),value)
+        for invalid in ('','\n','abc\nother\n','abc\x00\n','Permission denial: read failed\n','Error: read failed\n','x'*2049+'\n'):
+            self.assertIsNone(default_setting_value(invalid))
