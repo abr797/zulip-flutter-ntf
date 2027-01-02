@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Called only by predecessor_audio_device.sh in a disposable hosted job.
+# No fixture, APK download/install, app test, writable-system, or signing.
+set -euo pipefail
+umask 077
+: "${RUNNER_TEMP:?}" "${ANDROID_HOME:?}" "${QA_AUDIO_ROOT:?}"
+[[ "${CI:-}" == true && "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/qa/ntf-ux05-20261230 ]]
+[[ "${QEMU_AUDIO_DRV:-}" == pa && "${PULSE_SINK:-}" == ntf_qa_audio && -S "$QA_AUDIO_ROOT/native" ]]
+qa="$(cd "$(dirname "$0")" && pwd)"
+run="$(mktemp -d "$RUNNER_TEMP/ntf-audio-backend.XXXXXX")"
+export HOME="$run/home" XDG_CONFIG_HOME="$run/home/.config" XDG_CACHE_HOME="$run/home/.cache" XDG_DATA_HOME="$run/home/.local/share"
+export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd" TMPDIR="$HOME/tmp"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+mkdir -p "$ANDROID_AVD_HOME" "$TMPDIR"
+port=5560
+serial=emulator-$port
+avd=ntf-audio-backend-probe
+emu_pid=''
+created=false
+log="$run/emulator.log"
+# Output only a bounded audio-related subset on this fresh, non-app environment.
+summary() {
+  python3 - "$1" "$run" "$QA_AUDIO_ROOT" "$ANDROID_HOME" <<'PY'
+import re,sys
+from pathlib import Path
+path=Path(sys.argv[1])
+if path.is_file():
+    n=0
+    for line in path.read_text(errors='replace').splitlines():
+        if re.search(r'(?i)\baudio\b|\baudio(?:dev|out|in|driver)\b|pulse(?:audio|_server)?|\balsa\b|\bsound\b|\bbackend\b|\bdriver\b|shared librar',line):
+            for i,root in enumerate(sys.argv[2:]):line=line.replace(root,f'<isolated-path-{i}>')
+            # Never log environment/cookie contents, raw process dumps or commands with sensitive fields.
+            if re.search(r'(?i)cookie|password|token|secret|authorization|environment|https?://',line):continue
+            print('[BACKEND-LOG]',line[:240])
+            n+=1
+            if n==60:break
+    print('[BACKEND-LOG] selected_lines=',n)
+PY
+}
+cleanup() {
+  status=$?
+  trap - EXIT
+  if [[ -n "$emu_pid" ]]; then
+    timeout 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
+    kill "$emu_pid" 2>/dev/null || true
+    for _ in $(seq 1 10); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 1; done
+    if kill -0 "$emu_pid" 2>/dev/null; then kill -KILL "$emu_pid" 2>/dev/null || true; status=1; fi
+    wait "$emu_pid" 2>/dev/null || true
+    gone=false
+    for _ in $(seq 1 15); do
+      if ! devices="$(timeout -k 2s 3 adb devices)"; then break; fi
+      if ! awk -v s="$serial" '$1==s {found=1} END {exit !found}' <<< "$devices"; then gone=true; break; fi
+      sleep 1
+    done
+    if [[ "$gone" != true ]] || kill -0 "$emu_pid" 2>/dev/null; then status=1; fi
+    echo "[BACKEND] disposable serial absent=$gone"
+  fi
+  summary "$log" || status=1
+  if [[ "$created" == true ]]; then
+    timeout -k 3s 30 avdmanager delete avd --name "$avd" >/dev/null || status=1
+    [[ ! -e "$ANDROID_AVD_HOME/$avd.avd" ]] || status=1
+  fi
+  rm -rf -- "$run" || status=1
+  [[ ! -e "$run" ]] || status=1
+  echo "[BACKEND] disposable backend probe exit=$status"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 3' TERM INT
+
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+test -r /dev/kvm && test -w /dev/kvm
+# Fresh CI runner only; never act on another ADB device.
+devices="$(timeout 10 adb devices)"
+[[ "${devices//$'\r'/}" == "List of devices attached" ]]
+launcher="$ANDROID_HOME/emulator/emulator"
+version="$("$launcher" -version 2>&1)"
+grep -Fq 'Android emulator version 37.3.10.0 (build_id 16970787)' <<< "$version"
+echo '[BACKEND] Android emulator 37.3.10.0 build_id=16970787 matched'
+echo "[BACKEND] launcher_sha256=$(sha256sum "$launcher" | cut -d' ' -f1)"
+for qemu in "$ANDROID_HOME/emulator/qemu/linux-x86_64/"qemu-system-x86_64{,-headless}; do
+  [[ -x "$qemu" ]] || continue
+  echo "[BACKEND] binary=$(basename "$qemu") sha256=$(sha256sum "$qemu" | cut -d' ' -f1)"
+  # Query actual packaged binary, no VM startup: both known QEMU help forms.
+  for flag in '-audio-help' '-audiodev help'; do
+    code=0
+    read -r -a flags <<< "$flag"
+    timeout -k 3s 10 env LD_LIBRARY_PATH="$ANDROID_HOME/emulator/lib64:$ANDROID_HOME/emulator/lib64/qt/lib" "$qemu" "${flags[@]}" > "$run/qemu-help.log" 2>&1 || code=$?
+    echo "[BACKEND] $(basename "$qemu") query=$flag exit=$code"
+    summary "$run/qemu-help.log"
+    # Recent QEMU prints bare backend names; print only exact expected name tokens.
+    grep -Ei '^\s*(none|pa|pulseaudio|alsa|sdl|oss|wav|dbus|jack|pipewire|spice|coreaudio|dsound)\s*$' "$run/qemu-help.log" | head -20 || true
+  done
+done
+code=0
+timeout -k 3s 10 "$launcher" -help-audio > "$run/emulator-help.log" 2>&1 || code=$?
+echo "[BACKEND] launcher query=-help-audio exit=$code"
+summary "$run/emulator-help.log"
+# Same prior audio-relevant configuration; only verbose launch diagnostics added.
+echo no | avdmanager create avd --name "$avd" --package 'system-images;android-33;default;x86_64' --device pixel_2
+created=true
+config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
+test -f "$config"
+sed -i '/^hw.keyboard=/d; /^hw.audioInput=/d; /^hw.audioOutput=/d' "$config"
+printf '\nhw.keyboard=yes\nhw.audioInput=no\nhw.audioOutput=yes\n' >> "$config"
+grep -Ex 'hw\.audio(Input=no|Output=yes)' "$config"
+"$launcher" -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics -verbose > "$log" 2>&1 &
+emu_pid=$!
+export QA_AUDIO_EMULATOR_PID="$emu_pid"
+timeout -k 3s 120 adb -s "$serial" wait-for-device
+timeout -k 3s 180 bash -c 'until [[ "$(adb -s "$1" shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done' _ "$serial"
+adbq() { adb -s "$serial" "$@"; }
+getprop() { adbq shell getprop "$1" | tr -d '\r'; }
+[[ "$(getprop ro.kernel.qemu)" == 1 && "$(getprop ro.build.version.sdk)" == 33 && "$(getprop ro.product.cpu.abi)" == x86_64 && "$(getprop ro.build.type)" == userdebug ]]
+[[ "$(getprop ro.build.id)" == TE1A.220922.034 && "$(getprop ro.build.version.incremental)" == 10940250 ]]
+[[ "$(getprop persist.sys.locale)" == en-US || "$(getprop ro.product.locale)" == en-US ]]
+echo '[BACKEND] pinned API33 userdebug/x86_64 TE1A.220922.034/10940250 en-US'
+[[ -z "$(adbq shell pm list packages io.github.abr797.pulse)" && -z "$(adbq shell pm list packages com.zulipmobile)" ]]
+echo '[BACKEND] no pulse or Zulip installed'
+adbq shell svc power stayon true
+adbq shell input keyevent KEYCODE_WAKEUP
+adbq shell wm dismiss-keyguard
+# Runtime generated hardware config (not just requested config).
+actual="$ANDROID_AVD_HOME/$avd.avd/hardware-qemu.ini"
+if [[ -f "$actual" ]]; then grep -Ei '^hw\.audio(Input|Output)\s*=' "$actual" || true; fi
+timeout -k 10s 240 python3 "$qa/audio_backend_probe.py" "$serial"
