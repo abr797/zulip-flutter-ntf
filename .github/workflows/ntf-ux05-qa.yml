@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 predecessor waveform variance diagnosis (original verdict unchanged)
+name: pulse NTF-UX-05 predecessor native-rate waveform diagnosis (original verdict unchanged)
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -36,15 +36,15 @@ jobs:
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor 02178c60d8f2ef55d433ea9ddf0351dc6f833dc3 "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor e7b7ebfd678961d4538a9d7d108ae8a588f2f520 "$GITHUB_SHA"
           git -C "$RUNNER_TEMP/ntf" merge-base --is-ancestor ba20c01e3e3cd8002b7d3f4d5de9d845f598c07e "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = a548c52d92d7bda244ecdc4ff23f7dfcb66658b6
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = ef1467bcd191ac9c7b2ffd2c0ca3a3185a2fa517
           git -C "$RUNNER_TEMP/ntf" diff --check d4b40ec06192fd66f1cbe6482c066201e8b33a0f HEAD
-          git -C "$RUNNER_TEMP/ntf" diff --check a548c52d92d7bda244ecdc4ff23f7dfcb66658b6 HEAD
+          git -C "$RUNNER_TEMP/ntf" diff --check ef1467bcd191ac9c7b2ffd2c0ca3a3185a2fa517 HEAD
           # Current origin/main KISS REVIEW COMPLETE and admission, not only historical source.
           bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
           # Current host mandatory matrix stays fail-closed; audio is only a capability diagnostic.
           cd "$RUNNER_TEMP/ntf/qa"
-          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py personal_sound_recovery.py personal_sound_lifetime.py personal_sound_cap.py personal_sound_settings_failure.py personal_sound_access.py personal_sound_access_fixture.py managed_preflight.py managed_server.py ux_device.py personal_sound_missing.py missing_category_probe.py native_instrumentation.py prepare_pulse_candidate.py emulator_audio.py predecessor_audio.py audio_backend_probe.py waveform_diagnostic.py
-          python3 -m unittest -v test_waveform_diagnostic test_audio_backend_probe test_emulator_audio test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device test_personal_recovery test_personal_lifetime test_managed_selector test_personal_cap test_personal_settings_failure test_personal_access test_personal_missing
+          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py personal_sound_recovery.py personal_sound_lifetime.py personal_sound_cap.py personal_sound_settings_failure.py personal_sound_access.py personal_sound_access_fixture.py managed_preflight.py managed_server.py ux_device.py personal_sound_missing.py missing_category_probe.py native_instrumentation.py prepare_pulse_candidate.py emulator_audio.py predecessor_audio.py audio_backend_probe.py waveform_diagnostic.py native_waveform_diagnostic.py
+          python3 -m unittest -v test_native_waveform_diagnostic test_waveform_diagnostic test_audio_backend_probe test_emulator_audio test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device test_personal_recovery test_personal_lifetime test_managed_selector test_personal_cap test_personal_settings_failure test_personal_access test_personal_missing
           bash -n sign_pulse_candidate.sh
           bash -n predecessor_audio_device.sh
           cd "$RUNNER_TEMP/ntf"
@@ -55,12 +55,12 @@ jobs:
           git -C "$RUNNER_TEMP/predecessor-harness" apply "$RUNNER_TEMP/ntf/qa/predecessor_picker.patch"
           git -C "$RUNNER_TEMP/predecessor-harness" apply --check "$RUNNER_TEMP/ntf/qa/predecessor_audio.patch"
           git -C "$RUNNER_TEMP/predecessor-harness" apply "$RUNNER_TEMP/ntf/qa/predecessor_audio.patch"
-          for file in predecessor_picker.py test_predecessor_picker.py personal_sound_routing.py personal_sound_evidence.py personal_sound_fixture.py native_tone_picker.py emulator_audio.py predecessor_audio.py audio_backend_probe.py waveform_diagnostic.py; do
+          for file in predecessor_picker.py test_predecessor_picker.py personal_sound_routing.py personal_sound_evidence.py personal_sound_fixture.py native_tone_picker.py emulator_audio.py predecessor_audio.py audio_backend_probe.py waveform_diagnostic.py native_waveform_diagnostic.py; do
             test ! -e "$RUNNER_TEMP/predecessor-harness/qa/$file"
             cp "$RUNNER_TEMP/ntf/qa/$file" "$RUNNER_TEMP/predecessor-harness/qa/$file"
           done
           python3 "$RUNNER_TEMP/predecessor-harness/qa/test_predecessor_picker.py" -v
-          python3 -m py_compile "$RUNNER_TEMP/predecessor-harness/qa/"{predecessor_picker,managed_smoke,sequential_qa,emulator_audio,predecessor_audio,audio_backend_probe,waveform_diagnostic}.py
+          python3 -m py_compile "$RUNNER_TEMP/predecessor-harness/qa/"{predecessor_picker,managed_smoke,sequential_qa,emulator_audio,predecessor_audio,audio_backend_probe,waveform_diagnostic,native_waveform_diagnostic}.py
           # Model the actual applied predecessor dispatch/budget boundary, not device execution.
           PYTHONPATH="$RUNNER_TEMP/predecessor-harness/qa" python3 - <<'PY_BUDGET'
           import contextlib,io
@@ -206,7 +206,7 @@ jobs:
         shell: bash
         timeout-minutes: 5
         run: bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-      - name: API33 actual predecessor waveform variance diagnostic (no acceptance claim)
+      - name: API33 actual predecessor 48 kHz waveform diagnostic (no acceptance claim)
         shell: bash
         timeout-minutes: 40
         run: |
@@ -220,4 +220,4 @@ jobs:
         if: always()
         shell: bash
         run: |
-          echo 'Predecessor v275 API33 real delivery waveform variance diagnostic only. Original full-wave correlation verdict unchanged; additional measured comparisons are diagnostic, never a PASS substitute. Candidate physical audio, signed QA, Owner phone audible output and release NOT RUN. No Android product build, signing or artifacts.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Predecessor v275 API33 real delivery native-rate waveform diagnostic only. Original full-wave correlation verdict unchanged; additional measured comparisons are diagnostic, never a PASS substitute. Candidate physical audio, signed QA, Owner phone audible output and release NOT RUN. No Android product build, signing or artifacts.' >> "$GITHUB_STEP_SUMMARY"

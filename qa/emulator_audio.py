@@ -33,7 +33,7 @@ def verify_silence(raw, offset):
         raise RuntimeError('Unexpected audible PCM in quiet control')
 
 
-def extract_tone(raw, offset):
+def extract_native_tone(raw, offset):
     data,mark=samples(raw,offset)
     if max(map(abs,data[:mark]),default=0)>QUIET_PEAK:
         raise RuntimeError('Capture was not quiet before real notification')
@@ -51,13 +51,20 @@ def extract_tone(raw, offset):
         raise RuntimeError('Audio burst too late relative to actual delivery trigger')
     if end-begin>8*RATE:
         raise RuntimeError('Audio burst too long/contaminated')
+    return after[begin:end]
+
+
+def decimate_tone(rawtone):
     # Keep whole burst, decimate with a fixed box anti-alias filter rather
     # than compare volume or mere presence. Correlate with bounded alignment.
-    rawtone=after[begin:end]
     factor=12
     result=[sum(rawtone[i:i+factor])/factor for i in range(0,len(rawtone)-factor+1,factor)]
     mean=sum(result)/len(result)
     return tuple(x-mean for x in result)
+
+
+def extract_tone(raw, offset):
+    return decimate_tone(extract_native_tone(raw,offset))
 
 
 def similarity(a,b):
@@ -160,7 +167,7 @@ class PulseOutput:
             raise RuntimeError('Non-emulator or wrong/muted sink input observed')
         return bool(inputs)
 
-    def capture(self, action, label, *, silent=False):
+    def capture(self, action, label, *, silent=False, native_observer=None):
         """Capture the real host monitor before/during/after an actual bridge action."""
         stop=threading.Event(); triggered=threading.Event(); heard=threading.Event(); errors=[]
         def observe():
@@ -205,6 +212,9 @@ class PulseOutput:
                 verify_silence(raw,offset);tone=None
             else:
                 if not heard.is_set():raise RuntimeError('No observed emulator output stream during real delivery')
-                tone=extract_tone(raw,offset)
+                native=extract_native_tone(raw,offset)
+                tone=decimate_tone(native)
+                if native_observer is not None:
+                    native_observer(native)
             print(f'[AUDIO] {label}: '+('quiet' if silent else f'burst_samples_4k={len(tone)}'),flush=True)
             return tone

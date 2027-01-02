@@ -182,13 +182,17 @@ class RealDeliveryPreflightModels(unittest.TestCase):
             ux.control.side_effect=[{'publishes':{'101':3,'102':5}},{'publishes':after}]
             output=Mock()
             action=Mock()
-            def capture(fn,label,*,silent):
+            def capture(fn,label,*,silent,native_observer):
                 fn()
+                if native_observer is not None:
+                    native_observer('native PCM model')
                 return 'waveform'
             output.capture.side_effect=capture
+            observer=Mock()
             if after=={'101':3,'102':6}:
-                self.assertEqual(capture_delivery(ux,output,action,'tone',silent=False),'waveform')
+                self.assertEqual(capture_delivery(ux,output,action,'tone',silent=False,native_observer=observer),'waveform')
             else:
                 with self.assertRaises(RuntimeError):
-                    capture_delivery(ux,output,action,'tone',silent=False)
+                    capture_delivery(ux,output,action,'tone',silent=False,native_observer=observer)
             action.assert_called_once_with()
+            observer.assert_called_once_with('native PCM model')
