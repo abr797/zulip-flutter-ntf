@@ -141,4 +141,4 @@ adbq shell wm dismiss-keyguard
 # Runtime generated hardware config (not just requested config).
 actual="$ANDROID_AVD_HOME/$avd.avd/hardware-qemu.ini"
 if [[ -f "$actual" ]]; then grep -Ei '^hw\.audio(Input|Output)\s*=' "$actual" || true; fi
-timeout -k 10s 240 python3 "$qa/audio_backend_probe.py" "$serial"
+timeout -k 10s 360 python3 "$qa/audio_backend_probe.py" "$serial"

@@ -1,6 +1,6 @@
 """Host parsing tests only; never evidence of guest or audio execution."""
 import unittest
-from audio_backend_probe import guest_policy, active_players, launch_evidence, normalized_focus, native_preview_args, initial_silent_choice, default_setting_value, headful_session
+from audio_backend_probe import guest_policy, active_players, launch_evidence, normalized_focus, native_preview_args, initial_silent_choice, default_setting_value, headful_session, notification_catalog, require_stock_media
 
 POLICY = '''Ringer mode:
 - mode (internal) = NORMAL
@@ -76,3 +76,46 @@ class EvidenceModels(unittest.TestCase):
             self.assertEqual(default_setting_value(value+'\n'),value)
         for invalid in ('','\n','abc\nother\n','abc\x00\n','Permission denial: read failed\n','Error: read failed\n','x'*2049+'\n'):
             self.assertIsNone(default_setting_value(invalid))
+
+    def test_actual_notification_catalog_count_requires_unique_numeric_rows(self):
+        self.assertEqual(notification_catalog('Row: 0 _id=17, is_notification=1\nRow: 1 _id=18, is_notification=1\n'),2)
+        self.assertEqual(notification_catalog('No result found.\n'),0)
+        for invalid in ('','Permission Denial: query','Row: 0 _id=17, is_notification=0\n','Row: 0 _id=17, is_notification=1\nRow: 1 _id=17, is_notification=1\n','Row: 0 _id=17, is_notification=1\nRow: 2 _id=18, is_notification=1\n','Row: 0 _id=17, is_notification=1\nother\n'):
+            self.assertIsNone(notification_catalog(invalid))
+
+    def test_catalog_recovery_only_for_measured_insufficient_rows(self):
+        from unittest.mock import Mock, patch
+        device=Mock()
+        with patch('audio_backend_probe.wait_stock_catalog',return_value=2):
+            require_stock_media(device)
+        device.adb.assert_not_called()
+        with patch('audio_backend_probe.wait_stock_catalog',return_value=None):
+            with self.assertRaises(RuntimeError):require_stock_media(device)
+        device.adb.assert_not_called()
+
+    def test_catalog_recovery_one_reboot_then_exact_fresh_read(self):
+        from unittest.mock import Mock, patch, call
+        for post in (2,0,None):
+            device=Mock()
+            boots=iter(('11111111-1111-1111-1111-111111111111','22222222-2222-2222-2222-222222222222'))
+            props={'sys.boot_completed':'1','ro.kernel.qemu':'1','ro.build.version.sdk':'33','ro.product.cpu.abi':'x86_64','ro.build.type':'userdebug','ro.build.id':'TE1A.220922.034','ro.build.version.incremental':'10940250','persist.sys.locale':'en-US'}
+            def shell(*args,**kw):
+                if args[0]=='cat':return next(boots)+'\n'
+                if args[0]=='getprop':return props.get(args[1],'')+'\n'
+                return ''
+            device.shell.side_effect=shell
+            with patch('audio_backend_probe.wait_stock_catalog',side_effect=[0,post]) as ready, patch('audio_backend_probe.note'):
+                if post==2:require_stock_media(device)
+                else:
+                    with self.assertRaises(RuntimeError):require_stock_media(device)
+            device.adb.assert_called_once_with('reboot')
+            self.assertEqual(ready.call_args_list,[call(device,45),call(device,60)])
+
+    def test_catalog_recovery_stops_if_new_boot_not_observed(self):
+        from unittest.mock import Mock, patch
+        device=Mock()
+        device.shell.return_value='11111111-1111-1111-1111-111111111111\n'
+        with patch('audio_backend_probe.wait_stock_catalog',return_value=0) as ready, patch('audio_backend_probe.time.monotonic',side_effect=[0,0,111]), patch('audio_backend_probe.time.sleep'), patch('audio_backend_probe.note'):
+            with self.assertRaises(RuntimeError):require_stock_media(device)
+        device.adb.assert_called_once_with('reboot')
+        ready.assert_called_once_with(device,45)

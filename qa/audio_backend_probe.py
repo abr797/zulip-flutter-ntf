@@ -170,6 +170,20 @@ def initial_silent_choice(rows):
     return [x[0] for x in rows if x[1]=='true']==['None'] and sum(x[0]=='None' for x in rows)==1
 
 
+def notification_catalog(report):
+    # Content CLI emits this for empty or null cursor: no returned rows,
+    # not proof the physical MediaStore database is empty.
+    if report.strip()=='No result found.':return 0
+    rows=report.splitlines()
+    if not rows:return None
+    ids=set()
+    for i,line in enumerate(rows):
+        match=re.fullmatch(r'Row: (\d+) _id=(\d+), is_notification=1',line.strip())
+        if not match or int(match[1])!=i or int(match[2]) in ids:return None
+        ids.add(int(match[2]))
+    return len(ids)
+
+
 class NativePreviewDevice:
     def __init__(self,serial):
         self.serial=serial;self.count=0
@@ -217,8 +231,62 @@ class NativePreviewDevice:
         note('native preview route','standard system notification RINGTONE_PICKER with picker-local None; no Settings navigation claim')
 
 
+def wait_stock_catalog(device, seconds):
+    deadline=time.monotonic()+seconds
+    last='not-observed'
+    while time.monotonic()<deadline:
+        try:
+            count=notification_catalog(device.shell('content','query','--user','0',
+                '--uri','content://media/internal/audio/media','--projection','_id:is_notification',
+                '--where','is_notification=1',timeout=10))
+        except (subprocess.SubprocessError,OSError):count=None
+        if count!=last:note('internal MediaStore observed notification rows',count if count is not None else 'unavailable');last=count
+        if count is not None and count>=2:return count
+        time.sleep(3)
+    return last if isinstance(last,int) else None
+
+
+def require_stock_media(device):
+    # #24: fresh boot default unset and picker exposed only None. Historical
+    # exact API33 precursor #11 got actual stock rows after disposable reboots.
+    # Never insert/scan files or modify any setting. Use actual read-only DB
+    # rows as readiness and, only on measured insufficient catalog, one reboot.
+    initial=wait_stock_catalog(device,45)
+    if initial is None:raise RuntimeError('Actual stock notification MediaStore catalog read unavailable')
+    if initial>=2:return
+    before=device.shell('cat','/proc/sys/kernel/random/boot_id').strip()
+    if not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',before):
+        raise RuntimeError('Actual disposable boot identity unavailable')
+    device.adb('reboot')
+    note('catalog recovery','one controlled reboot after measured insufficient stock catalog')
+    deadline=time.monotonic()+110
+    while time.monotonic()<deadline:
+        try:
+            boot=device.shell('cat','/proc/sys/kernel/random/boot_id',timeout=5).strip()
+            if boot!=before and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',boot) and device.shell('getprop','sys.boot_completed',timeout=5).strip()=='1':break
+        except (subprocess.SubprocessError,OSError):pass
+        time.sleep(3)
+    else:raise RuntimeError('Actual fresh disposable reboot not verified')
+    def prop(name):return device.shell('getprop',name).strip()
+    if (prop('ro.kernel.qemu')!='1' or prop('ro.build.version.sdk')!='33' or prop('ro.product.cpu.abi')!='x86_64'
+            or prop('ro.build.type')!='userdebug' or prop('ro.build.id')!='TE1A.220922.034'
+            or prop('ro.build.version.incremental')!='10940250'
+            or not any(prop(key)=='en-US' for key in ('persist.sys.locale','ro.product.locale'))):
+        raise RuntimeError('Fresh boot system image identity changed')
+    for package in ('io.github.abr797.pulse','com.zulipmobile'):
+        if device.shell('pm','list','packages',package).strip():raise RuntimeError('Unexpected app after controlled reboot')
+    device.shell('svc','power','stayon','true')
+    device.shell('input','keyevent','KEYCODE_WAKEUP')
+    device.shell('wm','dismiss-keyguard')
+    note('fresh pinned boot verified',True)
+    after=wait_stock_catalog(device,60)
+    if after is None or after<2:raise RuntimeError('Stock notification catalog still lacks positive readiness after one reboot')
+
+
 def diagnose(serial):
     device=NativePreviewDevice(serial)
+    require_stock_media(device)
+    device=NativePreviewDevice(serial) # fresh measured display and post-reboot observations
     output=PulseOutput()
     inspect_launch(output)
     clients=pulse_list('clients')
