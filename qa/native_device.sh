@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Disposable hosted runner only. Runs exact prebuilt APKs, never builds or deploys.
 set -euo pipefail
+umask 077
+mode="${6:-signed}"
+if [[ "$mode" == stage-b-full ]]; then
+  echo 'Full native Stage B BLOCKED: controlled actual audio path and full outer acceptance not ready' >&2
+  exit 1
+fi
+[[ "$mode" == signed || "$mode" == native-preflight || "$mode" == routing-diagnostic ]]
 run="$1"
 qa="$2"
 bridge_python="$3"
@@ -13,12 +20,17 @@ export TMPDIR="$HOME/tmp" PUB_CACHE="$HOME/pub-cache" GRADLE_USER_HOME="$HOME/gr
 export CI=true FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
 export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/avd"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-mode="${6:-signed}"
-[[ "$mode" == signed || "$mode" == native-preflight || "$mode" == routing-diagnostic ]]
 port=5560
 if [[ "$mode" == native-preflight ]]; then port=5558; fi
 serial="emulator-$port"
 app=io.github.abr797.pulse
+source "$qa/private_audio_child.sh"
+source "$qa/native_cleanup.sh"
+native_private_workspace "$run"
+native_local_adb
+fixture="$run/zulip/test/qa_managed_fixture_export_test.dart"
+[[ ! -e "$fixture" && ! -L "$fixture" ]]
+native_empty_adb
 apk="$run/zulip/build/app/outputs/flutter-apk/app-release.apk"
 if [[ "$mode" == routing-diagnostic ]]; then
   [[ "${QA_ROUTING_DIAGNOSTIC:-}" == true && "${QA_SELECTED_SUITES:-}" == ux-personal-sounds-routing ]]
@@ -45,45 +57,26 @@ test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$(cat "$run/configured-apk.sha256"
 grep -Fxq 'Signer #1 certificate SHA-256 digest: edfccfdde2383cbb28b73bda1359fdcf6a9c055b140f6de9ed08f07ebb9afbe6' "$run/device-apksigner.txt"
 fi
 
+# Require the canonical empty inventory before KVM/AVD changes. Never
+# attach to or send device commands to any pre-existing device.
+native_empty_adb
 certdir="$run/synthetic-tls"
 mkdir -p "$certdir" "$ANDROID_AVD_HOME"
+native_private_workspace "$run"
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
 test -r /dev/kvm && test -w /dev/kvm
-adb devices -l
-[[ -z "$(adb devices | awk -v s="$serial" '$1==s {print}')" ]]
 emu_pid=''
-fixture="$run/zulip/test/qa_managed_fixture_export_test.dart"
+session_confirmed=false
+avd=''
 export QA_MANAGED_FIXTURE_PATH="$run/managed-fixture.json"
 cleanup() {
-  status=$?
-  if [[ -f "$fixture" ]] && cmp -s "$fixture" "$qa/managed_fixture_export_test.dart"; then rm -- "$fixture"; fi
-  if [[ -n "$emu_pid" ]]; then
-    adb -s "$serial" reverse --remove tcp:18766 >/dev/null 2>&1 || true
-    adb -s "$serial" reverse --remove tcp:18768 >/dev/null 2>&1 || true
-    adb -s "$serial" reverse --remove tcp:18765 >/dev/null 2>&1 || true
-    timeout 10 adb -s "$serial" emu kill >/dev/null 2>&1 || true
-    kill "$emu_pid" 2>/dev/null || true
-    for _ in $(seq 1 10); do
-      if ! kill -0 "$emu_pid" 2>/dev/null; then break; fi
-      sleep 1
-    done
-    if kill -0 "$emu_pid" 2>/dev/null; then kill -KILL "$emu_pid" 2>/dev/null || true; fi
-    wait "$emu_pid" 2>/dev/null || true
-    gone=false
-    for _ in $(seq 1 45); do
-      if ! devices="$(timeout 5 adb devices)"; then break; fi
-      if ! awk -v s="$serial" '$1==s {found=1} END {exit !found}' <<< "$devices"; then gone=true; break; fi
-      sleep 1
-    done
-    if [[ "$gone" != true ]]; then
-      echo "Disposable emulator serial disappearance not confirmed" >&2
-      status=1
-    fi
-  fi
-  if [[ "$mode" == native-preflight && -n "${avd:-}" ]]; then
-    avdmanager delete avd --name "$avd" >/dev/null || status=1
-  fi
-  echo "Native QA API $api $mode exit=$status"
+  local status=$? cleanup_status=0
+  trap - EXIT
+  # The disposable emulator's disappearance also removes its reverse
+  # mappings. Do not send cleanup commands over a possibly stale serial.
+  native_finish_device "$run" "$emu_pid" "$session_confirmed" "$avd" "$port" || cleanup_status=1
+  echo "Native QA API $api $mode original_exit=$status cleanup_exit=$cleanup_status"
+  if [[ "$status" == 0 && "$cleanup_status" != 0 ]]; then status=1; fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -91,10 +84,16 @@ trap 'exit 3' TERM INT
 adbq() { adb -s "$serial" "$@"; }
 boot() {
   timeout 240 adb -s "$serial" wait-for-device
+  native_bound_adb "$emu_pid" "$port"
   timeout 240 bash -c 'until [[ "$(adb -s "$1" shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done' _ "$serial"
+  native_bound_adb "$emu_pid" "$port"
 }
 
-avd="ntf-native-$api-$mode"
+avd_name="ntf-native-$api-$mode"
+for path in "$ANDROID_AVD_HOME/$avd_name.avd" "$ANDROID_AVD_HOME/$avd_name.ini"; do
+  [[ ! -e "$path" && ! -L "$path" ]]
+done
+avd="$avd_name"
 echo no | avdmanager create avd --name "$avd" --package "system-images;android-$api;default;x86_64" --device pixel_2
 config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
 test -f "$config"
@@ -102,8 +101,12 @@ sed -i '/^hw.keyboard=/d' "$config"
 printf '\nhw.keyboard=yes\n' >> "$config"
 args=()
 if [[ "$api" == 33 ]]; then args+=(-writable-system); fi
-emulator -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
+native_empty_adb
+native_ports_absent "$port"
+setsid emulator -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
 emu_pid=$!
+native_wait_owned_session "$emu_pid"
+session_confirmed=true
 boot
 adbq shell getprop ro.build.version.sdk
 adbq shell getprop ro.product.cpu.abi
@@ -141,6 +144,7 @@ adbq shell settings put secure show_ime_with_hard_keyboard 0
 [[ -z "$(adbq shell pm list packages | grep -Ei '^package:.*ntfy' || true)" ]]
 echo "No standalone ntfy application installed"
 if [[ "$mode" == native-preflight ]]; then
+  native_bound_adb "$emu_pid" "$port"
   python3 "$qa/native_instrumentation.py" "$run" "$qa" "$bridge_python" "$serial"
   exit 0
 fi
@@ -174,4 +178,5 @@ if [[ -n "${QA_SELECTED_SUITES:-}" ]]; then
 fi
 mode_args=()
 if [[ "$mode" == routing-diagnostic ]]; then mode_args=(--routing-diagnostic); fi
+native_bound_adb "$emu_pid" "$port"
 python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((9300-SECONDS))" "${mode_args[@]}" "${suite_args[@]}"
