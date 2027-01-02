@@ -2,6 +2,7 @@
 import time
 
 from emulator_audio import PulseOutput, verify_waveforms
+from waveform_diagnostic import compare_groups
 from audio_backend_probe import guest_policy, default_setting_value
 from personal_sound_routing import APP, event_key
 from personal_sound_evidence import active_interception
@@ -88,6 +89,21 @@ def audio_diagnostic(ux,wait_until):
         b.append(capture(f'b-{i}',2,4,final))
         capture(f'low-quiet-{i}',1,2,final,silent=True)
     groups.update(a=tuple(a),b=tuple(b))
-    metrics=verify_waveforms(groups)
-    print('[AUDIO] actual predecessor repeatable distinct runtime PCM correlation:',metrics,flush=True)
-    print('[AUDIO] Predecessor host sound-output path PASS only; signed Stage B/Owner speaker NOT RUN',flush=True)
+    # #26 proved real output but failed repeat correlation. New diagnostic
+    # adds bounded clock/phase/time-frequency observations only; never alters
+    # the original waveform acceptance or permits signing.
+    original_error=None
+    try:
+        metrics=verify_waveforms(groups)
+    except RuntimeError as error:
+        original_error=error
+        print('[AUDIO] Original full-wave correlation FAIL:',str(error),flush=True)
+    else:
+        print('[AUDIO] Original full-wave correlation PASS on this run:',metrics,flush=True)
+    try:
+        for row in compare_groups(groups):
+            print('[WAVE-DIAG] actual full-burst comparison:',row,flush=True)
+    finally:
+        if original_error is not None:
+            raise original_error
+    print('[AUDIO] Original correlation gate PASS on this diagnostic run only; prior #26 FAIL requires measured resolution; signed Stage B/Owner speaker NOT RUN',flush=True)
