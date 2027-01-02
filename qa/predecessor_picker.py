@@ -80,7 +80,7 @@ def select(ux, wait_until, title, category, importance, excluded, expected):
     return label, reproduced, after
 
 
-def picker_diagnostic(ux, wait_until):
+def picker_diagnostic(ux, wait_until, *, observe_default=None):
     # Record actual disposable system identity; English labels are expected.
     props = {key:ux.adb('shell','getprop',key).strip() for key in
              ('ro.build.version.sdk','ro.product.cpu.abi','ro.build.fingerprint',
@@ -95,6 +95,10 @@ def picker_diagnostic(ux, wait_until):
     ux.real_notice(3,3)
     ux.real_notice(2,4)
     before = ux.preferences()
+    if observe_default is not None:
+        observe_default(before)
+        if ux.preferences()!=before:
+            raise RuntimeError('Audio observation changed ordinary preferences')
     excluded = set()
     outcomes = []
     expected = before
@@ -118,3 +122,4 @@ def picker_diagnostic(ux, wait_until):
     if not any(outcomes):
         raise RuntimeError('Observed selector shape failure was not resolved; diagnosis inconclusive')
     print('[PICKER] actual predecessor direct-row selection demonstrated; original #9 personal-picker cause not established', flush=True)
+    return final

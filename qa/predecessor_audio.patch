@@ -1,0 +1,60 @@
+--- a/qa/native_device.sh
++++ b/qa/native_device.sh
+@@ -16,4 +16,5 @@
+ mode="${6:?explicit temporary os-diagnostic required}"
+ [[ "$mode" == os-diagnostic ]]
++[[ "${QEMU_AUDIO_DRV:-}" == pa && "${PULSE_SINK:-}" == ntf_qa_audio && -n "${QA_AUDIO_ROOT:-}" ]]
+ port=5560
+ serial="emulator-$port"
+@@ -80,10 +81,11 @@
+ config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
+ test -f "$config"
+-sed -i '/^hw.keyboard=/d' "$config"
+-printf '\nhw.keyboard=yes\n' >> "$config"
++sed -i '/^hw.keyboard=/d; /^hw.audioInput=/d; /^hw.audioOutput=/d' "$config"
++printf '\nhw.keyboard=yes\nhw.audioInput=no\nhw.audioOutput=yes\n' >> "$config"
+ args=()
+ if [[ "$api" == 33 ]]; then args+=(-writable-system); fi
+-emulator -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
++emulator -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics "${args[@]}" > "$run/emulator-native-$api.log" 2>&1 &
+ emu_pid=$!
++export QA_AUDIO_EMULATOR_PID="$emu_pid"
+ boot
+ adbq shell getprop ro.build.version.sdk
+@@ -145,3 +147,3 @@
+ adbq reverse tcp:18765 tcp:18765
+ adbq reverse tcp:18768 tcp:18768
+-python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((2200-SECONDS))" --suites ux-os-picker-diagnostic
++python3 "$qa/sequential_qa.py" "$run" "$qa" "$bridge_python" "$serial" --budget-seconds "$((2200-SECONDS))" --suites ux-os-audio-diagnostic
+--- a/qa/managed_smoke.py
++++ b/qa/managed_smoke.py
+@@ -19,5 +19,5 @@
+ from sequential_qa import DIAGNOSTICS, INITIAL_CHOOSER_BLOCKED
+ from ux_device import DeviceUx, exact_notice_row, wait_until
+-from predecessor_picker import picker_diagnostic
++from predecessor_audio import audio_diagnostic
+
+ CONTROL = 'http://127.0.0.1:18767'
+@@ -1395,5 +1395,5 @@
+
+     ux=DeviceUx(g,control,chooser,accounts,wait_state,verify_priority,pending_intent_state) if args.suite.startswith('ux-') else None
+-    checks={'ux-os-picker-diagnostic':lambda:picker_diagnostic(ux, wait_until),
++    checks={'ux-os-audio-diagnostic':lambda:audio_diagnostic(ux, wait_until),
+             'ux-navigation':lambda:ux.navigation(),'ux-dm-pins':lambda:ux.dm_pins(logout_isolation),
+             'ux-message-actions':lambda:ux.message_actions(),
+--- a/qa/sequential_qa.py
++++ b/qa/sequential_qa.py
+@@ -17,5 +17,5 @@
+           'negative-malformed', 'negative-deleted', 'negative-inaccessible')
+ UX_SUITES = ('ux-notifications','ux-navigation','ux-dm-pins','ux-message-actions')
+-DIAGNOSTICS = ('ux-os-picker-diagnostic',)
++DIAGNOSTICS = ('ux-os-audio-diagnostic',)
+ ALL_SUITES = (*SUITES, 'logout', 'recovery', 'permission', 'locked', 'no-cache', 'audit',
+               'catalog-absent','catalog-ambiguous','catalog-inactive','catalog-human','catalog-replacement',
+@@ -213,5 +213,5 @@
+         result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture),
+                                str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
+-                              timeout=1200 if name in UX_SUITES or name=='ux-notifications-category' else 600)
++                              timeout=1200 if name in UX_SUITES or name in DIAGNOSTICS or name=='ux-notifications-category' else 600)
+         if result.returncode==0: installed_digest(expected)
+         return result.returncode
