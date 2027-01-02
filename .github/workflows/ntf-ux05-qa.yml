@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 host-only known-canary and signing-hold preparation
+name: pulse NTF-UX-05 host-only same-job receipt and signing-hold preparation
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -28,18 +28,18 @@ jobs:
           git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
           git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 01668f5d9c52e8c8f3256b54d77cafa0b0266c3f
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 6326b9560c297951d75ef96f4c385f072c196a58
           git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
           timeout -k 2s 60s bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-      - name: Known-canary models, actual early hold and relevant host regressions
+      - name: Receipt and known-canary models, actual early hold and host regressions
         shell: bash
         timeout-minutes: 4
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/ntf/qa"
-          python3 -m py_compile archive_canary_audit.py test_archive_canary_audit.py test_release_preparation_guard.py
+          python3 -m py_compile candidate_receipt.py test_candidate_receipt.py sequential_qa.py prepare_pulse_candidate.py archive_canary_audit.py test_archive_canary_audit.py test_release_preparation_guard.py
           bash -n sign_pulse_candidate.sh
-          python3 -m unittest -v test_archive_canary_audit test_release_preparation_guard \
+          python3 -m unittest -v test_candidate_receipt test_archive_canary_audit test_release_preparation_guard \
             test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_sound_routing \
             test_personal_sound_fixture test_personal_sound_evidence test_personal_ordinary \
             test_personal_blocks test_personal_recovery test_personal_lifetime test_personal_cap \
@@ -67,4 +67,4 @@ jobs:
         run: |
           set -euo pipefail
           timeout -k 2s 60s bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
-          echo 'Host-only known-canary/ZIP structure models and signing hold; actual APK, decoded content/approved-origin audit, physical device, signed Stage B and publication NOT RUN. Physical capability remains BLOCKED; 50/51 registered, zero new candidate.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Host-only same-job receipt/known-canary/ZIP structure models and signing hold; actual APK, decoded content/approved-origin audit, physical device, signed Stage B and publication NOT RUN. Physical capability remains BLOCKED; 50/51 registered, zero new candidate.' >> "$GITHUB_STEP_SUMMARY"

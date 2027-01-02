@@ -50,7 +50,7 @@ def main():
     fork.require(all(not p.is_relative_to(run) for p in (sdk,jdk,android,source)),
                  'SDKs/source must be outside build directory')
     if run.parent==ROOT/'.workspace': fork.work_area(ROOT)
-    run.mkdir()
+    run.mkdir(mode=0o700)
     if not diagnostic:
         from missing_category_probe import require_predecessor
         predecessor=Path(os.environ['QA_PREDECESSOR_APK']).resolve(strict=True)

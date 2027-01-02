@@ -208,9 +208,27 @@ def main():
         return 'package:'+FAULT_PACKAGE in adb('shell','pm','list','packages',FAULT_PACKAGE,capture=True).splitlines()
 
     def exact_digest():
-        with apk.open('rb') as f:
-            if hashlib.file_digest(f,'sha256').hexdigest()!=expected:
-                raise RuntimeError('Exact configured APK integrity failed')
+        if args.stage_b_full:
+            from candidate_receipt import apk_digest
+            actual = apk_digest(args.run/'zulip/build/app/outputs/flutter-apk/app-release.apk')
+        else:
+            with apk.open('rb') as f:
+                actual = hashlib.file_digest(f,'sha256').hexdigest()
+        if actual != expected:
+            raise RuntimeError('Exact configured APK integrity failed')
+
+    stage_identity = None
+    full_python_flags = ()
+    if args.stage_b_full:
+        from candidate_receipt import child_python_flags, identity_for
+        args.run = args.run.absolute()
+        args.qa = args.qa.absolute()
+        args.bridge_python = args.bridge_python.absolute()
+        receipt = args.run/'stage-b-result.json'
+        if receipt.exists() or receipt.is_symlink():
+            raise RuntimeError('Unexpected prior Stage B receipt')
+        stage_identity = identity_for(args.run, args.qa, args.bridge_python, expected)
+        full_python_flags = child_python_flags(args.run)
 
     if adb('shell','getprop','ro.build.version.sdk',capture=True)!='33' or adb('shell','getprop','ro.kernel.qemu',capture=True)!='1':
         raise RuntimeError('Not the expected disposable API33 emulator')
@@ -232,7 +250,7 @@ def main():
             settings_base=settings_baseline(lambda *argv:adb(*argv,capture=True))
         path=args.run/f'managed-server-{name}.log'
         log=path.open('w')
-        server=subprocess.Popen([str(args.bridge_python),str(args.qa/'managed_server.py'),str(fixture_for(name)),
+        server=subprocess.Popen([str(args.bridge_python),*full_python_flags,str(args.qa/'managed_server.py'),str(fixture_for(name)),
                                  *(str(tls/x) for x in ('ca.pem','server.pem','server.key'))],
                                 stdout=log,stderr=subprocess.STDOUT)
         deadline=time.monotonic()+30
@@ -262,7 +280,7 @@ def main():
         print(f'QA {name}: fresh case-specific APK install and synthetic server ready',flush=True)
 
     def execute(name):
-        result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture_for(name)),
+        result=subprocess.run([sys.executable,*full_python_flags,str(args.qa/'managed_smoke.py'),str(fixture_for(name)),
                                str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
                               timeout=1200 if name in UX_SUITES or name in ('ux-notifications-category', *PERSONAL_SUITES) else 600)
         if result.returncode==0:
@@ -344,10 +362,19 @@ def main():
     print('QA SELECTED SCOPE: '+', '.join(selected),flush=True)
     print('QA SUMMARY '+', '.join(f'{name}={results.get(name,"NOT RUN")}' for name in ALL_SUITES),flush=True)
     if args.stage_b_full:
+        from candidate_receipt import identity_for, require_receipt, write_receipt
+        exact_digest()
+        if identity_for(args.run, args.qa, args.bridge_python, expected) != stage_identity:
+            raise RuntimeError('Stage B identity changed during execution')
+        write_receipt(receipt, stage_identity, cases.items())
         parents=summarize(cases.items())
         print('STAGE B COVERAGE '+', '.join(f'{name}={status}' for name,status in parents.items()),flush=True)
         # Coverage is necessary, never sufficient for release.
-        return 0 if fully_passed(cases.items()) else 1
+        if not fully_passed(cases.items()):
+            return 1
+        require_receipt(receipt, stage_identity)
+        print('Complete same-job case receipt verified; independent device cleanup and release gates still required',flush=True)
+        return 0
     print('QA selected-scope exit is not full Stage B acceptance; release requires every required case and independent gates.',flush=True)
     return 0 if all(status=='PASS' for status in results.values()) else 1
 
