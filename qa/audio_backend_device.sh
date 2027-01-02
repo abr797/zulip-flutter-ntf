@@ -6,6 +6,8 @@ umask 077
 : "${RUNNER_TEMP:?}" "${ANDROID_HOME:?}" "${QA_AUDIO_ROOT:?}"
 [[ "${CI:-}" == true && "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/qa/ntf-ux05-20261230 ]]
 [[ "${QEMU_AUDIO_DRV:-}" == pa && "${PULSE_SINK:-}" == ntf_qa_audio && -S "$QA_AUDIO_ROOT/native" ]]
+[[ "${DISPLAY:-}" =~ ^:[0-9]+(\.[0-9]+)?$ && -f "${XAUTHORITY:-}" && -O "$XAUTHORITY" ]]
+echo '[BACKEND] isolated authenticated Xvfb display configured'
 qa="$(cd "$(dirname "$0")" && pwd)"
 run="$(mktemp -d "$RUNNER_TEMP/ntf-audio-backend.XXXXXX")"
 export HOME="$run/home" XDG_CONFIG_HOME="$run/home/.config" XDG_CACHE_HOME="$run/home/.cache" XDG_DATA_HOME="$run/home/.local/share"
@@ -82,7 +84,18 @@ launcher="$ANDROID_HOME/emulator/emulator"
 version="$("$launcher" -version 2>&1)"
 grep -Fq 'Android emulator version 37.3.10.0 (build_id 16970787)' <<< "$version"
 echo '[BACKEND] Android emulator 37.3.10.0 build_id=16970787 matched'
-echo "[BACKEND] launcher_sha256=$(sha256sum "$launcher" | cut -d' ' -f1)"
+printf '%s  %s\n' 5c48296df39c35bad694a361312e3c9915e47d4061eed475b061c98625599173 "$launcher" | sha256sum -c -
+# Exact #21/#22 packaged binary bytes. Inspect dynamic link evidence before launch.
+headful="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+headless="$headful-headless"
+printf '%s  %s\n' 3c64d59c1a29010336d777d7f9354ac5a0cae151e4dbd2278ef3173538b1c5b3 "$headful" | sha256sum -c -
+printf '%s  %s\n' b7b911bbecea4303624eab82de262550f4d29d389f5f7411de3f586ce0f2f596 "$headless" | sha256sum -c -
+for binary in "$headful" "$headless"; do
+  needed="$(readelf -d "$binary")"
+  if grep -Fq 'Shared library: [libpulse.so.0]' <<< "$needed"; then linked=true; else linked=false; fi
+  echo "[BACKEND] $(basename "$binary") NEEDED libpulse.so.0=$linked"
+  if [[ "$binary" == "$headful" ]]; then [[ "$linked" == true ]]; else [[ "$linked" == false ]]; fi
+done
 for qemu in "$ANDROID_HOME/emulator/qemu/linux-x86_64/"qemu-system-x86_64{,-headless}; do
   [[ -x "$qemu" ]] || continue
   echo "[BACKEND] binary=$(basename "$qemu") sha256=$(sha256sum "$qemu" | cut -d' ' -f1)"
@@ -101,7 +114,7 @@ code=0
 timeout -k 3s 10 "$launcher" -help-audio > "$run/emulator-help.log" 2>&1 || code=$?
 echo "[BACKEND] launcher query=-help-audio exit=$code"
 summary "$run/emulator-help.log"
-# Same backend, AVD and PA authentication as #21; explicit QEMU_PA_SERVER/SINK and client logging.
+# Same PA backend, AVD and authentication; headful binary in isolated Xvfb rather than headless stub.
 echo no | avdmanager create avd --name "$avd" --package 'system-images;android-33;default;x86_64' --device pixel_2
 created=true
 config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
@@ -109,7 +122,7 @@ test -f "$config"
 sed -i '/^hw.keyboard=/d; /^hw.audioInput=/d; /^hw.audioOutput=/d' "$config"
 printf '\nhw.keyboard=yes\nhw.audioInput=no\nhw.audioOutput=yes\n' >> "$config"
 grep -Ex 'hw\.audio(Input=no|Output=yes)' "$config"
-PULSE_LOG=4 "$launcher" -avd "$avd" -port "$port" -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics -verbose > "$log" 2>&1 &
+PULSE_LOG=4 "$launcher" -avd "$avd" -port "$port" -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 -no-metrics -verbose > "$log" 2>&1 &
 emu_pid=$!
 export QA_AUDIO_EMULATOR_PID="$emu_pid"
 timeout -k 3s 120 adb -s "$serial" wait-for-device

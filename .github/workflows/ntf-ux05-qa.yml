@@ -1,4 +1,4 @@
-name: pulse NTF-UX-05 isolated Android explicit PA context diagnostic only
+name: pulse NTF-UX-05 isolated headful Android PA output diagnostic only
 on:
   push:
     branches: ['qa/ntf-ux05-20261230']
@@ -26,7 +26,7 @@ jobs:
           git clone --no-tags https://github.com/abr797/zulip-flutter-ntf.git "$RUNNER_TEMP/ntf"
           git -C "$RUNNER_TEMP/ntf" checkout --detach "$GITHUB_SHA"
           test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 401e23c030da2110cdc479204152980851f6f0ed
+          test "$(git -C "$RUNNER_TEMP/ntf" rev-parse HEAD^)" = 6de3c538d41398f6498065e5127cfa730c24bbf5
           git -C "$RUNNER_TEMP/ntf" diff --check HEAD^ HEAD
           bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
           cd "$RUNNER_TEMP/ntf/qa"
@@ -55,18 +55,23 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
           fi
+          if ! command -v xvfb-run >/dev/null || ! command -v Xvfb >/dev/null || ! command -v xauth >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xvfb xauth
+          fi
           pulseaudio --version
           pactl --version
-      - name: Actual native Settings preview and emulator sound-output path only
+      - name: Actual native notification ringtone preview and emulator sound-output path only
         shell: bash
         timeout-minutes: 20
         run: |
           set -euo pipefail
           bash "$RUNNER_TEMP/ntf/qa/check_ntf_ux05_main.sh" "$RUNNER_TEMP/ntf" "$QA_EXPECTED_MAIN"
           export QA_AUDIO_PA_TRACE=1
-          bash "$RUNNER_TEMP/ntf/qa/predecessor_audio_device.sh" "$RUNNER_TEMP/ntf/qa/audio_backend_device.sh"
+          umask 077
+          xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp" bash "$RUNNER_TEMP/ntf/qa/predecessor_audio_device.sh" "$RUNNER_TEMP/ntf/qa/audio_backend_device.sh"
       - name: Record narrow scope, no product acceptance
         if: always()
         shell: bash
         run: |
-          echo 'Fresh API33 native Android Settings output probe only; no pulse or other APK under test, no Flutter/bridge fixture, product build, signing, release or artifacts. Native preview is not real app notification delivery. Candidate physical audio and signed Stage B NOT RUN.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Fresh API33 built-in native notification ringtone preview output probe only; no pulse or other APK under test, no Flutter/bridge fixture, product build, signing, release or artifacts. Native preview is not real app notification delivery. Candidate physical audio and signed Stage B NOT RUN.' >> "$GITHUB_STEP_SUMMARY"

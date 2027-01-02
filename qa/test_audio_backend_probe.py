@@ -1,7 +1,6 @@
 """Host parsing tests only; never evidence of guest or audio execution."""
 import unittest
-from audio_backend_probe import guest_policy, active_players, launch_evidence, exact_settings_row, normalized_focus
-import xml.etree.ElementTree as ET
+from audio_backend_probe import guest_policy, active_players, launch_evidence, normalized_focus, stock_preview_uri, headful_session
 
 POLICY = '''Ringer mode:
 - mode (internal) = NORMAL
@@ -45,14 +44,19 @@ class EvidenceModels(unittest.TestCase):
         for argv, other in ((['emulator','-no-audio'],env), (['qemu','-audio','none'],env), (['qemu'],{**env,'QEMU_AUDIO_DRV':'none'}), (['qemu'],{**env,'PULSE_SERVER':'unix:/tmp/another'}), (['qemu','-audio','alsa'],env), (['qemu','-audiodev','driver=none,id=x'],env), (['qemu','-audiodev','id=x,driver=alsa'],env), (['qemu','-audio=none'],env), (['qemu'],{**env,'QEMU_AUDIO_OUT_DRV':'alsa'}), (['qemu'],{**env,'QEMU_PA_SERVER':'unix:/other/native'}), (['qemu'],{**env,'QEMU_PA_SINK':'other'})):
             self.assertFalse(launch_evidence(argv,other,'/private')['ready'])
 
-    def test_settings_target_must_be_unique_and_enabled(self):
-        tree=ET.fromstring('''<hierarchy><node package="com.android.settings" enabled="true" clickable="true" bounds="[0,0][100,80]"><node package="com.android.settings" enabled="true" text="Default notification sound" bounds="[10,10][80,40]"/></node></hierarchy>''')
-        nodes=list(tree.iter('node'))
-        self.assertIs(exact_settings_row(nodes),nodes[0])
-        nodes[0].set('enabled','false')
-        self.assertIsNone(exact_settings_row(nodes))
-        nodes[0].set('enabled','true'); nodes[1].set('package','other')
-        self.assertIsNone(exact_settings_row(nodes))
+    def test_exact_stock_preview_uri_is_not_a_setting_write(self):
+        uri='content://media/internal/audio/media/17?title=Tone%20Name&canonical=1'
+        self.assertEqual(stock_preview_uri(uri),uri)
+        for bad in ('null','content://settings/system/notification_sound','content://media/external/audio/media/17','content://media/internal/audio/media/17;echo bad','content://media/internal/audio/media/17?x=$(id)'):
+            self.assertIsNone(stock_preview_uri(bad))
+
+    def test_headful_audio_identity_requires_real_pulse_library_and_x_session(self):
+        args=('qemu-system-x86_64',[('libpulse.so.0.24.2','system')],{'DISPLAY':':99','XAUTHORITY':'/private/xauth'},':99','/private/xauth')
+        self.assertTrue(headful_session(*args))
+        self.assertFalse(headful_session('qemu-system-x86_64-headless',*args[1:]))
+        self.assertFalse(headful_session(args[0],[],*args[2:]))
+        self.assertFalse(headful_session(args[0],[('libpulsecommon-16.1.so','system')],*args[2:]))
+        self.assertFalse(headful_session(args[0],args[1],{'DISPLAY':':1','XAUTHORITY':'/private/xauth'},*args[3:]))
 
     def test_exact_focus_normalizes_shorthand_and_rejects_conflict(self):
         actual='  mCurrentFocus=Window{f1 u0 com.android.soundpicker/.RingtonePickerActivity}'

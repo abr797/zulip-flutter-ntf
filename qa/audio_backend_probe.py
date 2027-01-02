@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -11,7 +12,6 @@ from emulator_audio import PulseOutput, emulator_process, pulse_list
 from native_tone_picker import observe, SYSTEM_COMPONENT
 
 SETTINGS = 'com.android.settings'
-TITLE = 'Default notification sound'
 ALLOWED_PLAYER = {'com.android.soundpicker', 'com.android.systemui', SETTINGS,
                   'com.android.providers.media', 'com.android.providers.media.module'}
 
@@ -84,7 +84,18 @@ def launch_evidence(argv, env, root):
             'out_driver':out if out in ('pa','alsa','sdl','oss','none','null') else 'unset' if out is None else 'other'}
 
 
+def headful_session(exe,libraries,env,display,xauthority):
+    return (exe=='qemu-system-x86_64' and re.fullmatch(r':\d+(?:\.\d+)?',display or '') is not None
+            and bool(xauthority) and env.get('DISPLAY')==display and env.get('XAUTHORITY')==xauthority
+            and any(re.fullmatch(r'libpulse\.so\.0(?:\.\d+)*',name) and origin in ('system','SDK') for name,origin in libraries))
+
+
 def inspect_launch(output):
+    xauthority=os.environ.get('XAUTHORITY',''); display=os.environ.get('DISPLAY','')
+    try:
+        auth=Path(xauthority).stat()
+        if auth.st_uid!=os.getuid() or auth.st_mode & 0o077:raise RuntimeError('Private Xvfb authorization not observed')
+    except OSError:raise RuntimeError('Private Xvfb authorization not observed') from None
     pids = sorted(int(p.name) for p in Path('/proc').iterdir() if p.name.isdigit()
                   and emulator_process(p.name,output.emulator_pid))
     if output.emulator_pid not in pids:
@@ -109,7 +120,12 @@ def inspect_launch(output):
                 file=Path(path).resolve()
                 audio_libraries.append((file.name,'SDK' if file.is_relative_to(sdk) else 'system' if file.is_relative_to('/usr/lib') or file.is_relative_to('/lib') else 'other'))
             note('actual mapped PA libraries',audio_libraries)
-        except (OSError,ValueError,KeyError):note('actual mapped PA libraries','unavailable')
+        except (OSError,ValueError,KeyError):
+            audio_libraries=[];note('actual mapped PA libraries','unavailable')
+        if pid==output.emulator_pid:
+            actual_headful=headful_session(exe,audio_libraries,env,display,xauthority)
+            note('actual headful QEMU with mapped real PA and private X display',actual_headful)
+            if not actual_headful:raise RuntimeError('Headful PA-capable binary and X session not observed')
         checked.append(result['ready'])
     if not all(checked):
         raise RuntimeError('Actual process audio launch configuration disagrees with intended isolated path')
@@ -133,18 +149,10 @@ def normalized_focus(report):
     return next(iter(components)) if len(components)==1 else None
 
 
-def exact_settings_row(nodes, geometry=bounds):
-    targets=[n for n in nodes if n.get('package')==SETTINGS and n.get('text')==TITLE
-             and n.get('enabled')=='true' and geometry(n)]
-    if len(targets)!=1:return None
-    parents={c:p for p in nodes for c in p}
-    row=targets[0]
-    while row is not None and row.get('clickable')!='true':row=parents.get(row)
-    if (row is None or row.get('package')!=SETTINGS or row.get('enabled')!='true'
-            or row.get('scrollable')=='true' or not geometry(row)):
-        return None
-    a,b,c,d=geometry(row); x,y,z,w=geometry(targets[0])
-    return row if a<=x<z<=c and b<=y<w<=d else None
+def stock_preview_uri(value):
+    # Strictly the current synthetic stock notification media URI, not a
+    # shell-supplied arbitrary file, URL, or user content. Read only.
+    return value if re.fullmatch(r'content://media/internal/audio/media/[0-9]+(?:\?[A-Za-z0-9%&=._+-]+)?',value) else None
 
 
 class SettingsDevice:
@@ -183,28 +191,22 @@ class SettingsDevice:
     def process_names(self):
         table=self.shell('ps','-A','-o','PID,NAME')
         return {int(pid):name for pid,name in re.findall(r'^\s*(\d+)\s+(\S+)\s*$',table,re.M)}
-    def open_picker(self):
-        self.shell('am','start','-W','-a','android.settings.SOUND_SETTINGS')
-        for _ in range(5):
-            focus=self.focused_component()
-            if not focus or not focus.startswith(SETTINGS+'/'):
-                time.sleep(1);continue
-            nodes=self.nodes();row=exact_settings_row(nodes,self.bounds)
-            if row is not None:
-                if self.focused_component()!=focus:raise RuntimeError('Settings page changed')
-                self.tap(row);break
-            scroll=[n for n in nodes if n.get('package')==SETTINGS and n.get('scrollable')=='true'
-                    and n.get('enabled')=='true' and self.bounds(n)]
-            if len(scroll)!=1:raise RuntimeError('Unique Settings scroll target not observed')
-            a,b,c,d=self.bounds(scroll[0]);x=(a+c)//2
-            if self.focused_component()!=focus:raise RuntimeError('Settings page changed before scroll')
-            self.shell('input','swipe',str(x),str(b+3*(d-b)//4),str(x),str(b+(d-b)//4),'400')
-            time.sleep(.5)
-        else:raise RuntimeError('Default notification sound Settings row not observed')
+    def open_picker(self, default):
+        # #22: Settings page did not expose a unique scroll target. This is
+        # the platform's public native notification ringtone-picker intent;
+        # actual radio tap plays its normal preview, no app delivery or write.
+        uri=stock_preview_uri(default)
+        if not uri:raise RuntimeError('Concrete stock notification default URI not observed')
+        self.shell('am','start','-W','-a','android.intent.action.RINGTONE_PICKER',
+                   '-p','com.android.soundpicker','--ei','android.intent.extra.ringtone.TYPE','2',
+                   '--ez','android.intent.extra.ringtone.SHOW_DEFAULT','false',
+                   '--ez','android.intent.extra.ringtone.SHOW_SILENT','true',
+                   '--eu','android.intent.extra.ringtone.EXISTING_URI',shlex.quote(uri))
         for _ in range(10):
             if self.focused_component()==SYSTEM_COMPONENT:break
             time.sleep(.5)
         else:raise RuntimeError('Exact built-in ringtone picker not observed')
+        note('native preview route','standard system notification RINGTONE_PICKER intent; no Settings navigation claim')
 
 
 def diagnose(serial):
@@ -217,7 +219,7 @@ def diagnose(serial):
     policy=guest_policy(device.audio());note('guest notification route',policy)
     if not policy['ready']:raise RuntimeError('Normal non-muted speaker notification route not verified')
     default=device.shell('settings','get','system','notification_sound').strip()
-    device.open_picker()
+    device.open_picker(default)
     # Quiet settled picker; no host-generated signal, no app notification.
     time.sleep(2)
     initial=observe(device,set())
@@ -260,7 +262,7 @@ def diagnose(serial):
         note('default notification setting unchanged',unchanged)
         if not unchanged:errors.append('Default notification setting changed')
     if errors:raise RuntimeError('; '.join(errors))
-    note('result','PASS native Settings preview -> actual emulator-owned PCM only; app audio NOT RUN')
+    note('result','PASS native system ringtone preview -> actual emulator-owned PCM only; app audio NOT RUN')
 
 
 if __name__=='__main__':
