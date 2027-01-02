@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.abr797.pulse.qa.missing">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/>
+    <application android:allowBackup="false" android:testOnly="true" android:label="QA missing category probe"/>
+    <instrumentation android:name=".CategoryFault" android:targetPackage="io.github.abr797.pulse"
+        android:label="Disposable QA category fault"/>
+</manifest>

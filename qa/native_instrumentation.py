@@ -94,6 +94,10 @@ def main():
         data=subprocess.check_output([bt/'aapt','dump','badging',apk],text=True)
         return re.search(r"(?m)^package: name='([^']+)'",data)[1]
     if package(debug)!=APP or package(test)!=APP+'.test': raise RuntimeError('Unexpected native APK identity')
+    from missing_category_probe import build_probe, diagnose_predecessor, require_predecessor
+    require_predecessor(run,sdk)
+    fault_apk,fault_cert=build_probe(run,qa,sdk,Path(os.environ['JAVA_HOME']),debug,
+                                    Path(os.environ['HOME'])/'.android/debug.keystore')
     probe=run/'clipboard-probe.apk'
     build=run/'clipboard-probe-build'
     source=qa/'clipboard-probe'
@@ -189,6 +193,7 @@ def main():
                 server.terminate()
                 try: server.wait(timeout=10)
                 except subprocess.TimeoutExpired: server.kill(); server.wait(timeout=10)
+    diagnose_predecessor(run,sdk,adb,fault_apk,fault_cert)
 
 
 if __name__=='__main__':

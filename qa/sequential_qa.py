@@ -4,7 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 from clipboard_probe import PACKAGE as PROBE, probe_action
-from personal_sound_routing import SUITE as PERSONAL_ROUTING, PERSONAL_SUITES, COLD_FALLBACK_SUITE, SETTINGS_FAILURE_SUITE
+from personal_sound_routing import SUITE as PERSONAL_ROUTING, PERSONAL_SUITES, COLD_FALLBACK_SUITE, SETTINGS_FAILURE_SUITE, MISSING_SUITE
 from stage_b_manifest import HISTORICAL_UNAFFECTED, REQUIRED_CASES, fully_passed, summarize, validate_registry
 import re
 import shutil
@@ -165,6 +165,8 @@ def main():
         return args.run/fixture_name_for(name)
     if set(PERSONAL_SUITES).intersection(execution) and not personal_fixture.is_file():
         parser.error('actual pinned personal fixture export required')
+    from missing_category_probe import PROBE_FILE, PROBE_PACKAGE as FAULT_PACKAGE, probe_evidence, installed_digest as installed_fault_digest
+    fault_digest=probe_evidence(args.run) if MISSING_SUITE in execution else None
     tls=args.run/'synthetic-tls'
     server=None
     log=None
@@ -202,6 +204,9 @@ def main():
     def probe_present():
         return 'package:'+PROBE in adb('shell','pm','list','packages',PROBE,capture=True).splitlines()
 
+    def fault_present():
+        return 'package:'+FAULT_PACKAGE in adb('shell','pm','list','packages',FAULT_PACKAGE,capture=True).splitlines()
+
     def exact_digest():
         with apk.open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()!=expected:
@@ -217,7 +222,7 @@ def main():
         nonlocal server,log,settings_base
         exact_digest()
         require_normal_dnd()
-        if present() or probe_present(): raise RuntimeError('Previous app or probe state not removed')
+        if present() or probe_present() or fault_present(): raise RuntimeError('Previous app or probe state not removed')
         if name==COLD_FALLBACK_SUITE:
             from personal_sound_recovery import reverse_ports, PORTS
             if reverse_ports(adb('reverse','--list',capture=True))!=PORTS:
@@ -245,6 +250,10 @@ def main():
         adb('install',predecessor if name=='reinstall' else apk)
         if not present(): raise RuntimeError('Exact app installation not observed')
         installed_digest(predecessor_digest if name=='reinstall' else expected)
+        if name==MISSING_SUITE:
+            if probe_evidence(args.run)!=fault_digest:raise RuntimeError('Fault diagnostic digest changed')
+            adb('install','-t',args.run/PROBE_FILE)
+            installed_fault_digest(lambda *argv:adb(*argv,capture=True),FAULT_PACKAGE,fault_digest)
         if name=='ux-notifications-clipboard':
             adb('install',args.run/'clipboard-probe.apk')
             if not probe_present(): raise RuntimeError('Native test recipient not installed')
@@ -256,13 +265,27 @@ def main():
         result=subprocess.run([sys.executable,str(args.qa/'managed_smoke.py'),str(fixture_for(name)),
                                str(args.qa/'synthetic_smoke.py'),'--serial',args.serial,'--suite',name],
                               timeout=1200 if name in UX_SUITES or name in ('ux-notifications-category', *PERSONAL_SUITES) else 600)
-        if result.returncode==0: installed_digest(expected)
+        if result.returncode==0:
+            installed_digest(expected)
+            if name==MISSING_SUITE:
+                if not fault_present():raise RuntimeError('Fault helper disappeared during successful case')
+                installed_fault_digest(lambda *argv:adb(*argv,capture=True),FAULT_PACKAGE,fault_digest)
         return result.returncode
 
     def cleanup(name):
         nonlocal server,log,settings_base
         try:
             try:
+                if fault_present():
+                    try:
+                        if name!=MISSING_SUITE:raise RuntimeError('Unexpected fault helper outside scoped case')
+                        installed_fault_digest(lambda *argv:adb(*argv,capture=True),FAULT_PACKAGE,fault_digest)
+                    finally:
+                        if present():adb('shell','am','force-stop',APP)
+                        adb('uninstall',FAULT_PACKAGE)
+                    if fault_present():raise RuntimeError('Fault helper removal not observed')
+                if name==MISSING_SUITE and probe_evidence(args.run)!=fault_digest:
+                    raise RuntimeError('Fault helper diagnostic digest changed')
                 if probe_present():
                     try: probe_action(lambda *a,timeout=30:adb(*a,capture=True),'clear')
                     finally: adb('uninstall',PROBE)

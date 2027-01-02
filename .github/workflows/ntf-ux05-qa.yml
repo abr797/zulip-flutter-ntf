@@ -27,15 +27,28 @@ jobs:
           git checkout --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor d4b40ec06192fd66f1cbe6482c066201e8b33a0f "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = b96303935a56438e4e6ca4ba06f228ef59fc70b2
+          test "$(git rev-parse HEAD^)" = fa62b44b599f48df59628260de3c028e83c5bfc9
           bash qa/check_ntf_ux05_main.sh "$PWD" "$QA_EXPECTED_MAIN"
           git show "$QA_EXPECTED_MAIN:delta/manifest.json" | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["tree"] == os.environ["QA_EXPECTED_TREE"]'
           git diff --check d4b40ec06192fd66f1cbe6482c066201e8b33a0f HEAD
-          git diff --check b96303935a56438e4e6ca4ba06f228ef59fc70b2 HEAD
+          git diff --check fa62b44b599f48df59628260de3c028e83c5bfc9 HEAD
           cd qa
-          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py personal_sound_recovery.py personal_sound_lifetime.py personal_sound_cap.py personal_sound_settings_failure.py personal_sound_access.py personal_sound_access_fixture.py managed_preflight.py managed_server.py ux_device.py
-          python3 -m unittest -v test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device test_personal_recovery test_personal_lifetime test_managed_selector test_personal_cap test_personal_settings_failure test_personal_access
+          python3 -m py_compile native_tone_picker.py predecessor_picker.py personal_sound_routing.py stage_b_manifest.py sequential_qa.py managed_smoke.py personal_sound_blocks.py personal_sound_ordinary.py personal_sound_recovery.py personal_sound_lifetime.py personal_sound_cap.py personal_sound_settings_failure.py personal_sound_access.py personal_sound_access_fixture.py managed_preflight.py managed_server.py ux_device.py personal_sound_missing.py missing_category_probe.py native_instrumentation.py prepare_pulse_candidate.py
+          python3 -m unittest -v test_personal_sound_routing test_predecessor_picker test_personal_sound_evidence test_personal_sound_fixture test_stage_b_manifest test_sequential_qa test_personal_cases test_personal_blocks test_personal_ordinary test_ux_device test_personal_recovery test_personal_lifetime test_managed_selector test_personal_cap test_personal_settings_failure test_personal_access test_personal_missing
+          bash -n sign_pulse_candidate.sh
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
+            sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+            test -x "$sdkmanager_path"
+            "$sdkmanager_path" --sdk_root="$ANDROID_HOME" 'platforms;android-36'
+          fi
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          grep -Eq '^AndroidVersion.ApiLevel[[:space:]]*=[[:space:]]*36[[:space:]]*$' "$ANDROID_HOME/platforms/android-36/source.properties"
+          "$JAVA_HOME/bin/javac" -version
+          mkdir "$RUNNER_TEMP/qa-fault-classes"
+          "$JAVA_HOME/bin/javac" -source 8 -target 8 -classpath "$ANDROID_HOME/platforms/android-36/android.jar" -d "$RUNNER_TEMP/qa-fault-classes" missing-category-probe/CategoryFault.java
+          test -f "$RUNNER_TEMP/qa-fault-classes/io/github/abr797/pulse/qa/missing/CategoryFault.class"
       - name: Record actual scope (not signed acceptance)
         shell: bash
         run: |
-          echo 'Host manifest and independently selectable cases only; no Android SDK, predecessor diagnostic, Android build, signed Stage B, physical audio, signing, upload or release.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Host manifest and independently selectable cases only; public Android SDK helper compile only; no predecessor diagnostic, Android build, signed Stage B, physical audio, signing, upload or release.' >> "$GITHUB_STEP_SUMMARY"

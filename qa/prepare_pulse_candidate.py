@@ -51,6 +51,12 @@ def main():
                  'SDKs/source must be outside build directory')
     if run.parent==ROOT/'.workspace': fork.work_area(ROOT)
     run.mkdir()
+    if not diagnostic:
+        from missing_category_probe import require_predecessor
+        predecessor=Path(os.environ['QA_PREDECESSOR_APK']).resolve(strict=True)
+        fork.require(not predecessor.is_relative_to(run), 'Predecessor input must be outside new run')
+        shutil.copyfile(predecessor,run/'pulse-v30.0.275-1.apk')
+        require_predecessor(run,android)
     home=run/'home'
     home.mkdir()
     tmp=home/'tmp'; tmp.mkdir()

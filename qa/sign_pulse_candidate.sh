@@ -21,6 +21,20 @@ test "$(git -C "$workspace" rev-parse HEAD^{tree})" = "${QA_EXPECTED_TREE:?Missi
 test -z "$(git -C "$workspace" status --porcelain --untracked-files=all)"
 test ! -e "$props"
 test ! -e "$apk"
+# Incomplete mandatory registration (including physical audio) or missing
+# actual independent predecessor fault evidence blocks the permanent key.
+env -u PULSE_KEYSTORE_B64 -u PULSE_KEYSTORE_PASSWORD PYTHONPATH="$(dirname "$(realpath "$0")")" python3 - "$run" <<'PY_GATE'
+import sys
+from pathlib import Path
+from sequential_qa import acceptance_registry
+from stage_b_manifest import validate_registry
+from missing_category_probe import probe_evidence, require_predecessor
+import os
+validate_registry(acceptance_registry())
+run=Path(sys.argv[1])
+require_predecessor(run,Path(os.environ['ANDROID_HOME']))
+probe_evidence(run)
+PY_GATE
 : "${PULSE_KEYSTORE_B64:?Missing approved signing secret}"
 : "${PULSE_KEYSTORE_PASSWORD:?Missing approved signing secret}"
 [[ "$PULSE_KEYSTORE_PASSWORD" =~ ^[0-9a-f]{64}$ ]]
